@@ -78,7 +78,7 @@ describe('Card-surface drag initiation', () => {
         const fixture = TestBed.createComponent(TaskRowComponent);
         fixture.componentRef.setInput('task', {
             id: 'surface', title: 'Task', description: '**Selectable** [Link](https://example.com)',
-            project_id: null, planned_date: '2026-11-06', due_date: '2026-11-05', is_done: false,
+            project_id: null, planned_date: '2026-11-06', due_date: '2026-11-05', is_done: false, completed_at: null,
         } as Task);
         fixture.componentRef.setInput('draggable', true);
         fixture.detectChanges();
@@ -507,7 +507,7 @@ describe('Responsive task card interactions', () => {
         const fixture = TestBed.createComponent(TaskRowComponent);
         fixture.componentRef.setInput('task', {
             id: 'responsive', title: 'Long task title '.repeat(12), project_id: null, description: null,
-            planned_date: null, due_date: null, is_done: false, ...overrides,
+            planned_date: null, due_date: null, is_done: false, completed_at: null, ...overrides,
         } as Task);
         fixture.detectChanges();
         return fixture;

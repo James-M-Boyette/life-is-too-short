@@ -9,6 +9,7 @@ export type Task = {
 
     title: string;
     is_done: boolean;
+    completed_at: string | null;
     description: string | null;
 
     planned_date: string | null;

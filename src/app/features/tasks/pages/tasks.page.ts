@@ -55,6 +55,7 @@ import {
     sortTasksByPosition,
 } from '@/features/tasks/utils/task-ordering.util';
 import { getTaskDisplayDate, getTaskDateGroup } from '@/features/tasks/utils/task-scheduling.util';
+import { groupCompletedTasks } from '@/features/tasks/utils/task-completion.util';
 import { addLocalDays, parseLocalDate } from '@/shared/utils/date.util';
 import { MOBILE_LAYOUT_QUERY } from '@/shared/utils/mobile-layout';
 
@@ -241,6 +242,9 @@ export class TasksPage {
     );
     protected readonly completedTasks = computed(() =>
         this.visibleTasks().filter((task) => task.is_done),
+    );
+    protected readonly completedGroups = computed(() =>
+        groupCompletedTasks(this.completedTasks(), this.calendarClock.today()),
     );
     protected readonly todayTasks = computed(() =>
         sortTasksByPosition(

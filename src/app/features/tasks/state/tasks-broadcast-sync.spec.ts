@@ -15,7 +15,7 @@ function deferred<T>() {
 type Page = { data: Task[] | null; error: Error | null };
 const row = (id = '1', title = 'Task', owner = 'A') => ({
     id, title, user_id: owner, description: null, project_id: null,
-    status: 'todo', is_done: false, planned_date: null, due_date: null, due_at: null,
+    status: 'todo', is_done: false, completed_at: null, planned_date: null, due_date: null, due_at: null,
     project_position: 1000, planned_position: 1000,
     created_at: '2026-11-09T00:00:00Z', updated_at: '2026-11-09T00:00:00Z',
 }) as Task;

@@ -25,7 +25,7 @@ import type { TaskOrderField } from '@/features/tasks/utils/task-ordering.util';
 
 const task = (id: string, plannedDate: string | null, overrides: Partial<Task> = {}): Task => ({
     id, user_id: 'user-1', title: id, description: null, project_id: null,
-    planned_date: plannedDate, due_date: null, due_at: null, is_done: false,
+    planned_date: plannedDate, due_date: null, due_at: null, is_done: false, completed_at: null,
     status: 'todo', planned_position: 1000, project_position: 1000,
     created_at: '', updated_at: '', ...overrides,
 });
@@ -42,6 +42,7 @@ describe('TasksPage', () => {
     const updateContent = vi.fn();
     const toggleDone = vi.fn(); const updateProject = vi.fn(); const remove = vi.fn();
     const refreshTasks = vi.fn();
+    const calendarDay = signal('2026-11-05');
     const loading = signal(false);
     const storeError = signal<string | null>(null);
     const syncError = signal<string | null>(null);
@@ -49,6 +50,7 @@ describe('TasksPage', () => {
     const userId = signal<string | null>('user-1');
 
     beforeEach(async () => {
+        calendarDay.set('2026-11-05');
         storeError.set(null); syncError.set(null); loading.set(false);
         refreshTasks.mockReset().mockImplementation(async () => { storeError.set(null); });
         for (const operation of [toggleDone, updateProject, remove]) operation.mockReset().mockResolvedValue(undefined);
@@ -89,7 +91,7 @@ describe('TasksPage', () => {
                 provideRouter([]),
                 { provide: AuthStore, useValue: { userId } },
                 { provide: ProjectsStore, useValue: { projects, projectTree: signal([]) } },
-                { provide: CalendarClockService, useValue: { today: signal('2026-11-05') } },
+                { provide: CalendarClockService, useValue: { today: calendarDay } },
                 { provide: TasksStore, useValue: {
                     tasks, updatePlannedDate, updateDueDate, updateTaskPosition, updateContent, toggleDone, updateProject, remove, refreshTasks, mutating, error: storeError, loading,
                     syncError, realtimeConnected: signal(false),
@@ -101,6 +103,57 @@ describe('TasksPage', () => {
         component = fixture.componentInstance;
         fixture.componentRef.setInput('view', 'today');
         await fixture.whenStable();
+    });
+
+    function expandCompleted() {
+        fixture.nativeElement.querySelector('.completed-toggle').click();
+        fixture.detectChanges();
+    }
+
+    function completedIds() {
+        return fixture.debugElement.queryAll(By.css('.completed-subgroup app-task-list'))
+            .map(list => list.componentInstance.tasks().map((task: Task) => task.id));
+    }
+
+    it('keeps the outer disclosure and renders dated and unknown completions with counts and restoration', () => {
+        const recent = task('recent', null, { is_done: true, completed_at: new Date(2026, 10, 5, 18).toISOString() });
+        tasks.set([task('legacy', null, { is_done: true }), recent,
+            task('earlier', null, { is_done: true, completed_at: new Date(2026, 10, 4, 23).toISOString() }),
+            task('invalid', null, { is_done: true, completed_at: 'invalid' })]);
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('.completed-toggle').textContent).toContain('Completed (4)');
+        expect(fixture.nativeElement.querySelector('.completed-toggle').getAttribute('aria-expanded')).toBe('false');
+        expect(fixture.nativeElement.querySelectorAll('.completed-subgroup')).toHaveLength(0);
+        expandCompleted();
+        expect(completedIds()).toEqual([['recent'], ['earlier', 'invalid', 'legacy']]);
+        expect(fixture.nativeElement.querySelector('#completed-today-heading').textContent).toBe('Today (1)');
+        expect(fixture.nativeElement.querySelector('#completed-earlier-heading').textContent).toBe('Earlier (3)');
+        const list = fixture.debugElement.query(By.css('.completed-subgroup app-task-list')).componentInstance as TaskListComponent;
+        list.toggleDone.emit(recent);
+        expect(toggleDone).toHaveBeenCalledWith(recent);
+    });
+
+    it('updates groups when the calendar clock rolls over and shows helpful empty states', () => {
+        tasks.set([task('done', null, { is_done: true, completed_at: new Date(2026, 10, 5, 23, 59).toISOString() })]);
+        expandCompleted();
+        expect(completedIds()).toEqual([['done'], []]);
+        expect(fixture.nativeElement.textContent).toContain('No earlier completed tasks.');
+        calendarDay.set('2026-11-06'); fixture.detectChanges();
+        expect(completedIds()).toEqual([[], ['done']]);
+        expect(fixture.nativeElement.textContent).toContain('No tasks completed today yet.');
+        tasks.set([]); fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('.completed-toggle').textContent).toContain('Completed (0)');
+        expect(completedIds()).toEqual([[], []]);
+    });
+
+    it.each(['all', 'today', 'upcoming', 'inbox', 'project'])('preserves completed scope for %s', (view) => {
+        tasks.set([task('inbox', null, { is_done: true }),
+            task('project', null, { is_done: true, project_id: 'p' }),
+            task('open', null, { project_id: 'p' })]);
+        fixture.componentRef.setInput('view', view);
+        fixture.componentRef.setInput('projectId', 'p');
+        expandCompleted();
+        expect(completedIds()).toEqual([[], view === 'inbox' ? ['inbox'] : view === 'project' ? ['project'] : ['inbox', 'project']]);
     });
 
     function showProject(id = 'project-1') {

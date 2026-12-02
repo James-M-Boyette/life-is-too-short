@@ -387,17 +387,41 @@
 
         <div id="completed-task-list" role="region" aria-label="Completed tasks">
             @if (showCompleted()) {
-                <app-task-list
-                    [tasks]="completedTasks()"
-                    [projects]="projectsStore.projectTree()"
-                    [contentFeedback]="contentFeedback()"
-                    [disabled]="tasksStore.mutating()"
-                    emptyMessage="No completed tasks."
-                    (projectChange)="changeTaskProject($event)"
-                    (scheduleRequested)="openSchedule($event)"
-                    (toggleDone)="toggleTask($event)"
-                    (remove)="confirmDeleteTask($event)"
-                    (contentSaved)="saveContent($event)" />
+                <section class="completed-subgroup" aria-labelledby="completed-today-heading">
+                    <h3 id="completed-today-heading"
+                        >Today ({{ completedGroups().today.length }})</h3
+                    >
+
+                    <app-task-list
+                        [tasks]="completedGroups().today"
+                        [projects]="projectsStore.projectTree()"
+                        [contentFeedback]="contentFeedback()"
+                        [disabled]="tasksStore.mutating()"
+                        emptyMessage="No tasks completed today yet."
+                        (projectChange)="changeTaskProject($event)"
+                        (scheduleRequested)="openSchedule($event)"
+                        (toggleDone)="toggleTask($event)"
+                        (remove)="confirmDeleteTask($event)"
+                        (contentSaved)="saveContent($event)" />
+                </section>
+
+                <section class="completed-subgroup" aria-labelledby="completed-earlier-heading">
+                    <h3 id="completed-earlier-heading"
+                        >Earlier ({{ completedGroups().earlier.length }})</h3
+                    >
+
+                    <app-task-list
+                        [tasks]="completedGroups().earlier"
+                        [projects]="projectsStore.projectTree()"
+                        [contentFeedback]="contentFeedback()"
+                        [disabled]="tasksStore.mutating()"
+                        emptyMessage="No earlier completed tasks."
+                        (projectChange)="changeTaskProject($event)"
+                        (scheduleRequested)="openSchedule($event)"
+                        (toggleDone)="toggleTask($event)"
+                        (remove)="confirmDeleteTask($event)"
+                        (contentSaved)="saveContent($event)" />
+                </section>
             }
         </div>
     </section>
