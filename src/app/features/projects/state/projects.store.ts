@@ -1,9 +1,9 @@
 import { Injectable, computed, effect, inject, signal } from '@angular/core';
 
-import { AuthStore } from '@/shared/supabase/auth.store';
-import { SUPABASE_CLIENT } from '@/shared/supabase/supabase.client';
 import type { Project } from '@/features/projects/models/project.model';
 import { buildProjectTree } from '@/features/projects/utils/project-tree.util';
+import { AuthStore } from '@/shared/supabase/auth.store';
+import { SUPABASE_CLIENT } from '@/shared/supabase/supabase.client';
 
 export type CreateProjectInput = {
     name: string;
@@ -25,10 +25,11 @@ export class ProjectsStore {
         // A hierarchical representation of the Projects, built from the flat list of Projects.
         buildProjectTree(this.projects()),
     );
+
     // Loading recovery is distinct from CRUD errors already shown in dialogs.
     readonly loadError = signal<string | null>(null);
     readonly loading = signal(false); // Are we fetching them?
-    readonly error = signal<string | null>(null); // Did fetching them fail?
+    readonly error = signal<string | null>(null); // Current request error; CRUD failures also reach dialog callers.
 
     readonly projectsById = computed(() => {
         const projects = this.projects();
@@ -37,12 +38,24 @@ export class ProjectsStore {
     });
 
     private readonly supabase = inject(SUPABASE_CLIENT);
+
     private owner: string | null | undefined;
     private generation = 0;
     private requestId = 0;
     private latestRefresh = 0;
     private latestErrorOwner = 0;
     private mutationRevision = 0;
+
+    constructor(private readonly auth: AuthStore) {
+        effect(() => {
+            const session = this.session();
+            if (session.userId) {
+                void this.refresh().catch(() => {
+                    // refresh already records failures belonging to the current request.
+                });
+            }
+        });
+    }
 
     // Synchronize at public entry points too, before Angular's auth effect may run.
     private session(): ProjectSession {
@@ -58,7 +71,7 @@ export class ProjectsStore {
         return { userId, generation: this.generation };
     }
 
-    private isCurrent(session: ProjectSession) {
+    private isCurrent(session: ProjectSession): boolean {
         return session.generation === this.generation && session.userId === this.auth.userId();
     }
 
@@ -71,28 +84,17 @@ export class ProjectsStore {
         this.projects.update(update);
     }
 
-    private beginRequest() {
+    private beginRequest(): number {
         const id = ++this.requestId;
         this.latestErrorOwner = id;
         this.error.set(null);
         return id;
     }
 
-    private recordError(session: ProjectSession, id: number, error: unknown) {
+    private recordError(session: ProjectSession, id: number, error: unknown): void {
         if (this.isCurrent(session) && id === this.latestErrorOwner) {
             this.error.set(error instanceof Error ? error.message : 'Project operation failed');
         }
-    }
-
-    constructor(private readonly auth: AuthStore) {
-        effect(() => {
-            const session = this.session();
-            if (session.userId) {
-                void this.refresh().catch(() => {
-                    // refresh already records failures belonging to the current request.
-                });
-            }
-        });
     }
 
     async refresh(): Promise<void> {
