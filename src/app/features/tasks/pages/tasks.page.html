@@ -26,6 +26,7 @@
             ></button>
         }
     </app-tasks-header>
+
     @if (error() || tasksStore.error() || tasksStore.syncError()) {
         <p-button
             label="Refresh task list"
@@ -33,6 +34,7 @@
             [disabled]="tasksStore.loading() || tasksStore.mutating()"
             (onClick)="refreshTaskList()" />
     }
+
     <p-menu
         #projectPageMenu
         id="project-page-actions"
@@ -54,14 +56,6 @@
             }
         </div>
     }
-
-    <!-- Preserving this for now in case we want to return to it later -->
-    <!-- <app-task-create
-        [projects]="projectsStore.projectTree()"
-        [contentFeedback]="contentFeedback()"
-        [defaultProjectId]="view() === 'project' ? (projectId() ?? null) : null"
-        (create)="createTask($event)"
-    /> -->
 
     @if (view() === 'today') {
         <div class="today-toolbar">
@@ -125,6 +119,7 @@
                             (onClick)="clearTodaySchedule()" />
                     }
                 </div>
+
                 @if (isTodayPlanning() && clearTodayError(); as message) {
                     <p role="alert">{{ message }}</p>
                 }
@@ -142,8 +137,6 @@
                     <i class="pi pi-plus" pButtonIcon aria-hidden="true"></i>
                     <span pButtonLabel>Add Task</span>
                 </button>
-                <!-- <div class="today-header-container">
-                </div> -->
 
                 <app-task-list
                     [tasks]="todayTasks()"
@@ -187,7 +180,6 @@
                         type="button"
                         class="today-board__plan-button"
                         (click)="setTodayLayout('planning')">
-                        <!-- <i class="pi pi-calendar-plus" pButtonIcon></i> -->
                         <span pButtonLabel>Plan my day</span>
                     </button>
                 </aside>
@@ -212,9 +204,11 @@
                             "
                             (onClick)="rescheduleUnscheduledToToday()" />
                     </div>
+
                     @if (unscheduledRescheduleError(); as message) {
                         <p role="alert">{{ message }}</p>
                     }
+
                     @if (draggingAvailable()) {
                         <p class="schedule-drop-hint"
                             >Drop to clear the planned date; due dates still apply.</p
@@ -308,8 +302,6 @@
                         <i class="pi pi-plus" pButtonIcon aria-hidden="true"></i>
                         <span pButtonLabel>Add Task</span>
                     </button>
-                    <!-- <div class="add-task-wrapper">
-                    </div> -->
 
                     <app-task-list
                         [tasks]="day.tasks"
@@ -339,7 +331,6 @@
             } @else {
                 <h2>Open ({{ openTasks().length }})</h2>
 
-                <!-- @if (view() === 'inbox' || view() === 'project') { -->
                 <div class="add-task-wrapper">
                     <button
                         pButton
@@ -355,7 +346,6 @@
                         <span pButtonLabel>Add Task</span>
                     </button>
                 </div>
-                <!-- } -->
 
                 <app-task-list
                     [tasks]="openTasks()"
