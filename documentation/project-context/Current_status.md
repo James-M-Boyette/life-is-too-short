@@ -1,63 +1,54 @@
 # Current Status — Life Is Too Short
 
-*Reviewed November 8, 2026. GitHub main baseline: `0fa6788` (PR #61 merged). Verify current branch and PR state before acting.*
+*Reviewed December 2, 2026 against main `5beb574` (PR #104 merged). Source status was checked locally. Hosted status below is attributed to existing reports or operator confirmation; this review performed no hosted operations.*
 
-## Product and stack
+## Implemented and merged
 
-Life Is Too Short is a deployed early-beta Angular 21 / PrimeNG 21 / TypeScript / Supabase task manager. It uses pnpm, Angular CDK, Vitest, Supabase Auth, PostgreSQL and Realtime. Existing early testers use it; this is **not** evidence that invitation-only signup, security audit or wider beta readiness is complete.
+### Tasks and projects
 
-## Implemented and merged into main
+- Task and nested-project CRUD, project reparenting checks, manual task ordering, and project deletion through the existing RPC. Deleting a project preserves assigned tasks by moving them to Inbox and promotes immediate child projects to root.
+- Project sidebar navigation and actions are complete in PR #61. Names navigate, separate chevrons expand children, and one shared menu emits Edit/Delete intentions to AppShell.
+- Project-page More actions is complete in PR #63. TasksPage requests the same shell-owned dialogs through ProjectDialogService. [Project-page verification](../verification/project-page-actions.md)
+- Title and Markdown description share one editor and one atomic save. Drafts survive failed saves; project-editor drafts survive option refreshes.
+- Planned dates express intention and due dates express obligations. Today includes planned-today and unplanned due-today tasks. Focus/Planning layouts, bulk planning, overdue indicators, and date-specific Upcoming columns are implemented. A later planned date does not erase an overdue obligation.
 
-### Tasks and scheduling
+### Responsive navigation and accessibility
 
-- Task and project CRUD, nested projects, project reparenting with cycle detection, and project deletion using an existing Supabase RPC.
-- Manual ordering, task-project assignment, optimistic changes, rollback, queued mutations, Realtime reconciliation and session-change safeguards.
-- Unified atomic task title/Markdown-description editing with safe Markdown display; no WYSIWYG editor.
-- Separate planned dates (intentions) and due dates (obligations), with a two-tab quick-date/inline-calendar scheduler.
-- Today and Upcoming, Overdue and Unscheduled groups, and planned versus due-only Today grouping. Due-only unplanned tasks may appear in Today; overdue warnings remain when tasks are intentionally planned later.
-- Desktop drag-to-plan, drag-to-clear and reorder interactions, including floating card previews and insertion placeholders.
+- TaskRow uses container queries for compact/expanded cards. Mobile viewport layout below 768px disables dragging, while compact desktop columns retain dragging.
+- Desktop sidebar resizing and the collapsed rail coexist with one sidebar instance relocated into the mobile drawer through CDK DomPortal.
+- Sidebar account navigation provides identity, Appearance, and logout. Routine Realtime diagnostics use development mode only, which grants no privileges.
+- PR #104 associates Login labels with native email/password inputs and names TaskCreate's title, description, project selector, and planned-date input. Rendered tests and local Chromium accessibility-tree, keyboard, and desktop/mobile visual checks passed. This is a focused correction, not a complete accessibility audit.
+- Intermittent project-menu focus loss remains open: switching menus can leave focus on body and let Escape close the mobile drawer. Baseline and candidate reproduced it. The attempted correction was rejected after a failed 1-of-12 Chromium trial; no speculative fix remains.
 
-- Project sidebar actions are merged in PR #61: name-click navigation, independent nested chevrons, active ancestor expansion, and one shared Edit/Delete menu reusing AppShell dialogs.
+### Reliability and code quality
 
-### Responsive experience
+- PRs #64–#69 added account/session isolation, task refresh/mutation consistency, stable creation identity, shell-dialog session protection, project-editor draft preservation, and asynchronous action feedback. [Session isolation](../verification/account-session-state-isolation.md), [refresh consistency](../verification/task-refresh-consistency.md), [creation identity](../verification/task-creation-identity-reconciliation.md), [dialog safety](../verification/shell-dialog-session-safety.md), [draft preservation](../verification/project-editor-draft-preservation.md), [error recovery](../verification/async-action-error-recovery.md)
+- Pass 1 fixes are merged in PRs #83–#86: ProjectsStore stale-refresh protection, authentication initialization/callback correction, a 30-second foreground task-read deadline, and TaskRow CSS headroom.
+- Pass 2A/2B formatting and scoped readability batches are merged through PR #102. Pinned Prettier, repeatable scripts, and the [readability standards](../development/readability-standards.md) are established. Historical [Pass 1](../reviews/codebase-review-pass-1.md) and [Pass 2](../reviews/codebase-review-pass-2.md) reports retain their original baselines.
+- The latest accessibility-batch verification passed 416 Angular tests with two opt-in tests skipped and a production build. Test counts are dated evidence, not a permanent guarantee.
+- Last verified component-style warnings remain TaskRow approximately 7.15 kB and AppSidebar 4.31 kB against 4 kB warning / 8 kB error thresholds.
 
-- One TaskRowComponent adapts with CSS container queries to expanded and compact presentation.
-- Application mobile viewport breakpoint is 768px, separate from card container widths.
-- Below 768px, task drag/drop is deliberately disabled and the external handle/margin removed; compact cards in desktop board columns remain draggable.
-- Mobile navigation drawer reuses the existing sidebar via CDK portal.
-- Desktop sidebar can collapse to a navigation rail, expand to its remembered width, and be resized.
-- Account menu moved into the sidebar; Appearance contains the palette selector; account identity and logout remain available.
-- The redundant desktop top bar is gone, and routine Realtime on/off diagnostics are visible only in Angular development mode. Development mode is **not** a privileged user role.
+## Synchronization and security evidence
 
-### Quality and deployment
+- **Production:** API-only task synchronization is the effective production source setting. PR #80 deployed the bridge, with successful live checks reported by the operator. Complete paginated API reads, visible/online 120-second safety refresh, resume recovery, and bounded reads have local regression coverage. [Bridge](../verification/api-only-task-sync-bridge.md), [snapshot pagination](../verification/task-snapshot-pagination.md)
+- **Production database, operator-reported:** hierarchy-integrity #70 and least-privilege #71 were deployed and verified. Raw task publication removal completed November 10, 2026; seven migrations were recorded, task RLS and native message infrastructure remained intact. These records do not establish current hosted state through a new inspection. [Cutover record](../verification/task-publication-cutover.md)
+- **Local security verification:** isolated PostgreSQL concurrency/privilege tests and full local Supabase authorization/API tests passed within their documented environments. They establish the tested guarantees, not every hosted configuration. [Hierarchy integrity](../verification/project-hierarchy-db-integrity.md), [least privilege](../security/database-least-privilege-proposal.md), [local services](../verification/local-supabase-services.md)
+- **Staging, operator-reported:** seven baseline/security migrations passed catalog, role, function, and live two-account task/project regression checks. Run `staging-regression-c7af62f6-bb86-4c63-a72f-c2c44b57cdd4` passed, synthetic rows were cleaned up, and both synthetic Auth users were manually deleted.
+- **Broadcast deferred:** #75 installed on staging and passed post-install catalog verification. An earlier missing-partition issue was followed by successful partition creation. The subsequent owner-only test received CHANNEL_ERROR / Unauthorized with an open WebSocket; no task writes occurred during that final diagnostic. Hosted authorization compatibility remains unresolved without a confirmed root cause. Live acceptance and production readiness have not passed. #75 remains absent from production, and Angular stays API-only. Earlier [local Broadcast results](../verification/private-task-broadcast-migration.md) do not supersede this hosted failure.
+- **Recovery:** the operator reported successful restoration of the November 9 application-data backup into disposable PostgreSQL 17.6, followed by a successful #70/#71 rehearsal. This establishes application-data recovery for that rehearsal, not full Supabase Auth, Storage, configuration, or platform recovery.
+- **Secret hygiene:** PR #103 removed root `.env` tracking and retained its ignore rule. The operator reports database-password rotation. Neither rotation nor historical credential exposure was independently verified in this review. Earlier commits may still contain `.env`; a private historical secret review remains outstanding. No secret values were inspected.
 
-- Existing behavior-focused tests and GitHub Pages deployment; PR #60 reported **235 tests passing** and a production build, not a guaranteed permanent count.
-- A CSS-budget hotfix was merged after TaskRow briefly exceeded Angular's 8 kB component-style production limit. Budget warnings still warrant attention.
-- Verification notes under `documentation/verification/` document browser-fixture checks and their limitations.
+The [deployment-readiness report](../verification/hosted-deployment-readiness.md) and older verification reports contain dated planning and test evidence. The later production and staging outcomes summarized above take precedence over earlier pending-deployment language.
 
-## Work in progress, not merged
+## Outstanding investigations and release gates
 
-**Project-page More actions — `codex/project-page-actions`:** implemented on this feature branch, not yet merged. The project header offers Edit/Delete through a shell-scoped request coordinator and the existing AppShell dialogs/persistence. Review and acceptance remain pending.
-
-**Mobile Today and Upcoming** design should follow these project interactions. Current mobile shell and card responsiveness do not mean their complete mobile user experience has been redesigned.
-
-## Important work not verified complete
-
-- Supabase unrestricted signup disabled and invitation-only onboarding enforced.
-- RLS, cross-account denial, nested project deletion and `delete_project` authorization verified against an isolated database.
-- Production backup actually restored into an isolated environment.
-- Resource limits, rate limits, suspicious activity monitoring, spend caps and alerts.
-- Physical iPhone/Safari/VoiceOver/touch acceptance and full relevant accessibility review.
-- Real-account production integration and reliable deployment acceptance for every new feature.
-
-Do not expand invited users until security, recovery, cost and honest beta/privacy/support disclosures are ready.
+- Invitation-only onboarding and hosted signup restrictions remain unverified. Visible frontend registration controls do not establish hosted Auth policy.
+- Resource/count limits, creation-rate defenses, monitoring, cost alerts/caps, privacy and support disclosures remain gates before broader invitations.
+- Physical iPhone/Safari/VoiceOver/touch acceptance and a broader accessibility review remain incomplete, including the known menu-focus defect.
+- ProjectsStore project-list completeness and stalled reads, simultaneous same-project mutations, and the precise pre-auth-effect task-mutation boundary require focused reproduction before changes. They are investigation candidates, not newly confirmed incidents.
+- Complete historical secret handling and full recovery requirements need separate private/operator review.
+- Broadcast work is deferred. Feature development can resume independently; any future hosted work or activation needs separate authorization.
 
 ## Next steps
 
-1. Sidebar project actions are complete and merged in PR #61.
-2. Review the project-page More actions feature branch; it reuses existing dialogs and persistence and is not yet on main.
-3. Design mobile Today/Upcoming information hierarchy, interaction and navigation; retain planned/due distinctions.
-4. Continuously address security, backups, accessibility, resource abuse, reliability and test coverage.
-5. Complete initial quality-of-life improvements, then recurring tasks, second UI/UX polish and Habit Tracker.
-
-The current code, migrations, tests and GitHub PR state outrank this dated snapshot. Never treat an open PR, a passing unit test, or the existence of a script as proof of production readiness.
+Finish this bounded Pass 2C documentation reconciliation, then perform a tightly limited Pass 3 of useful explanations for non-obvious behavior. Resume feature development with the next approved feature-design work. Preserve the later sequence of recurring tasks, a dedicated second UI/UX assessment/polish, Habit Tracker, and later planning evaluation. Exploratory features remain uncommitted, and wider beta expansion remains gated.

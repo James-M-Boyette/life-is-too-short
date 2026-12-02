@@ -1,6 +1,6 @@
 # Product Roadmap — Life Is Too Short
 
-*Reviewed November 8, 2026. This is intended sequencing, not a fixed schedule or list of missing features.*
+*Reviewed December 2, 2026 against main `5beb574` (PR #104 merged). This is intended sequencing, not a fixed schedule or list of missing features.*
 
 ## Completed code foundation (merged, acceptance still ongoing)
 
@@ -8,23 +8,32 @@ Task and nested-project CRUD; authenticated shell; manual task ordering; Markdow
 
 **Implemented** never automatically means fully audited, accessible on a physical device, or safe for wider user onboarding.
 
-## Current UI/UX work — Projects
+## Completed project interactions
 
 1. **Project sidebar, merged in PR #61:** name-click navigation, separate child expansion chevrons and an accessible shared three-dot menu with Edit/Delete.
-2. **Project page, implemented on `codex/project-page-actions`, not yet merged:** upper-right three-dot project actions, reusing the same editing dialog, deletion confirmation and store.
-3. Preserve deeply nested project navigation, accessible keyboard/touch behavior and mobile drawer focus.
+2. **Project page, merged in PR #63:** upper-right three-dot project actions, reusing the same editing dialog, deletion confirmation and store.
+3. Deep nesting and shared dialogs remain established behavior. Intermittent mobile project-menu focus loss remains an open accessibility defect.
 
 Project **sections** are *not* child projects and are not authorized in these PRs.
 
-## Next UX work — Mobile task views
+## Current quality initiative and return to features
+
+Pass 1 reliability fixes and Pass 2A/2B formatting/readability batches are merged through PR #102. PR #103 stopped tracking root .env; private historical secret review remains outstanding. PR #104 completed focused Login/TaskCreate label corrections. Finish the current bounded Pass 2C reconciliation and a tightly limited Pass 3, then resume the next approved feature-design work. [Current status and evidence](Current_status.md)
+
+After the limited Pass 3, resume feature development with recurring tasks as the next significant planned feature. Select any remaining short-term quality-of-life improvements deliberately. The subsequent sequence remains dedicated second UI/UX assessment and polish, Habit Tracker, and later planning capabilities. Security and reliability work continues throughout, especially before inviting additional users.
+
+## Deferred design guidance — Mobile task views
+
+Mobile Today/Upcoming improvements remain desirable but are currently deprioritized. This guidance does not select them as the next implementation task; revisit their priority explicitly before scheduling work.
 
 Design before implementing Today/Upcoming on phones. Preserve the difference between planned intentions, due-only obligations and overdue work; evaluate stacked groups, mobile navigation between dates, quick capture, scheduling overlays, touch targets and scrolling. Review Inbox/Project task presentation too. Do not re-enable mobile drag by default. Explore accessible non-drag manual ordering as a later option.
 
 ## Continuous prerelease gates — Security, recovery, operational readiness
 
-- Audit Supabase RLS and allowed/denied cross-account requests, Auth registration/invite-only restrictions and service credentials.
-- Test destructive project RPCs, ownership validation, migrations and session-race protections.
-- Prove backup *restoration*, not only backup creation.
+- Retain the passed isolated/local and operator-reported staging RLS, ownership, hierarchy and project-deletion verification. Production #70/#71 and raw-publication removal are complete per operator; refresh environment-specific evidence before later database changes.
+- Production remains API-only. Staging #75 installed and passed catalogs but failed live owner authorization; Broadcast is deferred and production activation remains unapproved.
+- Verify hosted invitation restrictions and privately review historical credentials. Database-password rotation is operator-reported, without independent verification here.
+- Retain the successful operator-reported November 9 application-data restore rehearsal. Full Auth/Storage/platform recovery and ongoing backup readiness still need explicit coverage.
 - Enforce reasonable database content/count limits, creation-rate defenses and budget/usage alerts before broader invitations.
 - Complete privacy, retention, administrator-access, beta expectations and support communications.
 - Verify accessibility and actual mobile/browser behavior.
