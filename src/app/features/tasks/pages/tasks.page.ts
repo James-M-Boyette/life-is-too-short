@@ -1,11 +1,5 @@
 import { BreakpointObserver } from '@angular/cdk/layout';
-import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
-import { map } from 'rxjs';
-import { MOBILE_LAYOUT_QUERY } from '@/shared/utils/mobile-layout';
-/* ToDo:
-    [x] Extract 'TaskView'
-
- */
+import { CommonModule } from '@angular/common';
 import {
     Component,
     signal,
@@ -18,48 +12,51 @@ import {
     ElementRef,
     DestroyRef,
 } from '@angular/core';
-import { Menu, MenuModule } from 'primeng/menu';
-import type { MenuItem } from 'primeng/api';
-import { ProjectDialogService } from '@/features/projects/services/project-dialog.service';
-import { CommonModule } from '@angular/common';
-import { AuthStore } from '@/shared/supabase/auth.store';
-import { TasksStore } from '@/features/tasks/state/tasks.store';
+import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { NavigationStart, Router } from '@angular/router';
-import { TasksHeaderComponent } from '@/features/tasks/components/tasks-header/tasks-header.component';
-import { ProjectsStore } from '@/features/projects/state/projects.store';
-import { ButtonModule } from 'primeng/button';
 
-import type { TaskView } from '@/features/tasks/models/task-view.model';
-import { CalendarClockService } from '@/shared/services/calendar-clock.service';
-import { getTaskDisplayDate, getTaskDateGroup } from '@/features/tasks/utils/task-scheduling.util';
-import { addLocalDays, parseLocalDate } from '@/shared/utils/date.util';
+import type { MenuItem } from 'primeng/api';
 import { ConfirmationService } from 'primeng/api';
+import { ButtonModule } from 'primeng/button';
 import { ConfirmDialogModule } from 'primeng/confirmdialog';
+import { Menu, MenuModule } from 'primeng/menu';
+import { Popover, PopoverModule } from 'primeng/popover';
+import { map } from 'rxjs';
 
 import { TaskListComponent } from '@/features/tasks/components/task-list/task-list.component';
-import type { TaskScheduleDrop } from '@/features/tasks/models/task-schedule-drop.model';
-import type { TaskReorder } from '@/features/tasks/models/task-reorder.model';
-import type { TaskCreateContext } from '../models/task-create-context.model';
-
-import {
-    calculateTaskPosition,
-    sortTasksByPosition,
-} from '@/features/tasks/utils/task-ordering.util';
-
-import { TaskCreateDialogService } from '@/features/tasks/services/task-create-dialog.service';
-import { Popover, PopoverModule } from 'primeng/popover';
 import { TaskSchedulerComponent } from '@/features/tasks/components/task-scheduler/task-scheduler.component';
-import type { Task } from '@/features/tasks/models/tasks.model';
-import type { TaskListGroup } from '@/features/tasks/models/task-list-group.model';
+import { TasksHeaderComponent } from '@/features/tasks/components/tasks-header/tasks-header.component';
+
+import type { TaskCreateContext } from '../models/task-create-context.model';
 import type {
     TaskContentChange,
     TaskContentFeedback,
 } from '@/features/tasks/models/task-content.model';
+import type { TaskListGroup } from '@/features/tasks/models/task-list-group.model';
+import type { TaskReorder } from '@/features/tasks/models/task-reorder.model';
+import type { TaskScheduleDrop } from '@/features/tasks/models/task-schedule-drop.model';
 import type {
     TaskDateField,
     TaskDateSelection,
     TaskScheduleRequest,
 } from '@/features/tasks/models/task-schedule.model';
+import type { TaskView } from '@/features/tasks/models/task-view.model';
+import type { Task } from '@/features/tasks/models/tasks.model';
+
+import { ProjectDialogService } from '@/features/projects/services/project-dialog.service';
+import { ProjectsStore } from '@/features/projects/state/projects.store';
+import { TaskCreateDialogService } from '@/features/tasks/services/task-create-dialog.service';
+import { TasksStore } from '@/features/tasks/state/tasks.store';
+import { CalendarClockService } from '@/shared/services/calendar-clock.service';
+import { AuthStore } from '@/shared/supabase/auth.store';
+
+import {
+    calculateTaskPosition,
+    sortTasksByPosition,
+} from '@/features/tasks/utils/task-ordering.util';
+import { getTaskDisplayDate, getTaskDateGroup } from '@/features/tasks/utils/task-scheduling.util';
+import { addLocalDays, parseLocalDate } from '@/shared/utils/date.util';
+import { MOBILE_LAYOUT_QUERY } from '@/shared/utils/mobile-layout';
 
 @Component({
     standalone: true,
@@ -79,6 +76,28 @@ import type {
 })
 export class TasksPage {
     private readonly projectDialogs = inject(ProjectDialogService);
+    private readonly breakpoints = inject(BreakpointObserver);
+    // One viewport subscription per page; rows/lists receive the effective capability.
+    protected readonly draggingAvailable = toSignal(
+        this.breakpoints.observe(MOBILE_LAYOUT_QUERY).pipe(map((state) => !state.matches)),
+        { initialValue: !this.breakpoints.isMatched(MOBILE_LAYOUT_QUERY) },
+    );
+    private readonly destroyRef = inject(DestroyRef);
+    private readonly element = inject<ElementRef<HTMLElement>>(ElementRef);
+    protected readonly auth = inject(AuthStore);
+    protected readonly tasksStore = inject(TasksStore);
+    protected readonly projectsStore = inject(ProjectsStore);
+    protected readonly calendarClock = inject(CalendarClockService);
+    private readonly confirmationService = inject(ConfirmationService);
+    private readonly taskCreateDialog = inject(TaskCreateDialogService);
+    private readonly router = inject(Router);
+
+    readonly view = input<TaskView>('all');
+    readonly projectId = input<string | undefined>();
+
+    private readonly projectMenu = viewChild<Menu>('projectPageMenu');
+    private readonly schedulePopover = viewChild<Popover>('schedulePopover');
+
     protected readonly viewedProject = computed(() =>
         this.view() === 'project'
             ? (this.projectsStore
@@ -89,7 +108,6 @@ export class TasksPage {
                   ) ?? null)
             : null,
     );
-    private readonly projectMenu = viewChild<Menu>('projectPageMenu');
     private projectMenuContext: {
         projectId: string;
         userId: string;
@@ -116,6 +134,188 @@ export class TasksPage {
                 '--p-menu-item-focus-background': 'var(--color-status-danger-soft)',
             },
         },
+    ];
+    readonly pageHeader = computed(() => {
+        if (this.view() === 'all') {
+            return 'All Tasks';
+        } else if (this.view() === 'inbox') {
+            return 'Inbox';
+        } else if (this.view() === 'today') {
+            return 'Today';
+        } else if (this.view() === 'upcoming') {
+            return 'Upcoming';
+        } else if (this.view() === 'project') {
+            const projectId = this.projectId();
+            const project = this.projectsStore.projects().find((p) => p.id === projectId);
+            return project ? project.name : 'Project';
+        } else {
+            return 'Tasks';
+        }
+    });
+
+    readonly error = signal<string | null>(null);
+    protected readonly contentFeedback = signal<Partial<Record<string, TaskContentFeedback>>>({});
+    private contentAttempt = 0;
+    private actionVersion = 0;
+
+    protected readonly scheduleEntryField = signal<{ field: TaskDateField }>({
+        field: 'planned_date',
+    });
+    private scheduleTrigger: HTMLElement | null = null;
+    private readonly scheduleContext = signal<{
+        taskId: string;
+        userId: string;
+        location: string;
+    } | null>(null);
+    protected readonly activeScheduleTask = computed(() => {
+        const context = this.scheduleContext();
+        if (!context || context.userId !== this.auth.userId()) return null;
+        return (
+            this.tasksStore
+                .tasks()
+                .find((task) => task.id === context.taskId && task.user_id === context.userId) ??
+            null
+        );
+    });
+    protected readonly persistedScheduleTask = signal<Task | null>(null);
+    protected readonly scheduleSaving = signal(false);
+    protected readonly scheduleError = signal<string | null>(null);
+    protected readonly failedSchedule = signal<{
+        taskId: string;
+        userId: string;
+        selection: TaskDateSelection;
+        editorVersion: number;
+    } | null>(null);
+    private editorVersion = 0;
+    private saveVersion = 0;
+    private pendingScheduleSnapshot: Task | null = null;
+    private restoreScheduleFocus = false;
+
+    protected readonly todayLayout = signal<'focus' | 'planning'>('focus');
+    protected readonly isTodayPlanning = computed(() => this.todayLayout() === 'planning');
+    protected readonly reschedulingOverdue = signal(false);
+    protected readonly overdueRescheduleError = signal<string | null>(null);
+    protected readonly reschedulingUnscheduled = signal(false);
+    protected readonly unscheduledRescheduleError = signal<string | null>(null);
+    protected readonly clearingToday = signal(false);
+    protected readonly clearTodayError = signal<string | null>(null);
+    protected readonly clearableTodayTasks = computed(() =>
+        this.todayTasks().filter((task) => task.planned_date !== null),
+    );
+    protected readonly bulkScheduleBusy = computed(
+        () => this.reschedulingOverdue() || this.reschedulingUnscheduled() || this.clearingToday(),
+    );
+
+    protected readonly showCompleted = signal(false);
+    protected readonly visibleTasks = computed(() => {
+        const tasks = this.tasksStore.tasks();
+        const view = this.view();
+
+        switch (view) {
+            case 'inbox':
+                return sortTasksByPosition(
+                    tasks.filter((task) => task.project_id === null),
+                    'project_position',
+                );
+
+            case 'project': {
+                const projectId = this.projectId();
+
+                if (!projectId) {
+                    return [];
+                }
+
+                return sortTasksByPosition(
+                    tasks.filter((task) => task.project_id === projectId),
+                    'project_position',
+                );
+            }
+
+            case 'all':
+            default:
+                return tasks;
+        }
+    });
+    protected readonly openTasks = computed(() =>
+        this.visibleTasks().filter((task) => !task.is_done),
+    );
+    protected readonly completedTasks = computed(() =>
+        this.visibleTasks().filter((task) => task.is_done),
+    );
+    protected readonly todayTasks = computed(() =>
+        sortTasksByPosition(
+            this.tasksStore
+                .tasks()
+                .filter(
+                    (task) =>
+                        !task.is_done &&
+                        getTaskDateGroup(task, this.calendarClock.today()) === 'today',
+                ),
+            'planned_position',
+        ),
+    );
+    protected readonly todayTaskGroups = computed<TaskListGroup[]>(() => {
+        const today = this.calendarClock.today();
+        const tasks = this.todayTasks();
+        return [
+            {
+                id: 'planned-today',
+                label: 'Planned for today',
+                tasks: tasks.filter((task) => task.planned_date === today),
+            },
+            {
+                id: 'due-today-unplanned',
+                label: 'Due today · Not planned',
+                tasks: tasks.filter(
+                    (task) => task.planned_date === null && task.due_date === today,
+                ),
+            },
+        ];
+    });
+    protected readonly unscheduledTasks = computed(() =>
+        sortTasksByPosition(
+            this.tasksStore
+                .tasks()
+                .filter(
+                    (task) =>
+                        !task.is_done &&
+                        getTaskDateGroup(task, this.calendarClock.today()) === 'unscheduled',
+                ),
+            'planned_position',
+        ),
+    );
+    protected readonly overdueTasks = computed(() =>
+        this.tasksStore
+            .tasks()
+            .filter(
+                (task) =>
+                    !task.is_done &&
+                    getTaskDateGroup(task, this.calendarClock.today()) === 'overdue',
+            ),
+    );
+    protected readonly upcomingDays = computed(() => {
+        const today = this.calendarClock.today();
+        const tasks = this.tasksStore.tasks().filter((task) => !task.is_done);
+
+        return [
+            { label: 'Today', date: today },
+            { label: 'Tomorrow', date: addLocalDays(today, 1) },
+            { label: '', date: addLocalDays(today, 2) },
+        ].map((day) => ({
+            ...day,
+            displayDate: parseLocalDate(day.date),
+            tasks: sortTasksByPosition(
+                tasks.filter((task) => getTaskDisplayDate(task) === day.date),
+                'planned_position',
+            ),
+        }));
+    });
+
+    protected readonly todayDropLists = ['board-today', 'board-unscheduled', 'board-overdue'];
+    protected readonly upcomingDropLists = [
+        'board-upcoming-0',
+        'board-upcoming-1',
+        'board-upcoming-2',
     ];
 
     protected toggleProjectMenu(event: MouseEvent): void {
@@ -176,17 +376,6 @@ export class TasksPage {
             sourceUrl: context.url,
         });
     }
-
-    private readonly breakpoints = inject(BreakpointObserver);
-    // One viewport subscription per page; rows/lists receive the effective capability.
-    protected readonly draggingAvailable = toSignal(
-        this.breakpoints.observe(MOBILE_LAYOUT_QUERY).pipe(map((state) => !state.matches)),
-        { initialValue: !this.breakpoints.isMatched(MOBILE_LAYOUT_QUERY) },
-    );
-    protected readonly contentFeedback = signal<Partial<Record<string, TaskContentFeedback>>>({});
-    private contentAttempt = 0;
-    private actionVersion = 0;
-    private readonly destroyRef = inject(DestroyRef);
 
     private reportActionFailure(owner: string | null, version: number, message: string): void {
         if (
@@ -269,40 +458,6 @@ export class TasksPage {
             );
         }
     }
-    private readonly element = inject<ElementRef<HTMLElement>>(ElementRef);
-    protected readonly scheduleEntryField = signal<{ field: TaskDateField }>({
-        field: 'planned_date',
-    });
-    private scheduleTrigger: HTMLElement | null = null;
-    private readonly schedulePopover = viewChild<Popover>('schedulePopover');
-    private readonly scheduleContext = signal<{
-        taskId: string;
-        userId: string;
-        location: string;
-    } | null>(null);
-    protected readonly activeScheduleTask = computed(() => {
-        const context = this.scheduleContext();
-        if (!context || context.userId !== this.auth.userId()) return null;
-        return (
-            this.tasksStore
-                .tasks()
-                .find((task) => task.id === context.taskId && task.user_id === context.userId) ??
-            null
-        );
-    });
-    protected readonly persistedScheduleTask = signal<Task | null>(null);
-    protected readonly scheduleSaving = signal(false);
-    protected readonly scheduleError = signal<string | null>(null);
-    protected readonly failedSchedule = signal<{
-        taskId: string;
-        userId: string;
-        selection: TaskDateSelection;
-        editorVersion: number;
-    } | null>(null);
-    private editorVersion = 0;
-    private saveVersion = 0;
-    private pendingScheduleSnapshot: Task | null = null;
-    private restoreScheduleFocus = false;
 
     constructor() {
         this.router.events.pipe(takeUntilDestroyed()).subscribe((event) => {
@@ -591,53 +746,9 @@ export class TasksPage {
         }
     }
 
-    protected readonly auth = inject(AuthStore);
-    protected readonly tasksStore = inject(TasksStore);
-    protected readonly projectsStore = inject(ProjectsStore);
-    readonly error = signal<string | null>(null);
-    protected readonly calendarClock = inject(CalendarClockService);
-
-    private readonly confirmationService = inject(ConfirmationService);
-
-    private readonly taskCreateDialog = inject(TaskCreateDialogService);
-
     protected openTaskDialog(context: TaskCreateContext): void {
         this.taskCreateDialog.open(context);
     }
-
-    readonly pageHeader = computed(() => {
-        if (this.view() === 'all') {
-            return 'All Tasks';
-        } else if (this.view() === 'inbox') {
-            return 'Inbox';
-        } else if (this.view() === 'today') {
-            return 'Today';
-        } else if (this.view() === 'upcoming') {
-            return 'Upcoming';
-        } else if (this.view() === 'project') {
-            const projectId = this.projectId();
-            const project = this.projectsStore.projects().find((p) => p.id === projectId);
-            return project ? project.name : 'Project';
-        } else {
-            return 'Tasks';
-        }
-    });
-    protected readonly todayLayout = signal<'focus' | 'planning'>('focus');
-
-    protected readonly isTodayPlanning = computed(() => this.todayLayout() === 'planning');
-
-    protected readonly reschedulingOverdue = signal(false);
-    protected readonly overdueRescheduleError = signal<string | null>(null);
-    protected readonly reschedulingUnscheduled = signal(false);
-    protected readonly unscheduledRescheduleError = signal<string | null>(null);
-    protected readonly clearingToday = signal(false);
-    protected readonly clearTodayError = signal<string | null>(null);
-    protected readonly clearableTodayTasks = computed(() =>
-        this.todayTasks().filter((task) => task.planned_date !== null),
-    );
-    protected readonly bulkScheduleBusy = computed(
-        () => this.reschedulingOverdue() || this.reschedulingUnscheduled() || this.clearingToday(),
-    );
 
     protected async rescheduleOverdueToToday(): Promise<void> {
         await this.updateGroupSchedule('overdue');
@@ -711,22 +822,6 @@ export class TasksPage {
     protected setTodayLayout(layout: 'focus' | 'planning'): void {
         this.todayLayout.set(layout);
     }
-    readonly projectId = input<string | undefined>();
-    protected readonly openTasks = computed(() =>
-        this.visibleTasks().filter((task) => !task.is_done),
-    );
-
-    protected readonly completedTasks = computed(() =>
-        this.visibleTasks().filter((task) => task.is_done),
-    );
-
-    protected readonly todayDropLists = ['board-today', 'board-unscheduled', 'board-overdue'];
-
-    protected readonly upcomingDropLists = [
-        'board-upcoming-0',
-        'board-upcoming-1',
-        'board-upcoming-2',
-    ];
 
     protected async onTaskDropped(event: TaskScheduleDrop): Promise<void> {
         if (!this.draggingAvailable()) return;
@@ -803,118 +898,10 @@ export class TasksPage {
         }
     }
 
-    protected readonly showCompleted = signal(false);
-
-    readonly view = input<TaskView>('all');
-    private readonly router = inject(Router);
-
     protected async signOut() {
         await this.auth.signOut();
         await this.router.navigateByUrl('/login');
     }
-
-    protected readonly visibleTasks = computed(() => {
-        const tasks = this.tasksStore.tasks();
-        const view = this.view();
-
-        switch (view) {
-            case 'inbox':
-                return sortTasksByPosition(
-                    tasks.filter((task) => task.project_id === null),
-                    'project_position',
-                );
-
-            case 'project': {
-                const projectId = this.projectId();
-
-                if (!projectId) {
-                    return [];
-                }
-
-                return sortTasksByPosition(
-                    tasks.filter((task) => task.project_id === projectId),
-                    'project_position',
-                );
-            }
-
-            case 'all':
-            default:
-                return tasks;
-        }
-    });
-
-    protected readonly todayTasks = computed(() =>
-        sortTasksByPosition(
-            this.tasksStore
-                .tasks()
-                .filter(
-                    (task) =>
-                        !task.is_done &&
-                        getTaskDateGroup(task, this.calendarClock.today()) === 'today',
-                ),
-            'planned_position',
-        ),
-    );
-
-    protected readonly todayTaskGroups = computed<TaskListGroup[]>(() => {
-        const today = this.calendarClock.today();
-        const tasks = this.todayTasks();
-        return [
-            {
-                id: 'planned-today',
-                label: 'Planned for today',
-                tasks: tasks.filter((task) => task.planned_date === today),
-            },
-            {
-                id: 'due-today-unplanned',
-                label: 'Due today · Not planned',
-                tasks: tasks.filter(
-                    (task) => task.planned_date === null && task.due_date === today,
-                ),
-            },
-        ];
-    });
-
-    protected readonly unscheduledTasks = computed(() =>
-        sortTasksByPosition(
-            this.tasksStore
-                .tasks()
-                .filter(
-                    (task) =>
-                        !task.is_done &&
-                        getTaskDateGroup(task, this.calendarClock.today()) === 'unscheduled',
-                ),
-            'planned_position',
-        ),
-    );
-
-    protected readonly overdueTasks = computed(() =>
-        this.tasksStore
-            .tasks()
-            .filter(
-                (task) =>
-                    !task.is_done &&
-                    getTaskDateGroup(task, this.calendarClock.today()) === 'overdue',
-            ),
-    );
-
-    protected readonly upcomingDays = computed(() => {
-        const today = this.calendarClock.today();
-        const tasks = this.tasksStore.tasks().filter((task) => !task.is_done);
-
-        return [
-            { label: 'Today', date: today },
-            { label: 'Tomorrow', date: addLocalDays(today, 1) },
-            { label: '', date: addLocalDays(today, 2) },
-        ].map((day) => ({
-            ...day,
-            displayDate: parseLocalDate(day.date),
-            tasks: sortTasksByPosition(
-                tasks.filter((task) => getTaskDisplayDate(task) === day.date),
-                'planned_position',
-            ),
-        }));
-    });
 
     protected confirmDeleteTask(taskId: string): void {
         const owner = this.auth.userId();
