@@ -1,6 +1,6 @@
 # Settled Decisions and Reasoning — Life Is Too Short
 
-*Last reviewed: November 8, 2026*
+*Last reviewed: December 2, 2026 against main `5beb574`*
 
 These decisions represent agreed architectural and product directions. They do not necessarily indicate that implementation is complete.
 
@@ -27,6 +27,8 @@ The current repository uses Angular 21 and PrimeNG 21.
 
 **Avoid:** Excessive business logic in templates, duplicated state, and unnecessary BehaviorSubjects.
 
+**Implementation status:** Pass 1 retained these boundaries and corrected focused reliability defects. Pass 2A/2B established formatting and scoped readability conventions through PR #102, followed by focused form-label corrections in PR #104. Follow the living [readability standards](../development/readability-standards.md); implementation cleanup does not authorize new abstraction layers.
+
 ## D03 — Modular monolith architecture
 
 **Decision:** Maintain one application with clearly separated feature domains until real requirements justify greater architectural complexity.
@@ -43,7 +45,7 @@ The current repository uses Angular 21 and PrimeNG 21.
 
 **Avoid:** Public account registration before authorization and cost protections are validated.
 
-**Implementation status:** Not confirmed complete.
+**Implementation status:** Hosted invitation/signup enforcement remains unverified. Frontend registration controls and development-mode diagnostics do not establish authorization.
 
 ## D05 — Database-enforced authorization
 
@@ -52,6 +54,8 @@ The current repository uses Angular 21 and PrimeNG 21.
 **Reasoning:** Angular guards and UI restrictions cannot protect database resources from independently crafted requests.
 
 **Avoid:** Treating frontend restrictions as security boundaries or exposing privileged service-role credentials.
+
+**Verification status:** Local PostgreSQL/Supabase tests and operator-reported staging task/project security checks passed. Production #70/#71 deployment and raw task publication removal are operator-confirmed. PR #103 removed root .env from tracking; historical secret review remains open, and database-password rotation is operator-reported. See [current status](Current_status.md) for evidence boundaries and remaining release gates.
 
 ## D06 — Conventional cloud security for the initial beta
 
@@ -99,7 +103,7 @@ Communications must disclose that privileged administrators can technically acce
 
 **Decision:** Prioritize reliable core functionality, security, styling, scheduling, and initial quality-of-life improvements before introducing additional domains.
 
-The agreed later sequence is:
+Complete the bounded quality initiative, including limited Pass 3 explanations, then resume the next approved feature-design work. The agreed later sequence is:
 
 1. Recurring tasks
 2. Second UI/UX redesign and polish
@@ -160,7 +164,7 @@ Prioritize security, outages, and data loss ahead of minor defects and feature r
 
 **Decision:** Project names navigate and a distinct chevron expands/collapses nested children. Project Edit/Delete must remain accessible through action menus that reuse existing dialogs and store operations.
 
-**Status:** PR #61 is merged, with name → optional chevron → More actions ordering. Project-page More actions is implemented separately on `codex/project-page-actions`, pending review and merge; it reuses the existing AppShell dialogs through a shell-scoped request coordinator.
+**Status:** PR #61 and project-page actions PR #63 are merged. Sidebar order is name → optional chevron → More actions. Both entry points reuse AppShell dialogs and persistence; the page uses a shell-scoped request coordinator. The intermittent mobile menu-switching focus/Escape defect remains unresolved.
 
 ## D19 — Shell and privilege distinction
 
@@ -171,6 +175,12 @@ Prioritize security, outages, and data loss ahead of minor defects and feature r
 **Decision:** Preserve distinct concepts. Nested child projects are separate navigable projects; sections would group tasks *inside* a project.
 
 **Status:** Section behavior and data modeling remain exploratory, not authorized implementation.
+
+## D21 — Synchronization rollout and evidence boundaries
+
+**Decision:** Production currently uses API-only synchronization. Retain complete authenticated API reads, account isolation, and recovery safeguards. Private Broadcast activation requires separate verified environment compatibility and explicit deployment approval.
+
+**Status:** Production raw task publication removal completed per operator. #75 installed on staging and passed catalogs, but live owner authorization failed after partitions were available. Broadcast is deferred; local success does not establish hosted acceptance. Feature development may proceed independently. [Production cutover](../verification/task-publication-cutover.md), [current status](Current_status.md)
 
 ## Not settled decisions
 
