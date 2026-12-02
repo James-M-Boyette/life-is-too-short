@@ -20,9 +20,11 @@ Project **sections** are *not* child projects and are not authorized in these PR
 
 Pass 1 reliability fixes and Pass 2A/2B formatting/readability batches are merged through PR #102. PR #103 stopped tracking root .env; private historical secret review remains outstanding. PR #104 completed focused Login/TaskCreate label corrections. Finish the current bounded Pass 2C reconciliation and a tightly limited Pass 3, then resume the next approved feature-design work. [Current status and evidence](Current_status.md)
 
-The feature sequence remains recurring tasks, dedicated second UI/UX assessment and polish, Habit Tracker, and later planning evaluation. The existing initial quality-of-life wave and approved design work precede that later sequence.
+After the limited Pass 3, resume feature development with recurring tasks as the next significant planned feature. Select any remaining short-term quality-of-life improvements deliberately. The subsequent sequence remains dedicated second UI/UX assessment and polish, Habit Tracker, and later planning capabilities. Security and reliability work continues throughout, especially before inviting additional users.
 
-## Next feature-design work — Mobile task views
+## Deferred design guidance — Mobile task views
+
+Mobile Today/Upcoming improvements remain desirable but are currently deprioritized. This guidance does not select them as the next implementation task; revisit their priority explicitly before scheduling work.
 
 Design before implementing Today/Upcoming on phones. Preserve the difference between planned intentions, due-only obligations and overdue work; evaluate stacked groups, mobile navigation between dates, quick capture, scheduling overlays, touch targets and scrolling. Review Inbox/Project task presentation too. Do not re-enable mobile drag by default. Explore accessible non-drag manual ordering as a later option.
 
