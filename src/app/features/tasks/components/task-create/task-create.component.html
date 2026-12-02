@@ -3,6 +3,7 @@
         <input
             type="text"
             name="task-title"
+            aria-label="Task title"
             placeholder="Add a task …"
             formControlName="title"
             [disabled]="disabled()" />
@@ -24,6 +25,7 @@
     <footer class="task-actions">
         <p-treeselect
             class="assign-to-project-dropdown"
+            ariaLabel="Project"
             [options]="projectOptions()"
             placeholder="Select a Project"
             formControlName="project"
@@ -33,6 +35,7 @@
 
         <p-datepicker
             formControlName="plannedDate"
+            ariaLabel="Planned date"
             [showIcon]="true"
             iconDisplay="input"
             [showClear]="true"

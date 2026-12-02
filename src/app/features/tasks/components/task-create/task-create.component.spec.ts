@@ -151,3 +151,28 @@ describe('TaskCreateComponent', () => {
         expect(create).toHaveBeenCalledWith(expect.objectContaining({ description: source }));
     });
 });
+
+describe('TaskCreateComponent rendered accessible names', () => {
+    it('names the native fields and PrimeNG focusable inputs while retaining Markdown help', async () => {
+        await TestBed.configureTestingModule({
+            imports: [TaskCreateComponent],
+        }).compileComponents();
+        const fixture = TestBed.createComponent(TaskCreateComponent);
+        await fixture.whenStable();
+
+        const title = fixture.nativeElement.querySelector('input[formcontrolname="title"]');
+        const description = fixture.nativeElement.querySelector('textarea');
+        const project = fixture.nativeElement.querySelector('p-treeselect input[role="combobox"]');
+        const plannedDate = fixture.nativeElement.querySelector('p-datepicker input[role="combobox"]');
+        expect(title.getAttribute('aria-label')).toBe('Task title');
+        expect(description.getAttribute('aria-label')).toBe('Task description (Markdown)');
+        expect(project).toBeTruthy();
+        expect(project.getAttribute('aria-label')).toBe('Project');
+        expect(plannedDate).toBeTruthy();
+        expect(plannedDate.getAttribute('aria-label')).toBe('Planned date');
+        const helpId = description.getAttribute('aria-describedby');
+        expect(fixture.nativeElement.querySelector('#' + helpId)?.textContent)
+            .toContain('Use Markdown for lists, bold, italic, and links.');
+        fixture.destroy();
+    });
+});
