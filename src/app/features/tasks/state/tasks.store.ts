@@ -1,31 +1,26 @@
-import type { TaskContent } from '../models/task-content.model';
-/** ToDo:
-    [] Split repository/data-access concerns from application state
-*/
-import { Injectable, effect, inject, signal } from '@angular/core';
 import { DOCUMENT } from '@angular/common';
-import { TASK_SYNC_CONFIG } from './task-sync.config';
+import { Injectable, effect, inject, signal } from '@angular/core';
+
 import type { RealtimeChannel } from '@supabase/supabase-js';
-// import { supabase } from '@/shared/supabase/supabase.client';
-import { SUPABASE_CLIENT } from '@/shared/supabase/supabase.client';
-import { AuthStore } from '@/shared/supabase/auth.store';
-import type { TaskStatus, Task } from '@/features/tasks/models/tasks.model';
+
+import type { TaskContent } from '../models/task-content.model';
 import type { TaskPlanningPlacement } from '@/features/tasks/models/task-schedule-drop.model';
-
-import type { TaskOrderField } from '@/features/tasks/utils/task-ordering.util';
-
+import type { Task } from '@/features/tasks/models/tasks.model';
 import {
+    calculateTaskPosition,
     getFirstTaskPosition,
     getNextTaskPosition,
     getTaskPlanningContext,
-    calculateTaskPosition,
+    type TaskOrderField,
 } from '@/features/tasks/utils/task-ordering.util';
+import { AuthStore } from '@/shared/supabase/auth.store';
+import { SUPABASE_CLIENT } from '@/shared/supabase/supabase.client';
 
-// Type for inserting a new task
-type NewTaskInsert = {
-    user_id: string;
-    title: string;
-};
+import { TASK_SYNC_CONFIG } from './task-sync.config';
+
+/** ToDo:
+    [] Split repository/data-access concerns from application state
+*/
 
 type AddTaskInput = {
     title: string;
