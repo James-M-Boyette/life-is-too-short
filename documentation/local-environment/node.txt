@@ -1,0 +1,13 @@
+My regular Windows PowerShell environment is working correctly:
+
+- Node.js: v24.22.3
+- Node path: `C:\Users\james\AppData\Local\Author Software\nvm\.nodejs\node.exe`
+- pnpm: 9.15.9
+
+Do not reinstall Node, upgrade it, or modify persistent Windows environment variables.
+
+If Node becomes unavailable in your execution environment, check the current process PATH and command resolution, then compare them with my working PowerShell environment.
+
+Prefer the existing NVM-managed Node executable over the Node runtime bundled with Codex. A temporary, process-local PATH correction is acceptable if necessary.
+
+Document what caused command discovery to fail and what restored it. Do not make environment changes unrelated to the current task.
