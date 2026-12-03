@@ -19,8 +19,10 @@
                         pTooltip="Expand navigation"
                         tooltipPosition="right"
                         (click)="setDesktopCollapsed(false)"
-                        ><i class="pi pi-angle-double-right" aria-hidden="true"></i
-                    ></button>
+                        ><tabler-icon
+                            [icon]="icons.chevronsRight"
+                            [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }"
+                    /></button>
                     @for (destination of railDestinations; track destination.route) {
                         <a
                             class="navigation-control"
@@ -30,7 +32,9 @@
                             [attr.aria-label]="destination.label"
                             [pTooltip]="destination.label"
                             tooltipPosition="right">
-                            <i [class]="destination.icon" aria-hidden="true"></i>
+                            <tabler-icon
+                                [icon]="destination.icon"
+                                [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
                         </a>
                     }
                 </nav>
@@ -44,8 +48,10 @@
                     pTooltip="Collapse navigation"
                     tooltipPosition="right"
                     (click)="setDesktopCollapsed(true)"
-                    ><i class="pi pi-angle-double-left" aria-hidden="true"></i
-                ></button>
+                    ><tabler-icon
+                        [icon]="icons.chevronsLeft"
+                        [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }"
+                /></button>
             }
 
             <aside

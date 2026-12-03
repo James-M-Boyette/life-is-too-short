@@ -11,6 +11,15 @@ import {
     viewChild,
 } from '@angular/core';
 import { DOCUMENT } from '@angular/common';
+
+import {
+    IconChevronDown,
+    IconChevronUp,
+    IconLogout,
+    IconPalette,
+    IconUser,
+    TablerIconComponent,
+} from '@tabler/icons-angular';
 import { Popover, PopoverModule } from 'primeng/popover';
 import { FocusTrapModule } from 'primeng/focustrap';
 import { PALETTE_OPTIONS, type PaletteId } from '@/shared/theme/theme-palette';
@@ -20,7 +29,7 @@ import { accountIdentity, type AccountUser } from './account-identity';
 @Component({
     selector: 'app-account-controls',
     standalone: true,
-    imports: [PopoverModule, FocusTrapModule],
+    imports: [TablerIconComponent, PopoverModule, FocusTrapModule],
     templateUrl: './account-controls.component.html',
     styleUrl: './account-controls.component.scss',
     changeDetection: ChangeDetectionStrategy.OnPush,
@@ -49,6 +58,14 @@ export class AccountControlsComponent {
     private restoreOnHide = true;
 
     protected readonly identity = computed(() => accountIdentity(this.user()));
+
+    protected readonly icons = {
+        user: IconUser,
+        chevronDown: IconChevronDown,
+        palette: IconPalette,
+        chevronUp: IconChevronUp,
+        logout: IconLogout,
+    };
 
     constructor() {
         let previousMobile = this.mobile();

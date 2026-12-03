@@ -35,6 +35,9 @@ importers:
       '@supabase/supabase-js':
         specifier: ^2.96.0
         version: 2.96.0
+      '@tabler/icons-angular':
+        specifier: 3.55.0
+        version: 3.55.0(@angular/common@21.1.4(@angular/core@21.1.4(@angular/compiler@21.1.4)(rxjs@7.8.2))(rxjs@7.8.2))(@angular/core@21.1.4(@angular/compiler@21.1.4)(rxjs@7.8.2))(@tabler/icons@3.55.0)
       markdown-it:
         specifier: ^15.0.3
         version: 15.0.3
@@ -1543,6 +1546,16 @@ packages:
   '@supabase/supabase-js@2.96.0':
     resolution: {integrity: sha512-KaIHsO6LU1cuqpYMsprQhfedRJFuTAf4dr8/k4/4Po6urRVXIWzmdY/lHPnf8Mzw2Fh0ueQVQYdaXzOvCBGnGQ==}
     engines: {node: '>=20.0.0'}
+
+  '@tabler/icons-angular@3.55.0':
+    resolution: {integrity: sha512-E1kjUq2CNbjbE680ARTAswiZOZllxkpm2lfxgugDjDmWQSgjkwviZQ83XpH39ovJH2p1hUsWy8trR/x382xCQw==}
+    peerDependencies:
+      '@angular/common': '>=21.0.0'
+      '@angular/core': '>=21.0.0'
+      '@tabler/icons': 3.55.0
+
+  '@tabler/icons@3.55.0':
+    resolution: {integrity: sha512-ngGMQcduaI9os/6YY7tcWaJamGBNSwZXdpPtfuqw+zV42//tb1JFMZNqJoFeXnLQU9EwHqX9UfR9vxUodNKZkg==}
 
   '@tufjs/canonical-json@2.0.0':
     resolution: {integrity: sha512-yVtV8zsdo8qFHe+/3kw81dSLyF7D576A5cCFCi4X7B39tWT7SekaEFUnvnWJHz+9qO7qJTah1JbrDjWKqFtdWA==}
@@ -4348,6 +4361,14 @@ snapshots:
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
+
+  '@tabler/icons-angular@3.55.0(@angular/common@21.1.4(@angular/core@21.1.4(@angular/compiler@21.1.4)(rxjs@7.8.2))(rxjs@7.8.2))(@angular/core@21.1.4(@angular/compiler@21.1.4)(rxjs@7.8.2))(@tabler/icons@3.55.0)':
+    dependencies:
+      '@angular/common': 21.1.4(@angular/core@21.1.4(@angular/compiler@21.1.4)(rxjs@7.8.2))(rxjs@7.8.2)
+      '@angular/core': 21.1.4(@angular/compiler@21.1.4)(rxjs@7.8.2)
+      '@tabler/icons': 3.55.0
+
+  '@tabler/icons@3.55.0': {}
 
   '@tufjs/canonical-json@2.0.0': {}
 

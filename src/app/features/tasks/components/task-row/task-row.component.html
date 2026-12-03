@@ -8,7 +8,12 @@
     [cdkDragDisabled]="!draggable() || disabled() || editing() || movingProject()">
     <ng-template #leading>
         @if (draggable()) {
-            <span class="task-drag-handle" aria-hidden="true"><i class="pi pi-bars"></i></span>
+            <span class="task-drag-handle" aria-hidden="true"
+                ><tabler-icon
+                    [icon]="icons.menu2"
+                    [size]="16"
+                    [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }"
+            /></span>
         }
         <button
             type="button"
@@ -36,8 +41,10 @@
                 tooltipPosition="bottom"
                 [disabled]="disabled() || editing()"
                 (click)="startEdit('title', 'pencil')"
-                ><i class="pi pi-pencil" aria-hidden="true"></i
-            ></button>
+                ><tabler-icon
+                    [icon]="icons.pencil"
+                    [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }"
+            /></button>
         }
         <button
             pButton
@@ -50,7 +57,9 @@
             [disabled]="disabled() || editing()"
             [attr.data-schedule-task-id]="task().id"
             (click)="openSchedule($event)">
-            <i class="pi pi-calendar-clock" aria-hidden="true"></i>
+            <tabler-icon
+                [icon]="icons.calendarClock"
+                [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
         </button>
 
         <button
@@ -68,7 +77,9 @@
             [disabled]="disabled()"
             (click)="openActions($event)"
             (keydown.arrowdown)="openActionsWithKeyboard($event)">
-            <i class="pi pi-ellipsis-h" aria-hidden="true"></i>
+            <tabler-icon
+                [icon]="icons.dots"
+                [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
         </button>
         <p-menu
             #actionsMenu
@@ -76,7 +87,18 @@
             [model]="menuItems()"
             [popup]="true"
             appendTo="body"
-            [ariaLabel]="'Actions for ' + task().title" />
+            [ariaLabel]="'Actions for ' + task().title">
+            <ng-template #item let-item>
+                <a class="p-menu-item-link" tabindex="-1">
+                    <tabler-icon
+                        class="p-menu-item-icon"
+                        [icon]="item.tablerIcon"
+                        [size]="18"
+                        [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+                    <span class="p-menu-item-label">{{ item.label }}</span>
+                </a>
+            </ng-template>
+        </p-menu>
     </ng-template>
     <ng-template #metadata>
         <div class="meta">
@@ -93,8 +115,12 @@
                     placeholder="No Project"
                     [showClear]="true">
                     <ng-template #dropdownicon
-                        ><i class="pi pi-chevron-down project-chevron" aria-hidden="true"></i
-                    ></ng-template>
+                        ><tabler-icon
+                            [icon]="icons.chevronDown"
+                            [size]="16"
+                            class="project-chevron"
+                            [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }"
+                    /></ng-template>
                     <ng-template #clearicon>
                         <button
                             type="button"
@@ -103,7 +129,9 @@
                             pTooltip="Move to Inbox"
                             tooltipPosition="bottom"
                             [disabled]="disabled() || editing()">
-                            <i class="pi pi-times" aria-hidden="true"></i>
+                            <tabler-icon
+                                [icon]="icons.x"
+                                [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
                         </button>
                     </ng-template>
                 </p-treeselect>
@@ -111,9 +139,10 @@
 
             @if (editing()) {
                 <span class="compact-edit-project">
-                    <i
-                        [class]="task().project_id ? 'pi pi-folder' : 'pi pi-inbox'"
-                        aria-hidden="true"></i>
+                    <tabler-icon
+                        [icon]="task().project_id ? icons.folder : icons.inbox"
+                        [size]="16"
+                        [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
                     <span>{{ projectName() }}</span>
                 </span>
             }
@@ -138,10 +167,20 @@
                             class="expanded-date-tag"
                             aria-hidden="true"
                             severity="secondary"
-                            [value]="'Planned: ' + (date | date: 'MMM d')"
-                            icon="pi pi-calendar" />
+                            [value]="'Planned: ' + (date | date: 'MMM d')">
+                            <ng-template #icon
+                                ><tabler-icon
+                                    [icon]="icons.calendar"
+                                    [size]="16"
+                                    [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }"
+                            /></ng-template>
+                        </p-tag>
                         <span class="compact-date-label" aria-hidden="true"
-                            ><i class="pi pi-calendar"></i> {{ date | date: 'MMM d' }}</span
+                            ><tabler-icon
+                                [icon]="icons.calendar"
+                                [size]="16"
+                                [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+                            {{ date | date: 'MMM d' }}</span
                         >
                     </button>
                 }
@@ -168,10 +207,20 @@
                             class="expanded-date-tag"
                             aria-hidden="true"
                             [severity]="isDueOverdue() ? 'danger' : 'secondary'"
-                            [value]="'Due: ' + (date | date: 'MMM d')"
-                            icon="pi pi-flag" />
+                            [value]="'Due: ' + (date | date: 'MMM d')">
+                            <ng-template #icon
+                                ><tabler-icon
+                                    [icon]="icons.flag"
+                                    [size]="16"
+                                    [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }"
+                            /></ng-template>
+                        </p-tag>
                         <span class="compact-date-label" aria-hidden="true"
-                            ><i class="pi pi-flag"></i> Due {{ date | date: 'MMM d' }}</span
+                            ><tabler-icon
+                                [icon]="icons.flag"
+                                [size]="16"
+                                [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+                            Due {{ date | date: 'MMM d' }}</span
                         >
                     </button>
                 }
@@ -186,7 +235,10 @@
                         [disabled]="disabled() || editing()"
                         [attr.data-schedule-task-id]="task().id"
                         (click)="openSchedule($event, 'planned_date')"
-                        ><i class="pi pi-calendar-clock" aria-hidden="true"></i> Schedule</button
+                        ><tabler-icon
+                            [icon]="icons.calendarClock"
+                            [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+                        Schedule</button
                     >
                 }
             </div>
@@ -199,10 +251,12 @@
                 [attr.aria-label]="'Go to ' + projectName()"
                 [pTooltip]="projectName()"
                 tooltipPosition="bottom">
-                <i
-                    [class]="task().project_id ? 'pi pi-folder' : 'pi pi-inbox'"
-                    aria-hidden="true"></i
-                ><span>{{ projectName() }}</span>
+                <tabler-icon
+                    [icon]="task().project_id ? icons.folder : icons.inbox"
+                    [size]="16"
+                    [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" /><span>{{
+                    projectName()
+                }}</span>
             </a>
         </div>
     </ng-template>

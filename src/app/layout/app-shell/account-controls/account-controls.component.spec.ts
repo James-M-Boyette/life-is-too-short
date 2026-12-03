@@ -21,7 +21,7 @@ describe('AccountControlsComponent', () => {
         trigger().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })); await settle();
         expect(trigger().getAttribute('aria-expanded')).toBe('true');
         expect(fixture.nativeElement.querySelectorAll('.avatar')).toHaveLength(1);
-        expect(panel().querySelector('.avatar, .pi-user, .pi-chart-line')).toBeNull();
+        expect(panel().querySelector('.avatar, .identity svg')).toBeNull();
         expect(panel().textContent).toContain('Ada Lovelace');
         expect(panel().textContent).toContain('ada@example.com');
         expect(document.activeElement?.textContent).toContain('Appearance');

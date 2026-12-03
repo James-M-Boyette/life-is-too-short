@@ -22,8 +22,11 @@
                 [attr.aria-label]="'More actions for project ' + project.name"
                 title="Project actions"
                 (click)="toggleProjectMenu($event)"
-                ><i pButtonIcon class="pi pi-ellipsis-h" aria-hidden="true"></i
-            ></button>
+                ><tabler-icon
+                    [icon]="icons.dots"
+                    pButtonIcon
+                    [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }"
+            /></button>
         }
     </app-tasks-header>
 
@@ -42,7 +45,18 @@
         [popup]="true"
         appendTo="body"
         ariaLabel="Project actions"
-        (onHide)="projectMenuHidden()" />
+        (onHide)="projectMenuHidden()">
+        <ng-template #item let-item>
+            <a class="p-menu-item-link" tabindex="-1">
+                <tabler-icon
+                    class="p-menu-item-icon"
+                    [icon]="item.tablerIcon"
+                    [size]="18"
+                    [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+                <span class="p-menu-item-label">{{ item.label }}</span>
+            </a>
+        </ng-template>
+    </p-menu>
 
     @if (scheduleError(); as message) {
         <div class="schedule-save-error" role="alert">
@@ -80,7 +94,9 @@
                     [class.today-toolbar__mode--active]="!isTodayPlanning()"
                     [attr.aria-pressed]="!isTodayPlanning()"
                     (click)="setTodayLayout('focus')">
-                    <i class="pi pi-list-check" aria-hidden="true"></i>
+                    <tabler-icon
+                        [icon]="icons.listCheck"
+                        [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
                     Focus
                 </button>
 
@@ -90,7 +106,9 @@
                     [class.today-toolbar__mode--active]="isTodayPlanning()"
                     [attr.aria-pressed]="isTodayPlanning()"
                     (click)="setTodayLayout('planning')">
-                    <i class="pi pi-th-large" aria-hidden="true"></i>
+                    <tabler-icon
+                        [icon]="icons.layoutGrid"
+                        [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
                     Plan
                 </button>
             </div>
@@ -107,7 +125,6 @@
                     @if (isTodayPlanning()) {
                         <p-button
                             label="Clear Today's Schedule"
-                            icon="pi pi-calendar-minus"
                             size="small"
                             [text]="true"
                             [loading]="clearingToday()"
@@ -116,7 +133,14 @@
                                 bulkScheduleBusy() ||
                                 clearableTodayTasks().length === 0
                             "
-                            (onClick)="clearTodaySchedule()" />
+                            (onClick)="clearTodaySchedule()">
+                            <ng-template #icon
+                                ><tabler-icon
+                                    [icon]="icons.calendarMinus"
+                                    [size]="16"
+                                    [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }"
+                            /></ng-template>
+                        </p-button>
                     }
                 </div>
 
@@ -134,7 +158,10 @@
                             plannedDate: calendarClock.today(),
                         })
                     ">
-                    <i class="pi pi-plus" pButtonIcon aria-hidden="true"></i>
+                    <tabler-icon
+                        [icon]="icons.plus"
+                        pButtonIcon
+                        [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
                     <span pButtonLabel>Add Task</span>
                 </button>
 
@@ -166,7 +193,9 @@
 
             @if (!isTodayPlanning()) {
                 <aside class="today-board__prompt">
-                    <i class="pi pi-calendar" aria-hidden="true"></i>
+                    <tabler-icon
+                        [icon]="icons.calendar"
+                        [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
 
                     <h2>Need to reorganize?</h2>
 
@@ -193,7 +222,6 @@
                         >
                         <p-button
                             label="Reschedule for today"
-                            icon="pi pi-calendar"
                             size="small"
                             [text]="true"
                             [loading]="reschedulingUnscheduled()"
@@ -202,7 +230,14 @@
                                 bulkScheduleBusy() ||
                                 unscheduledTasks().length === 0
                             "
-                            (onClick)="rescheduleUnscheduledToToday()" />
+                            (onClick)="rescheduleUnscheduledToToday()">
+                            <ng-template #icon
+                                ><tabler-icon
+                                    [icon]="icons.calendar"
+                                    [size]="16"
+                                    [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }"
+                            /></ng-template>
+                        </p-button>
                     </div>
 
                     @if (unscheduledRescheduleError(); as message) {
@@ -240,7 +275,6 @@
                         <h2 id="overdue-heading">Overdue ({{ overdueTasks().length }})</h2>
                         <p-button
                             label="Reschedule for today"
-                            icon="pi pi-calendar"
                             size="small"
                             [text]="true"
                             [loading]="reschedulingOverdue()"
@@ -249,7 +283,14 @@
                                 bulkScheduleBusy() ||
                                 overdueTasks().length === 0
                             "
-                            (onClick)="rescheduleOverdueToToday()" />
+                            (onClick)="rescheduleOverdueToToday()">
+                            <ng-template #icon
+                                ><tabler-icon
+                                    [icon]="icons.calendar"
+                                    [size]="16"
+                                    [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }"
+                            /></ng-template>
+                        </p-button>
                     </div>
                     @if (overdueRescheduleError(); as message) {
                         <p role="alert">{{ message }}</p>
@@ -299,7 +340,10 @@
                                 plannedDate: day.date,
                             })
                         ">
-                        <i class="pi pi-plus" pButtonIcon aria-hidden="true"></i>
+                        <tabler-icon
+                            [icon]="icons.plus"
+                            pButtonIcon
+                            [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
                         <span pButtonLabel>Add Task</span>
                     </button>
 
@@ -342,7 +386,10 @@
                                 plannedDate: null,
                             })
                         ">
-                        <i class="pi pi-plus" pButtonIcon aria-hidden="true"></i>
+                        <tabler-icon
+                            [icon]="icons.plus"
+                            pButtonIcon
+                            [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
                         <span pButtonLabel>Add Task</span>
                     </button>
                 </div>
@@ -377,9 +424,9 @@
                 [attr.aria-expanded]="showCompleted()"
                 aria-controls="completed-task-list"
                 (click)="showCompleted.set(!showCompleted())">
-                <i
-                    [class]="showCompleted() ? 'pi pi-chevron-down' : 'pi pi-chevron-right'"
-                    aria-hidden="true"></i>
+                <tabler-icon
+                    [icon]="showCompleted() ? icons.chevronDown : icons.chevronRight"
+                    [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
 
                 Completed ({{ completedTasks().length }})
             </button>
@@ -427,7 +474,15 @@
     </section>
 </section>
 
-<p-confirmDialog />
+<p-confirmDialog>
+    <ng-template #icon>
+        <tabler-icon
+            class="p-confirmdialog-icon"
+            [icon]="icons.alertTriangle"
+            [size]="32"
+            [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+    </ng-template>
+</p-confirmDialog>
 
 <p-popover #schedulePopover ariaLabelledBy="schedule-task-heading" (onHide)="onScheduleHidden()">
     @for (task of activeScheduleTask() ? [activeScheduleTask()!] : []; track task.id) {

@@ -1,4 +1,5 @@
 import { ApplicationConfig, provideBrowserGlobalErrorListeners } from '@angular/core';
+import { provideTablerIconConfig } from '@tabler/icons-angular';
 import { providePrimeNG } from 'primeng/config';
 // import Aura from '@primeuix/themes/aura';
 // import Material from '@primeuix/themes/material';
@@ -11,6 +12,7 @@ import { routes } from './app.routes';
 
 export const appConfig: ApplicationConfig = {
     providers: [
+        provideTablerIconConfig({ size: 20, stroke: 1.75 }),
         provideBrowserGlobalErrorListeners(),
         provideRouter(routes, withComponentInputBinding()),
         providePrimeNG({

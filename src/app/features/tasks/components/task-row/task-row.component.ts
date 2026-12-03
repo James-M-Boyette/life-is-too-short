@@ -17,6 +17,21 @@ import {
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 
+import {
+    IconCalendar,
+    IconCalendarClock,
+    IconChevronDown,
+    IconDots,
+    IconFlag,
+    IconFolder,
+    IconInbox,
+    IconMenu2,
+    IconPencil,
+    IconTrash,
+    IconX,
+    TablerIconComponent,
+} from '@tabler/icons-angular';
+
 import type { MenuItem, TreeNode } from 'primeng/api';
 import { ButtonModule } from 'primeng/button';
 import { Menu, MenuModule } from 'primeng/menu';
@@ -48,6 +63,7 @@ import { TaskContentEditorComponent } from '../task-content-editor/task-content-
 @Component({
     standalone: true,
     imports: [
+        TablerIconComponent,
         CommonModule,
         RouterLink,
         ButtonModule,
@@ -139,13 +155,13 @@ export class TaskRowComponent {
     protected readonly menuItems = computed<MenuItem[]>(() => [
         {
             label: 'Edit task',
-            icon: 'pi pi-pencil',
+            tablerIcon: IconPencil,
             disabled: this.disabled() || !!this.contentFeedback()?.pending || this.editing(),
             command: () => this.startEdit('title'),
         },
         {
             label: 'Move to project',
-            icon: 'pi pi-folder',
+            tablerIcon: IconFolder,
             disabled: this.disabled() || this.editing(),
             command: () => {
                 if (!this.disabled() && !this.editing()) this.movingProject.set(true);
@@ -153,7 +169,7 @@ export class TaskRowComponent {
         },
         {
             label: 'Delete task',
-            icon: 'pi pi-trash',
+            tablerIcon: IconTrash,
             // PrimeNG applies these item-local tokens to both pointer and active-descendant focus states.
             // Inline item styling follows the popup when it is appended to body.
             style: {
@@ -172,6 +188,19 @@ export class TaskRowComponent {
             },
         },
     ]);
+
+    protected readonly icons = {
+        menu2: IconMenu2,
+        calendarClock: IconCalendarClock,
+        dots: IconDots,
+        x: IconX,
+        folder: IconFolder,
+        inbox: IconInbox,
+        calendar: IconCalendar,
+        flag: IconFlag,
+        pencil: IconPencil,
+        chevronDown: IconChevronDown,
+    };
 
     constructor() {
         let editingOwner: string | null = null;

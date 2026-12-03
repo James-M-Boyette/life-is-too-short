@@ -13,6 +13,16 @@ import {
 import { toSignal } from '@angular/core/rxjs-interop';
 import { NavigationEnd, Router, RouterLink, RouterLinkActive } from '@angular/router';
 
+import {
+    IconChevronDown,
+    IconChevronRight,
+    IconDots,
+    IconPencil,
+    IconPlus,
+    IconTrash,
+    TablerIconComponent,
+} from '@tabler/icons-angular';
+
 import type { MenuItem, TreeNode } from 'primeng/api';
 import { Menu, MenuModule } from 'primeng/menu';
 import { TooltipModule } from 'primeng/tooltip';
@@ -25,7 +35,14 @@ import { toProjectTreeNodes } from '@/features/projects/utils/project-tree-node.
 @Component({
     selector: 'app-sidebar',
     standalone: true,
-    imports: [RouterLink, RouterLinkActive, TreeModule, TooltipModule, MenuModule],
+    imports: [
+        TablerIconComponent,
+        RouterLink,
+        RouterLinkActive,
+        TreeModule,
+        TooltipModule,
+        MenuModule,
+    ],
     templateUrl: './app-sidebar.component.html',
     styleUrl: './app-sidebar.component.scss',
 })
@@ -112,12 +129,12 @@ export class AppSidebarComponent {
     protected readonly menuItems: MenuItem[] = [
         {
             label: 'Edit project',
-            icon: 'pi pi-pencil',
+            tablerIcon: IconPencil,
             command: () => this.requestProjectAction('edit'),
         },
         {
             label: 'Delete project',
-            icon: 'pi pi-trash',
+            tablerIcon: IconTrash,
             command: () => this.requestProjectAction('delete'),
             style: {
                 '--p-menu-item-color': 'var(--color-status-danger)',
@@ -128,6 +145,13 @@ export class AppSidebarComponent {
             },
         },
     ];
+
+    protected readonly icons = {
+        plus: IconPlus,
+        chevronDown: IconChevronDown,
+        chevronRight: IconChevronRight,
+        dots: IconDots,
+    };
 
     constructor() {
         inject(DestroyRef).onDestroy(() =>
