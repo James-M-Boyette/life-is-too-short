@@ -12,3 +12,10 @@ body {
     background: var(--color-surface-page);
     color: var(--color-text-primary);
 }
+
+tabler-icon {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    vertical-align: middle;
+}

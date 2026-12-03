@@ -15,6 +15,21 @@ import {
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { NavigationStart, Router } from '@angular/router';
 
+import {
+    IconAlertTriangle,
+    IconCalendar,
+    IconCalendarMinus,
+    IconChevronDown,
+    IconChevronRight,
+    IconDots,
+    IconLayoutGrid,
+    IconListCheck,
+    IconPencil,
+    IconPlus,
+    IconTrash,
+    TablerIconComponent,
+} from '@tabler/icons-angular';
+
 import type { MenuItem } from 'primeng/api';
 import { ConfirmationService } from 'primeng/api';
 import { ButtonModule } from 'primeng/button';
@@ -62,6 +77,7 @@ import { MOBILE_LAYOUT_QUERY } from '@/shared/utils/mobile-layout';
 @Component({
     standalone: true,
     imports: [
+        TablerIconComponent,
         CommonModule,
         MenuModule,
         ButtonModule,
@@ -120,12 +136,12 @@ export class TasksPage {
     protected readonly projectMenuItems: MenuItem[] = [
         {
             label: 'Edit project',
-            icon: 'pi pi-pencil',
+            tablerIcon: IconPencil,
             command: () => this.requestProjectDialog('edit'),
         },
         {
             label: 'Delete project',
-            icon: 'pi pi-trash',
+            tablerIcon: IconTrash,
             command: () => this.requestProjectDialog('delete'),
             style: {
                 '--p-menu-item-color': 'var(--color-status-danger)',
@@ -321,6 +337,18 @@ export class TasksPage {
         'board-upcoming-1',
         'board-upcoming-2',
     ];
+
+    protected readonly icons = {
+        alertTriangle: IconAlertTriangle,
+        calendarMinus: IconCalendarMinus,
+        listCheck: IconListCheck,
+        layoutGrid: IconLayoutGrid,
+        plus: IconPlus,
+        calendar: IconCalendar,
+        chevronDown: IconChevronDown,
+        chevronRight: IconChevronRight,
+        dots: IconDots,
+    };
 
     constructor() {
         this.router.events.pipe(takeUntilDestroyed()).subscribe((event) => {
@@ -525,7 +553,6 @@ export class TasksPage {
             header: 'Delete task?',
             message: `Are you sure you want to delete this task? \n
             This action cannot be undone.`,
-            icon: 'pi pi-exclamation-triangle',
             acceptLabel: 'Delete',
             rejectLabel: 'Cancel',
             acceptButtonStyleClass: 'p-button-danger',

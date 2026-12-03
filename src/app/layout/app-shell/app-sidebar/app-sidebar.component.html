@@ -1,7 +1,9 @@
 <nav class="sidebar-navigation">
     <section class="focus-navigation">
         <button type="button" (click)="createTask.emit()">
-            <i class="pi pi-plus" aria-hidden="true"></i>
+            <tabler-icon
+                [icon]="icons.plus"
+                [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
             Add Task
         </button>
 
@@ -47,7 +49,9 @@
                 tooltipPosition="bottom"
                 aria-label="Create a project"
                 (click)="createProject.emit()">
-                <i class="pi pi-plus" aria-hidden="true"></i>
+                <tabler-icon
+                    [icon]="icons.plus"
+                    [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
             </button>
         </header>
 
@@ -82,11 +86,10 @@
                             [attr.aria-expanded]="!!node.expanded"
                             (keydown)="onProjectControlKeydown($event)"
                             (click)="$event.stopPropagation(); toggleProjectChildren(node)">
-                            <i
-                                [class]="
-                                    node.expanded ? 'pi pi-chevron-down' : 'pi pi-chevron-right'
-                                "
-                                aria-hidden="true"></i>
+                            <tabler-icon
+                                [icon]="node.expanded ? icons.chevronDown : icons.chevronRight"
+                                [size]="16"
+                                [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
                         </button>
                     }
 
@@ -100,7 +103,9 @@
                         [attr.aria-expanded]="menuOpen() && selectedProjectId() === node.key"
                         (keydown)="onProjectControlKeydown($event)"
                         (click)="openProjectMenu($event, node.key)">
-                        <i class="pi pi-ellipsis-h" aria-hidden="true"></i>
+                        <tabler-icon
+                            [icon]="icons.dots"
+                            [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
                     </button>
                 </div>
             </ng-template>
@@ -116,4 +121,15 @@
     [appendTo]="overlayParent()"
     ariaLabel="Project actions"
     (onShow)="menuShown()"
-    (onHide)="menuHidden()" />
+    (onHide)="menuHidden()">
+    <ng-template #item let-item>
+        <a class="p-menu-item-link" tabindex="-1">
+            <tabler-icon
+                class="p-menu-item-icon"
+                [icon]="item.tablerIcon"
+                [size]="18"
+                [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+            <span class="p-menu-item-label">{{ item.label }}</span>
+        </a>
+    </ng-template>
+</p-menu>

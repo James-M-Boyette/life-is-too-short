@@ -6,9 +6,13 @@
         aria-controls="mobile-navigation"
         [attr.aria-expanded]="navigationOpen()"
         (click)="showNavigation.emit()"
-        ><i class="pi pi-bars" aria-hidden="true"></i
-    ></button>
+        ><tabler-icon
+            [icon]="icons.menu2"
+            [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }"
+    /></button>
     <button type="button" class="icon-button" aria-label="Add task" (click)="createTask.emit()"
-        ><i class="pi pi-plus" aria-hidden="true"></i
-    ></button>
+        ><tabler-icon
+            [icon]="icons.plus"
+            [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }"
+    /></button>
 </header>

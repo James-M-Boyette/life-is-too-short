@@ -22,6 +22,15 @@ import {
     NavigationStart,
 } from '@angular/router';
 
+import {
+    IconCalendar,
+    IconCalendarPlus,
+    IconChevronsLeft,
+    IconChevronsRight,
+    IconInbox,
+    TablerIconComponent,
+} from '@tabler/icons-angular';
+
 import { ButtonModule } from 'primeng/button';
 import { DialogModule } from 'primeng/dialog';
 import { DrawerModule, Drawer } from 'primeng/drawer';
@@ -56,6 +65,7 @@ import { AccountControlsComponent } from './account-controls/account-controls.co
     standalone: true,
     selector: 'app-shell',
     imports: [
+        TablerIconComponent,
         CommonModule,
         DrawerModule,
         CdkPortalOutlet,
@@ -116,9 +126,9 @@ export class AppShellComponent {
               : this.sidebarWidth() + 'px 6px minmax(0, 1fr)',
     );
     protected readonly railDestinations = [
-        { label: 'Inbox', route: '/tasks/inbox', icon: 'pi pi-inbox' },
-        { label: 'Today', route: '/tasks/today', icon: 'pi pi-calendar' },
-        { label: 'Upcoming', route: '/tasks/upcoming', icon: 'pi pi-calendar-plus' },
+        { label: 'Inbox', route: '/tasks/inbox', icon: IconInbox },
+        { label: 'Today', route: '/tasks/today', icon: IconCalendar },
+        { label: 'Upcoming', route: '/tasks/upcoming', icon: IconCalendarPlus },
     ] as const;
     protected readonly drawerStyle = {
         background: 'var(--surface-sidebar)',
@@ -173,6 +183,8 @@ export class AppShellComponent {
 
         return this.tasksStore.tasks().filter((task) => task.project_id === project.id).length;
     });
+
+    protected readonly icons = { chevronsRight: IconChevronsRight, chevronsLeft: IconChevronsLeft };
 
     constructor() {
         effect(() => this.synchronizeDialogSession());
