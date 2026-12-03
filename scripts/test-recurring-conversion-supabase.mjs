@@ -16,6 +16,7 @@ const signature = 'public.convert_task_to_recurring(uuid,uuid,timestamptz,jsonb)
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^(SUPABASE_|PG|DATABASE_URL$|DB_URL$)/i.test(key)));
 const clients = [];
+const outcomes = process.argv.includes('--outcomes');
 let owned = false;
 function command(executable, args, input) {
     return spawnSync(executable, args, { cwd: work, env, input, encoding: 'utf8',
@@ -89,6 +90,15 @@ try {
     fs.copyFileSync(path.join(root, 'supabase/migrations', candidate), path.join(work, 'supabase/migrations', candidate));
     assert(fs.readFileSync(path.join(root, 'supabase/migrations', candidate)).equals(fs.readFileSync(path.join(work, 'supabase/migrations', candidate))));
     localCli(['migration', 'up', '--local']);
+    if (outcomes) {
+        const lifecycle = '20261203020000_add_recurring_task_outcomes.sql';
+        fs.copyFileSync(path.join(root,'supabase/migrations',lifecycle),path.join(work,'supabase/migrations',lifecycle));
+        assert(fs.readFileSync(path.join(root,'supabase/migrations',lifecycle)).equals(fs.readFileSync(path.join(work,'supabase/migrations',lifecycle))));
+        localCli(['migration','up','--local']);
+        for (const operation of ['complete','skip','restore']) {
+            assert.equal(sql(`SELECT NOT has_function_privilege('authenticated','public.${operation}_recurring_occurrence(uuid,uuid,bigint,bigint)','EXECUTE')`),'t');
+        }
+    }
     assert.equal(sql(`SELECT NOT has_function_privilege('authenticated','${signature}','EXECUTE')`), 't');
     console.log(`PASS: actual local Supabase migration chain on PostgreSQL ${sql('SHOW server_version')}, native Auth restrictions and closed RPC`);
     const client = () => {
@@ -116,6 +126,13 @@ try {
     sql(`BEGIN; GRANT recurrence_converter TO postgres WITH SET TRUE, INHERIT FALSE;
         SET LOCAL ROLE recurrence_converter; GRANT EXECUTE ON FUNCTION ${signature} TO authenticated;
         RESET ROLE; REVOKE recurrence_converter FROM postgres; NOTIFY pgrst, 'reload schema'; COMMIT;`);
+    if (outcomes) {
+        sql(`BEGIN; GRANT recurrence_outcome_executor TO postgres WITH SET TRUE, INHERIT FALSE;
+            SET LOCAL ROLE recurrence_outcome_executor;
+            GRANT EXECUTE ON FUNCTION public.complete_recurring_occurrence(uuid,uuid,bigint,bigint),
+            public.skip_recurring_occurrence(uuid,uuid,bigint,bigint),public.restore_recurring_occurrence(uuid,uuid,bigint,bigint) TO authenticated;
+            RESET ROLE; REVOKE recurrence_outcome_executor FROM postgres; NOTIFY pgrst,'reload schema'; COMMIT;`);
+    }
     const deadline = Date.now() + 10000;
     let visible = false;
     while (Date.now() < deadline && !visible) {
@@ -123,7 +140,7 @@ try {
             apikey: status.ANON_KEY, Authorization: `Bearer ${authA.session.access_token}`,
         }, signal: AbortSignal.timeout(5000) });
         const schema = await response.json();
-        visible = Boolean(schema.paths?.['/rpc/convert_task_to_recurring']);
+        visible = Boolean(schema.paths?.['/rpc/convert_task_to_recurring']) && (!outcomes || Boolean(schema.paths?.['/rpc/restore_recurring_occurrence']));
         if (!visible) await new Promise(resolve => setTimeout(resolve, 50));
     }
     assert(visible, 'Observable local PostgREST schema reload timed out');
@@ -142,6 +159,33 @@ try {
         'Direct recurring completion must fail');
     assert.equal(ok(await b.from('tasks').select('id').eq('id', task.id), 'cross-owner read').length, 0);
     console.log('PASS: real GoTrue sessions, PostgREST conversion/retry, owner isolation and direct-write denial');
+    if (outcomes) {
+        const pending = ok(await a.from('tasks').insert({user_id:authA.user.id,title:'Outcome smoke',planned_date:'2040-01-31',due_date:'2040-02-09'}).select().single(),'outcome seed');
+        const linked = ok(await a.rpc('convert_task_to_recurring',{p_task_id:pending.id,p_request_id:randomUUID(),p_expected_updated_at:pending.updated_at,
+            p_rule:{...args.p_rule,mode:'after_completion',unfinished_policy:null}}),'completion-based convert');
+        const act = async (operation,id,client=a) => {
+            const current=ok(await a.from('tasks').select().eq('id',id).single(),'current occurrence');
+            const series=ok(await a.from('recurring_series').select('generation_revision').eq('id',linked.series_id).single(),'current series');
+            return client.rpc(`${operation}_recurring_occurrence`,{p_task_id:id,p_request_id:randomUUID(),p_expected_task_revision:current.recurrence_revision,p_expected_series_revision:series.generation_revision});
+        };
+        const complete=ok(await act('complete',pending.id),'complete');
+        const successor=complete.affected_task_ids.find(id=>id!==pending.id);
+        assert(successor,'Completion must create exactly one successor');
+        const original=ok(await a.from('tasks').select().eq('id',successor).single(),'successor read');
+        assert.equal(original.due_date,null);
+        const skip=ok(await act('skip',successor),'skip');
+        assert(skip.affected_task_ids.some(id=>id!==successor));
+        const restored=ok(await act('restore',pending.id),'restore');
+        assert.equal(restored.operation,'restore');
+        const reopened=ok(await a.from('tasks').select().eq('id',pending.id).single(),'restored read');
+        assert.equal(reopened.completed_at,null);
+        const again=ok(await act('complete',pending.id),'recomplete');
+        assert.equal(again.affected_task_ids.length,1);
+        assert.equal(ok(await a.from('tasks').select('id').eq('recurring_series_id',linked.series_id),'series count').length,3);
+        assert.equal((await act('restore',pending.id,b)).error?.code,'42501');
+        assert.equal((await a.from('tasks').update({recurrence_advanced_at:null}).eq('id',pending.id)).error?.code,'23514');
+        console.log('PASS: actual local outcome RPCs, successor/skip, restore without rewind, cross-owner and direct-marker denial');
+    }
     if (sql("SELECT has_table_privilege('postgres','auth.users','DELETE')") === 't') {
         assert(/^[0-9a-f-]{36}$/.test(authA.user.id) && /^[0-9a-f-]{36}$/.test(authB.user.id));
         sql(`DELETE FROM auth.users WHERE id='${authA.user.id}';`);
