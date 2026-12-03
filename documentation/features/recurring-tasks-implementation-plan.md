@@ -4,7 +4,9 @@ Design-only plan, December 2, 2026, main `a230908`. Read the [product specificat
 
 ## Review gate and first slice
 
-Resolve D1 (Planned/Due mapping), D2 (calendar clamping) and D3 (reschedule/restore/stop behavior) before locking persistence contracts. Accept or adjust preset defaults, proposed initial weekday/mode-edit limitations and beta limits during the same review. These are narrow product decisions, not an invitation to reopen the architecture audit.
+**Phase 1 implementation, December 3, 2026:** the pure date evaluator and disposable PostgreSQL golden comparison are implemented for review. D1/D2 and the date portion of D3 were approved separately. See [contracts, results and remaining persistence gates](../verification/recurring-tasks-date-engine.md). No UI, persistence or deployment is enabled; the remaining phases below still require authorization.
+
+Apply the accepted D1 (Planned/Due mapping), D2 (calendar clamping) and D3 date contracts when reviewing persistence. Resolve the remaining D3 reschedule/restore/stop behavior before locking those lifecycle contracts. Preset defaults, proposed initial mode-edit limitations and beta limits still need their appropriate review. These are narrow product decisions, not an invitation to reopen the architecture audit.
 
 **First proposed implementation:** a pure recurrence-date evaluator and deterministic golden cases, with matching disposable PostgreSQL evaluation tests. Prove anchors, interval/weekday calculation, local dates, end bounds and frozen next-slot boundaries before adding UI or a production migration. Do not begin by adding fields to Add Task.
 

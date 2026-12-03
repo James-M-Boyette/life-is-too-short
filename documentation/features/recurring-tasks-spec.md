@@ -164,12 +164,14 @@ Retain existing API-only synchronization. A failed or uncertain server operation
 
 An additional Repeat entry in TaskScheduler is a later small enhancement: it would emit the same task-level intention and dismiss the scheduler before opening the repeat dialog. The initial release uses More Actions only, avoiding two simultaneous overlays or a redesign of Planned/Due tabs.
 
-## Focused decisions requiring approval
+## Focused decisions and approval status
+
+**Phase 1 date-contract approval, December 3, 2026:** D1 and D2 are accepted for the pure evaluator. The D3 date portion is also accepted: immutable original dates/fixed Replace boundaries, actual completion dates in the series timezone, and skips advancing from the previous nominal expected date while retaining overdue successors. This does **not** approve the proposed restore, reschedule override, pause/end enforcement or persistence behavior. Those remain later review gates. See the [implemented evaluator contract and verification](../verification/recurring-tasks-date-engine.md).
 
 | Decision | Recommendation | Blocking scope |
 | --- | --- | --- |
-| D1: date association and companion dates | Explicit Planned/Due basis; only that field generated; preview companion-field omission. | Conversion contract and generation mapping. |
-| D2: nonexistent month/year dates | Clamp with a retained anchor, explicitly disclosed. | Date evaluator and persistence golden cases. |
+| D1: date association and companion dates | Accepted for Phase 1: explicit Planned/Due basis; only that field generated. | Conversion preview and persistence remain later work. |
+| D2: nonexistent month/year dates | Accepted for Phase 1: clamp with a retained anchor. | Persistence equivalence and UI disclosure remain later work. |
 | D3: manual overrides, restore and paused obligations | Explicit Keep override; preserve successors; no duplicate advancement; frozen expiries survive pause/end. | Outcome/reschedule/restore RPCs and confirmations. |
 
 Preset defaults and the proposed initial weekday/mode-edit limitations should be accepted or adjusted during this same review. Scheduler secondary entry, timed rules, after-N endings, future-template editing and analytics can safely wait; they do not block the recommended first slice.

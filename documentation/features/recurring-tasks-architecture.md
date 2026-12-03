@@ -27,6 +27,8 @@ This choice does not make a scheduled slot's identity equal to its current date.
 
 ## Concrete proposed schema
 
+The [Phase 1 evaluator](../verification/recurring-tasks-date-engine.md) now implements the accepted date contracts without persistence. Its immutable boundaries are **calendar date plus IANA timezone**, not resolved instants. Later SQL must independently implement and verify these contracts; TypeScript cannot run inside PostgreSQL. Completion-based skip lineage must retain the calendar anchor so a February clamp can return to March 31. Proposed schema details and numeric beta limits below remain subject to the persistence review.
+
 Names/types below are implementation contracts for review, not executable DDL. UUIDs use existing generation facilities; do not assume an additional extension is installed. Dates are calendar values; instants are `timestamptz`.
 
 ### `public.recurring_series`
