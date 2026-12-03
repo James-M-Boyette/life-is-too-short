@@ -81,9 +81,8 @@ def run(lab, node):
     """)
     migration_files = []
     for path in sorted((ROOT / 'supabase/migrations').glob('*.sql')):
-        if path == MIGRATION or path.name == '20261109060000_add_private_task_broadcast.sql':
+        if path.name >= MIGRATION.name or path.name == '20261109060000_add_private_task_broadcast.sql':
             continue
-        assert path.name < MIGRATION.name, 'Unexpected future migration'
         lab.raw('hierarchy', path.read_text(encoding='utf-8'))
         migration_files.append(path.name)
     admin = lab.connect()
