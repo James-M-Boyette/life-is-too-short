@@ -146,6 +146,16 @@ def run(lab, node):
     admin.execute(occurrence(41, series_number=13, index=1, predecessor=40))
     passed('owned series/rules and occurrence lineage with deferred current-rule integrity')
 
+    for column in ['reconciled_through', 'next_work_at']:
+        assert admin.scalar(f"SELECT {column} IS NULL FROM public.recurring_series WHERE id='{identifier(10)}'") == 't'
+        admin.execute(f"UPDATE public.recurring_series SET {column}='2026-12-03T05:00:00Z' WHERE id='{identifier(10)}'")
+        assert admin.scalar(f"SELECT {column}='2026-12-03T05:00:00Z'::timestamptz FROM public.recurring_series WHERE id='{identifier(10)}'") == 't'
+        admin.execute(f"UPDATE public.recurring_series SET {column}=NULL WHERE id='{identifier(10)}'")
+        for value in ['infinity', '-infinity']:
+            error(f"UPDATE public.recurring_series SET {column}='{value}' WHERE id='{identifier(10)}'")
+            assert admin.scalar(f"SELECT {column} IS NULL FROM public.recurring_series WHERE id='{identifier(10)}'") == 't'
+    passed('nullable series timestamps accept finite values and NULL, reject both infinities without changing state')
+
     for role, connection in [('anon', anon), ('authenticated', user), ('service_role', service)]:
         for table in ['public.recurring_series', 'public.recurring_rule_versions']:
             if role == 'authenticated':
@@ -313,7 +323,12 @@ def run(lab, node):
 
     admin.execute(f"INSERT INTO recurrence_private.action_receipts(user_id,request_id,operation,series_id,task_id,request,applied_revision,affected_task_ids) VALUES ('{A}','{identifier(60)}','complete','{identifier(10)}','{identifier(20)}','{{}}',1,ARRAY['{identifier(20)}']::uuid[])")
     error(f"INSERT INTO recurrence_private.action_receipts(user_id,request_id,operation,series_id,request,applied_revision,affected_task_ids) VALUES ('{B}','{identifier(61)}','complete','{identifier(10)}','{{}}',1,ARRAY[]::uuid[])", '23503')
-    passed('private request receipt ownership and bounded storage')
+    error(f"INSERT INTO recurrence_private.action_receipts(user_id,request_id,operation,series_id,task_id,request,applied_revision,affected_task_ids) VALUES ('{A}','{identifier(63)}','complete','{identifier(12)}','{identifier(20)}','{{}}',1,ARRAY[]::uuid[])", '23503')
+    error(f"UPDATE recurrence_private.action_receipts SET series_id='{identifier(12)}' WHERE user_id='{A}' AND request_id='{identifier(60)}'", '23503')
+    admin.execute(f"INSERT INTO recurrence_private.action_receipts(user_id,request_id,operation,series_id,request,applied_revision,affected_task_ids) VALUES ('{A}','{identifier(64)}','pause','{identifier(10)}','{{}}',1,ARRAY[]::uuid[])")
+    assert admin.scalar(f"SELECT count(*) FROM recurrence_private.action_receipts WHERE user_id='{A}' AND series_id='{identifier(10)}'") == '2'
+    assert admin.scalar(f"SELECT task_id IS NULL FROM recurrence_private.action_receipts WHERE request_id='{identifier(64)}'") == 't'
+    passed('private receipts require a task in the same owned series, allow taskless receipts and enforce bounded storage')
     error(f"INSERT INTO recurrence_private.action_receipts(user_id,request_id,operation,series_id,request,applied_revision,affected_task_ids) VALUES ('{A}','{identifier(60)}','complete','{identifier(10)}','{{}}',1,ARRAY[]::uuid[])", '23505')
     error(f"INSERT INTO recurrence_private.action_receipts(user_id,request_id,operation,series_id,request,applied_revision,affected_task_ids) VALUES ('{A}','{identifier(62)}','complete','{identifier(10)}',jsonb_build_object('large',repeat('x',17000)),1,ARRAY[]::uuid[])")
 

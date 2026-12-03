@@ -61,9 +61,9 @@ CREATE TABLE public.recurring_series (
     generation_revision bigint NOT NULL DEFAULT 0 CHECK (generation_revision >= 0),
     last_generated_rule_id uuid,
     last_generated_index bigint CHECK (last_generated_index BETWEEN 0 AND 9007199254740991),
-    reconciled_through timestamptz,
+    reconciled_through timestamptz CHECK (isfinite(reconciled_through)),
     advancing_task_id uuid,
-    next_work_at timestamptz,
+    next_work_at timestamptz CHECK (isfinite(next_work_at)),
     created_at timestamptz NOT NULL DEFAULT statement_timestamp(),
     updated_at timestamptz NOT NULL DEFAULT statement_timestamp(),
     UNIQUE (id, user_id),
@@ -195,7 +195,8 @@ CREATE TABLE recurrence_private.action_receipts (
     created_at timestamptz NOT NULL DEFAULT statement_timestamp(),
     PRIMARY KEY (user_id, request_id),
     FOREIGN KEY (series_id, user_id) REFERENCES public.recurring_series(id, user_id) ON DELETE CASCADE,
-    FOREIGN KEY (task_id, user_id) REFERENCES public.tasks(id, user_id) ON DELETE CASCADE
+    FOREIGN KEY (task_id, series_id, user_id)
+        REFERENCES public.tasks(id, recurring_series_id, user_id) ON DELETE CASCADE
 );
 CREATE INDEX recurrence_receipts_created ON recurrence_private.action_receipts(created_at);
 

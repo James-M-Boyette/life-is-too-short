@@ -9,7 +9,7 @@ December 3, 2026. Branch `codex/recurring-tasks-schema`, based on main `1d02291`
 - `public.recurring_series`: owned stable identity, lifecycle/mode, template content/project, required current rule, revision/cursor, head and worker hints.
 - `public.recurring_rule_versions`: immutable owned definitions, Monday-weekday selection, retained anchor, explicit Planned/Due association, IANA zone, fixed rollover policy and generation window. A window may close once; definitions cannot be overwritten or deleted while the account exists.
 - Fifteen nullable columns on existing `tasks`: owned series/rule/index, original dates and resolved instants, policy/override, outcome/effective/recorded timestamps, revision, retained completion calendar anchor and immutable predecessor ID. Ordinary rows receive NULLs without inference/backfill.
-- `recurrence_private.action_receipts`: owner-scoped request key, operation, owned series/task references, bounded JSON request, revision and affected IDs. No public receipt API or retention job.
+- `recurrence_private.action_receipts`: owner-scoped request key, operation, bounded JSON request, revision and affected IDs. Its optional task reference uses `(task_id, series_id, user_id)` to require a task in that same owned series; taskless receipts remain valid. No public receipt API or retention job.
 
 Composite FKs prevent cross-owner, cross-series, wrong-rule/head and template-project references. Current-rule/head/cursor FKs are deferred to allow coherent circular creation in one transaction; committed dangling references still fail. Unique partial indexes protect `(series, rule, index)` and one successor per predecessor. Immediate predecessor existence plus immutable lineage prohibits cycles, including multi-row cyclic construction. Advancement lineage is restricted to completed/skipped completion-based predecessors; restoration preserves that link, so re-completion cannot allocate a second successor.
 
@@ -39,7 +39,7 @@ The installed function is tested against all seven [Phase 1 boundary goldens](..
 
 The fixture first creates a separate bootstrap administrator, then creates `postgres LOGIN NOSUPERUSER CREATEROLE` with NOBYPASSRLS and makes it database/app-object owner. Auth fixtures retain a separate owner; postgres receives only the fixture access needed for FK creation and inspection/setup/cleanup. Actual migration execution asserts the non-superuser attributes and task ownership. The existing #70 temporary membership/ownership transfer also executes unchanged under this principal. No extra role membership or superuser setting is granted to make the candidate pass.
 
-PostgreSQL **17.6 and 17.11: 17 check groups passed on each**, covering:
+PostgreSQL **17.6 and 17.11: 18 check groups passed on each**, including the final Phase 2 hardening, covering:
 
 - Installation and field-for-field equality of a preexisting ordinary task, with all new metadata NULL.
 - Owned deferred references, owner-only RLS reads, effective table/function/private-schema privileges, and anonymous/authenticated/service-role denials.
@@ -47,10 +47,11 @@ PostgreSQL **17.6 and 17.11: 17 check groups passed on each**, covering:
 - Metadata/lifecycle forgery, fake trusted GUC, immutable origins and predecessor links, wrong owner/series/head, self-lineage and duplicate slots/successors.
 - Deterministic two-connection duplicate-slot and duplicate-successor schedules: first transaction holds an uncommitted unique-index key; the second is observed blocked through `pg_blocking_pids`; commit the first; second fails `23505` and rolls back. No sleep-based race assumptions.
 - Invalid frequencies/intervals/weekday masks/zones/windows, one-time closure, and complete transaction rollback on bad series creation.
+- Nullable series `reconciled_through` and `next_work_at` accept finite timestamps and NULL; positive/negative infinity fail without changing the previous value.
 - Completion timestamp agreement, restoration retaining the successor, re-completion without duplicate advancement, distinct missed/skipped outcomes, frozen provenance after rescheduling and wrong-boundary rejection.
 - Trusted fixture attachment of metadata to an existing task without changing its ID, content, companion date or ordering; this is not an exposed conversion RPC.
 - Existing project RPC ownership, child promotion, retained pending/completed/missed/skipped task IDs and NULL project/template assignment.
-- Private receipt FK/uniqueness/size limits and full owner-account cascade cleanup with nested projects and linked template/task references, leaving the other account intact.
+- Private receipt FK/uniqueness/size limits, rejection of same-owner/different-series task references on insert/update, valid taskless receipts, and full owner-account cascade cleanup with nested projects and linked template/task references, leaving the other account intact.
 - Installed midnight resolver, no Broadcast objects/publication dependency and no new public RPC.
 
 Other executed regressions: `test-database-privileges.py` passed **28 baseline + 30 candidate groups**, including its existing independent hierarchy concurrency suite. `test-recurrence-dates.py` passed **46 TypeScript/native PostgreSQL comparisons** with identical results under three Node host timezones.
