@@ -2,6 +2,8 @@
 
 Prepared December 2, 2026 on `codex/tabler-icons-integration`, based on main `d6b7d95` (PR #107 merged). This is a local frontend change; no hosted operations, database/configuration changes, synchronization changes or deployment were performed.
 
+The initial integration evidence below describes `672df4a`. The alignment/formatting follow-up at the end records the subsequent targeted correction and supersedes its stylesheet-size figure.
+
 ## Integration choice
 
 Pinned `@tabler/icons-angular` **3.55.0** using pnpm 9.15.9 and the existing NVM Node 24.22.3. The installed package declares Angular common/core >=21 and the matching `@tabler/icons` peer, which pnpm resolved without upgrading Angular. All 24 selected icon exports were checked against the installed package; application compilation and rendered tests passed on Angular 21.1.4.
@@ -64,3 +66,27 @@ Decorative SVG attributes/currentColor were checked in rendered DOM. Destructive
 The first extended overlay run clicked before PrimeNG transitions completed; the fixture was corrected to wait for browser animations, and the full sequence passed. No application timing/focus workaround was introduced. This does not close the existing intermittent mobile project-menu switching/focus defect.
 
 Physical iPhone/Safari/VoiceOver/touch and live/hosted acceptance were not performed. `.app-dark` is a smoke test of the existing selector/PrimeNG theme integration, not a new full-app dark palette or contrast certification. Manually inspect those environments and the remaining mixed-library controls before release. Persistence in this browser fixture was synthetic; the icon migration did not retest or authorize a database release.
+
+## Alignment and template-formatting follow-up
+
+Manual review identified a date-tag alignment defect not covered by the initial row-dimension checks. Chromium computed geometry showed PrimeNG's `.p-tag-icon` wrapper at **12×12px**, centered within a **24px-high** tag. The Tabler host/SVG were **16×16px** and participated in an inline line box inside that smaller wrapper. SVG centers were **2.265625px below** the wrapper/text center. Changing the wrapper to flex without centering still left a 2px offset; the SVG itself was not incorrectly sized.
+
+TaskRow now scopes an inline-flex/align-items-center/justify-content-center rule to `.expanded-date-tag ::ng-deep .p-tag-icon`. The prefix remains component-scoped; only the PrimeNG descendant crosses the encapsulation boundary. It retains the existing reserved wrapper size, tag size, font settings and global icon styles. There is no global PrimeNG height removal or icon-position override. The scoped anchor also survives CDK's body-appended clones without depending on an AppShell/TaskRow host ancestor.
+
+The general convention is to center icons in their intended controls/containers. The task-card three-dot More Actions placement is an intentional exception and remains unchanged. Before/after Chromium checks compared both that button's box and its SVG's exact coordinates, including offsets within the row.
+
+Prettier **3.8.1** reproduced the reported awkward output when the input had adjacent icon-only tags. With `htmlWhitespaceSensitivity: strict`, it preserves that adjacency by placing delimiters around line breaks. The same configuration preserves the preferred hierarchy when those icon-only container boundaries contain normal line breaks. This is input-whitespace sensitivity, rather than a requirement to change `bracketSameLine`.
+
+A simulated global change to `css` whitespace sensitivity would reformat 8 of 16 templates; `ignore` would affect 11. Neither was applied. Instead, the correction introduces safe whitespace only inside icon-only containers in TaskRow, TasksPage, AppShell and TopBar. All four templates have equivalent Angular parsed node/text/binding structures with source-location metadata excluded. Meaningful text-bearing boundaries remain intact.
+
+No shared formatter settings or ignore directives changed. Both `pnpm format` and two additional direct Prettier passes preserve the readable result. Under the retained `bracketSameLine: true`, `/>` stays on the final attribute line; text-bearing inline joins may still retain strict whitespace delimiters. This is the intentional formatting compromise.
+
+Follow-up verification:
+
+- **121 targeted tests passed** across TaskRow, TasksPage, TopBar and AppShell; no redundant CSS-mirroring unit tests were added. Actual geometry assertions ran in the local browser fixture.
+- Application/spec TypeScript checks, `pnpm format`, `pnpm format:check`, formatter idempotence and `git diff --check` passed.
+- Production build passed. TaskRow is now **7.25 kB** and AppSidebar remains **4.31 kB**; both warnings remain below the unchanged 8 kB error threshold. Initial raw bundle remains **477.41 kB** at the build's displayed precision.
+- Baseline/candidate Chromium checks at **1440px and 390px**, light and `.app-dark`, verified SVG center offsets of **0px**, retained 16px SVG dimensions, unchanged tag/wrapper/text/row boxes, preserved overdue colors, unchanged mobile compact-date geometry and unchanged More Actions coordinates. Other visible icon controls were checked for centering while excluding the intentional More Actions placement.
+- Screenshots and computed display/line-height/alignment/rectangle evidence are retained locally in ignored `tmp/tabler-icons-corrections/`. Physical Safari/touch/screen-reader and hosted acceptance remain unperformed.
+
+Follow-up changed files are TaskRow HTML/SCSS; TasksPage, AppShell and TopBar HTML; and this report. No TypeScript implementation, global styles, package configuration, scheduling logic, database or deployment changed.

@@ -21,12 +21,12 @@
                 [attr.aria-expanded]="projectMenuOpen()"
                 [attr.aria-label]="'More actions for project ' + project.name"
                 title="Project actions"
-                (click)="toggleProjectMenu($event)"
-                ><tabler-icon
+                (click)="toggleProjectMenu($event)">
+                <tabler-icon
                     [icon]="icons.dots"
                     pButtonIcon
-                    [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }"
-            /></button>
+                    [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+            </button>
         }
     </app-tasks-header>
 
@@ -134,12 +134,15 @@
                                 clearableTodayTasks().length === 0
                             "
                             (onClick)="clearTodaySchedule()">
-                            <ng-template #icon
-                                ><tabler-icon
+                            <ng-template #icon>
+                                <tabler-icon
                                     [icon]="icons.calendarMinus"
                                     [size]="16"
-                                    [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }"
-                            /></ng-template>
+                                    [svgAttributes]="{
+                                        'aria-hidden': 'true',
+                                        focusable: 'false',
+                                    }" />
+                            </ng-template>
                         </p-button>
                     }
                 </div>
@@ -231,12 +234,15 @@
                                 unscheduledTasks().length === 0
                             "
                             (onClick)="rescheduleUnscheduledToToday()">
-                            <ng-template #icon
-                                ><tabler-icon
+                            <ng-template #icon>
+                                <tabler-icon
                                     [icon]="icons.calendar"
                                     [size]="16"
-                                    [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }"
-                            /></ng-template>
+                                    [svgAttributes]="{
+                                        'aria-hidden': 'true',
+                                        focusable: 'false',
+                                    }" />
+                            </ng-template>
                         </p-button>
                     </div>
 
@@ -284,12 +290,15 @@
                                 overdueTasks().length === 0
                             "
                             (onClick)="rescheduleOverdueToToday()">
-                            <ng-template #icon
-                                ><tabler-icon
+                            <ng-template #icon>
+                                <tabler-icon
                                     [icon]="icons.calendar"
                                     [size]="16"
-                                    [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }"
-                            /></ng-template>
+                                    [svgAttributes]="{
+                                        'aria-hidden': 'true',
+                                        focusable: 'false',
+                                    }" />
+                            </ng-template>
                         </p-button>
                     </div>
                     @if (overdueRescheduleError(); as message) {

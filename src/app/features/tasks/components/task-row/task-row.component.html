@@ -8,12 +8,12 @@
     [cdkDragDisabled]="!draggable() || disabled() || editing() || movingProject()">
     <ng-template #leading>
         @if (draggable()) {
-            <span class="task-drag-handle" aria-hidden="true"
-                ><tabler-icon
+            <span class="task-drag-handle" aria-hidden="true">
+                <tabler-icon
                     [icon]="icons.menu2"
                     [size]="16"
-                    [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }"
-            /></span>
+                    [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+            </span>
         }
         <button
             type="button"
@@ -40,11 +40,11 @@
                 pTooltip="Edit task"
                 tooltipPosition="bottom"
                 [disabled]="disabled() || editing()"
-                (click)="startEdit('title', 'pencil')"
-                ><tabler-icon
+                (click)="startEdit('title', 'pencil')">
+                <tabler-icon
                     [icon]="icons.pencil"
-                    [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }"
-            /></button>
+                    [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+            </button>
         }
         <button
             pButton
@@ -114,13 +114,13 @@
                     (ngModelChange)="onProjectChange($event)"
                     placeholder="No Project"
                     [showClear]="true">
-                    <ng-template #dropdownicon
-                        ><tabler-icon
+                    <ng-template #dropdownicon>
+                        <tabler-icon
                             [icon]="icons.chevronDown"
                             [size]="16"
                             class="project-chevron"
-                            [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }"
-                    /></ng-template>
+                            [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+                    </ng-template>
                     <ng-template #clearicon>
                         <button
                             type="button"
@@ -168,12 +168,15 @@
                             aria-hidden="true"
                             severity="secondary"
                             [value]="'Planned: ' + (date | date: 'MMM d')">
-                            <ng-template #icon
-                                ><tabler-icon
+                            <ng-template #icon>
+                                <tabler-icon
                                     [icon]="icons.calendar"
                                     [size]="16"
-                                    [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }"
-                            /></ng-template>
+                                    [svgAttributes]="{
+                                        'aria-hidden': 'true',
+                                        focusable: 'false',
+                                    }" />
+                            </ng-template>
                         </p-tag>
                         <span class="compact-date-label" aria-hidden="true"
                             ><tabler-icon
@@ -208,12 +211,15 @@
                             aria-hidden="true"
                             [severity]="isDueOverdue() ? 'danger' : 'secondary'"
                             [value]="'Due: ' + (date | date: 'MMM d')">
-                            <ng-template #icon
-                                ><tabler-icon
+                            <ng-template #icon>
+                                <tabler-icon
                                     [icon]="icons.flag"
                                     [size]="16"
-                                    [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }"
-                            /></ng-template>
+                                    [svgAttributes]="{
+                                        'aria-hidden': 'true',
+                                        focusable: 'false',
+                                    }" />
+                            </ng-template>
                         </p-tag>
                         <span class="compact-date-label" aria-hidden="true"
                             ><tabler-icon
