@@ -1,0 +1,109 @@
+# Recurring tasks — incremental implementation plan
+
+Design-only plan, December 2, 2026, main `a230908`. Read the [product specification](recurring-tasks-spec.md) and [architecture](recurring-tasks-architecture.md) first. No phase is authorized for execution by this document; implementation and hosted deployment require their own approvals.
+
+## Review gate and first slice
+
+Resolve D1 (Planned/Due mapping), D2 (calendar clamping) and D3 (reschedule/restore/stop behavior) before locking persistence contracts. Accept or adjust preset defaults, proposed initial weekday/mode-edit limitations and beta limits during the same review. These are narrow product decisions, not an invitation to reopen the architecture audit.
+
+**First proposed implementation:** a pure recurrence-date evaluator and deterministic golden cases, with matching disposable PostgreSQL evaluation tests. Prove anchors, interval/weekday calculation, local dates, end bounds and frozen next-slot boundaries before adding UI or a production migration. Do not begin by adding fields to Add Task.
+
+## Small implementation phases
+
+| Phase | Focus and likely files | Acceptance / risk gate |
+| --- | --- | --- |
+| 1. Calendar contract | New feature-local recurrence model/date utilities and focused specs; isolated SQL test fixture, no hosted job. | D1/D2 approved; shared golden cases agree across TypeScript/PostgreSQL, including timezone anomalies. No existing scheduling utility semantics change. |
+| 2. Additive schema and access | Reviewed new migration source for series/rules/task metadata, owned FKs, unique slot/lineage constraints, lifecycle guards and private receipts. | One-off CRUD/completed_at unchanged; direct bypasses denied; non-superuser Supabase migration role installs successfully. No feature activation yet. |
+| 3. Conversion RPC | Atomic convert-existing-task contract, expected revision and idempotent request handling; ordinary authenticated integration tests. | Existing ID/content/date preview honored; two concurrent conversions yield one series; failed conversion leaves ordinary task intact. |
+| 4. Outcome RPCs | Completion/skip/restore/reschedule and fixed expiry transactions, cursor/head logic, D3 override contract. | Concurrent multi-device tests, timestamp trigger integration, lineage and immutable provenance; no partial task/successor commits. |
+| 5. Rule lifecycle | Prospective revise/pause/end/resume, old expiry preservation and cutover conflicts. | Existing completed/missed/skipped/pending/upcoming/rescheduled rows remain intact; overlapping-version tasks not silently deduplicated. |
+| 6. Bounded server reconciliation | Private database worker entry, owner catch-up RPC and explicit cursor/budget results; local job harness. | Closed-app catch-up works without a browser; bounded transactions and durable progress; no silent history gaps on quota/errors. Cron authority/availability reviewed separately. |
+| 7. Store read/write integration | Focused TasksStore branches and series/rule read state; atomic working-set snapshots, typed RPC results and projection utility. | F1–F4, current queues/optimism/deadlines/account isolation retained. Missing/skipped records are archived, not completed. API-only interval/mode unchanged. |
+| 8. Repeat presets/editor | TaskRow typed output/menu entry, presentational Repeat editor, TasksPage-owned context and feedback. | Add Task untouched; ordinary workflow still simple; preset-first layout, Custom-only advanced fields, conversion preview and accessibility. |
+| 9. Occurrence/series actions and projections | Distinct recurring menu actions, subtle Tabler indicator, bounded Upcoming projections and materialization. | Stable keys, no duplicate cards, no projection IDs in mutation/drag queues; preserved More Actions positioning and Planned/Due distinction. |
+| 10. Isolated end-to-end acceptance | Full local Supabase, two devices/account A, account B and anonymous; later separately approved synthetic staging tests. | Actual API authorization, simultaneous actions, reopen/catch-up, resource budgets and browser acceptance demonstrated before release review. |
+
+Each phase should be a focused reviewable PR or split further if SQL/security work grows. Backend phases may be combined only when they cannot be installed safely independently; do not leave runnable partially enforced RPCs exposed between phases. Use explicit grants to keep unfinished entry points unavailable.
+
+Do not refactor TasksStore into a repository/coordinator while integrating recurrence. Pure date/projection logic merits a feature utility; persistence and existing queue/revision ownership remain in the store. Introduce only the small Repeat editor justified by this interaction, not a general scheduling framework or dialog service.
+
+## Deterministic product and date matrix
+
+Unless marked pending D1–D3, outcomes follow the owner's requirements. Use explicit fixtures, dates and timezones; never wait for real midnight or depend on arbitrary sleeps.
+
+| Scenario | Expected assertion |
+| --- | --- |
+| Fixed daily December 2, completed December 1 | That occurrence is completed with actual completed_at; next nominal date remains December 3. |
+| Fixed late completion before next boundary | Complete that ID; no duplicate/out-of-pattern successor. At the boundary, reconciliation wins and completion reports a stale/outcome conflict. |
+| After-completion monthly, expected December 20, completed December 10 / 27 | Next January 10 / 27 in the rule's timezone; persisted completion timestamp is the base. |
+| Fixed daily Replace, app closed December 1–5 | Elapsed required slots recorded Missed with original effective boundaries; December 5 remains pending; no slot before series creation is invented. |
+| Fixed Keep outstanding after the same absence | Distinct pending December 1–5 rows survive; completing December 2 changes only that task. |
+| Fixed skip | Only that slot Skipped, is_done false/completed_at NULL; calendar sequence unchanged. |
+| After-completion monthly skip of expected December 1 on December 20 | Next January 1, not January 20. If a skip calculates a past successor, show it overdue rather than auto-skipping it. |
+| One occurrence moved past original next-slot expiry | D3: immutable original date/expiry retained; explicit Keep override protects the moved occurrence; no series rule change. |
+| Rule changed while prior occurrence overdue | Old task retains ID/version/date/expiry; saving a new rule neither marks it missed now nor extends it. Old expiry still applies later unless independently overridden. |
+| Change Mon/Wed every second week to Fri weekly | New version/window generates Fridays only going forward; persisted old-week tasks unchanged; old unmaterialized projections removed. |
+| January 29/30/31 monthly | D2 golden cases clamp to February's valid day and recover original anchor in March; fixed interval 2 uses anchor-month arithmetic. |
+| February 29 yearly | D2: February 28 on non-leap years, February 29 on leap years; end-date inclusion based on nominal date. |
+| DST spring/fall, America/New_York | Date arithmetic remains calendar based through 23/25-hour days; expiry instants match saved rule zone, not browser timezone. |
+| Nonexistent/ambiguous midnight or skipped civil date | Date-engine review defines deterministic behavior; no duplicate slot keys/activation effects. Test a real zone fixture rather than assuming all DST occurs at 02:00. |
+| Viewer traveling Tokyo while series stays New York | Series basis uses New York; task dates remain all-day values; Completed Today/Earlier uses viewer-local completed_at grouping. |
+| Optional end date | No new nominal slot after inclusive end; earlier task moved later is preserved; final pending task does not auto-complete or acquire invented expiry. |
+| Two clients ensure/complete the same slot | One canonical task/one successor; both responses refer to committed identities or a clear conflict. |
+| Early materialization of a fixed slot beyond the worker cursor | Same slot key/UUID reused later; intervening required slots still reconcile, with no cursor jump or duplicate. |
+| Re-complete after restoration | D3: new completed_at, same occurrence ID, prior successor preserved, no second advancement. |
+| Pause/end with outstanding tasks | Generation stops; pending rows and frozen contracts remain; no automatic bulk skip/completion. Resume explicitly restarts without paused-period history invention. |
+| Rule edit versus completion or worker | Series revision/row lock yields one serialized result; no mixed version/cursor/head. |
+| Recurring project deletion | Existing tasks go to Inbox, child projects promoted, future template project cleared; history retained. Competing operations commit consistently or roll back completely. |
+
+## Database and authorization matrix
+
+Use disposable PostgreSQL 17 and full local Supabase; no production data. Reuse the existing hierarchy/privilege fixture and concurrency technique with two independent connections and observed lock/barrier states. Preserve those suites; no migration-history rewrites or replacement with only unit mocks.
+
+- Own-account conversion/reads/outcomes/lifecycle succeed through ordinary authenticated Data API/RPC requests. Missing auth and cross-account series/task/rule IDs fail without leaking another account's content or existence beyond the established error contract.
+- Attempt forged recurring metadata on INSERT, direct completion/restoration/deletion, rule edits, revision/expiry changes and helper invocation. Ordinary roles and retained service-role table grants must not bypass integrity triggers accidentally.
+- Verify composite ownership constraints, uniqueness, supported helper RLS and all effective privileges. API roles cannot SET/inherit the executor or access private receipts. Functions created after #71 receive only intended grants.
+- Demonstrate simultaneous complete/complete, complete/skip, ensure/ensure, revise/revise, revise/reconcile, restore/complete, conversion/direct-write and delete_project/reconcile. Independently audit identities, outcomes, links and cursors after commit.
+- Repeat relevant schedules under READ COMMITTED, REPEATABLE READ and SERIALIZABLE. Verify full rollback on deadlock/serialization failure and safe same-request retry; do not claim that a deadlock can never happen.
+- Inject errors after outcome update/before successor INSERT, after rule INSERT/before pointer update, and after slot INSERT/before cursor advance. Each leaves either all intended effects or none. No half-created series or task remains.
+- Preserve `completed_at` trigger semantics for one-off/recurring inserts, completion, ordinary edits, restoration, re-completion, missed and skipped. Test trigger order explicitly; never synthesize completion dates for missed/legacy rows.
+- Test project and Auth account deletion cleanup, including helper guards and template/head/lineage references. Never weaken deletion/RLS to accommodate the new FKs.
+- Test worker with no user JWT, least-privilege execution role, bounded work, job interruption, receipt pruning and a huge offline backlog. Cursor gaps, duplicate slots and silent history truncation fail acceptance.
+
+## Frontend, asynchronous and accessibility matrix
+
+- Keep existing task-store tests for optimistic creation ID, queued writes, rollback, deletion tombstones, before/during/after mutation refreshes, stale error/loading ownership, both 30-second snapshot deadlines and account switches. Extend meaningful cases to multi-row recurrence responses and projections.
+- Refresh arrives during completion/rollover: no stale pending resurrection, no duplicate server successor, and no replacement of another task's pending local content edit. Partial metadata/task pages never publish as a coherent snapshot.
+- API timeout after committed RPC: preserve uncertain-operation feedback, reuse the same request ID on retry, then obtain current canonical rows. A cancelled Data API read is not proof that a write was cancelled.
+- An owner catch-up RPC never settles: manual/background snapshots still recover, and no unbounded stream of replacement write requests starts. A paused or ended series' old frozen expiries still reconcile through the worker's expiry candidate path.
+- Account A operation completes after B login: no A task, series, projection, error, focus restoration or dialog draft appears in B. Also test logout and reauthentication as the same account.
+- Repeat opens only after task creation; presets are first; Custom reveals advanced controls. Test conversion double-submit, form validation, failed draft preservation, and Cancel without writes.
+- TaskCreate payload/form remain unchanged. Normal one-off completion/restoration/delete, Markdown editing, project assignment, scheduling and manual ordering retain current behavior.
+- Preserve Completed counts and Today/Earlier groups by actual timestamp; Missed/Skipped appear in neither open nor completed lists. Each All/Inbox/Project/Today/Upcoming scope remains intentional.
+- Occurrence-only schedule changes do not change a rule; rule edits preserve independently moved instances. Navigation while save pending must not reopen a stale overlay.
+- Chromium at representative desktop/mobile widths covers repeat indicator, parent control sizes, More Actions placement, dialog/focus/keyboard, projections and date-group movement. Physical iPhone/Safari/VoiceOver/touch acceptance remains a separate manual gate; the known mobile project-menu defect is not implicitly fixed.
+
+## Performance and operating evidence
+
+Measure representative 100/1,000/5,000 working-set tasks, 1/10/50 series, multiple devices, one-day and multi-year catch-up, and duplicate resume calls. Record slot calculation cost, inserts per transaction, job duration, complete-pagination request/byte counts and 120-second API-only read load. Compare projected-date enumeration with materializing every future slot; do not implement indefinite future expansion.
+
+The architecture proposes archival eligibility filtering so a decade of missed bodies is not fetched on every safety refresh. Verify it is a complete paginated working-set contract, not a result cap, and that a bounded history query can still retrieve all retained outcomes when requested. Lifetime retained history grows by design; budgets bound each action/job, not the existence of future history forever.
+
+Keep beta limits explicit and adjustable only through trusted configuration. Report catch-up-needed/resource-limited states; do not drop prior history or reinterpret Keep as Replace to meet a performance target. No broad caching/virtualization/event-stream project is authorized by this feature.
+
+## Release dependencies and approval checkpoints
+
+1. Approve the product/date contracts and independent database/security review. Source migration creation is not hosted authorization.
+2. Rehearse the complete selected chain with the actual non-superuser Supabase migration role, current default grants and full API services. Confirm the existing completed_at migration is installed in the intended environment; source/merge status alone is insufficient evidence.
+3. Preserve production API-only and the deliberately unapplied `20261109060000` Broadcast migration. Prepare an isolated exact-manifest release set with only genuinely installed predecessors and approved recurrence migrations; exclude #75. Do not run a general repository db push, repair its gap or mark it applied.
+4. Obtain separate read-only hosted preflight/backup/recovery approval, including schema drift, extension/job authority, lock/load effects, grants and migration history. Native Cron availability and privileges are unresolved environment facts, not reasons to request credentials during design.
+5. Install additive database objects with unfinished/activation RPC grants withheld until their full integrity contract is available. Keep ordinary task behavior working. Verify schema cache and read-compatible clients before exposing conversion. No current assignment authorizes these steps.
+6. Deploy a compatible frontend before enabling recurrence creation; verify both beta users' active clients and handle cached tabs. Old clients may misrender archived outcomes and their direct recurring lifecycle writes must fail safely. Do not claim backward-compatible recurrence UX for unknown cached builds.
+7. Separately approve job installation and RPC/UI activation after synthetic staging functional/security acceptance. Verify closed-app reconciliation and multiple devices in API-only mode. UI hiding is not server authorization.
+8. Rollback first disables new conversions/series edits and pauses the server worker through separately approved operations; retain rows/rules/receipts. A compatible read/occurrence-management client must remain available. Reverting to a pre-recurrence client cannot safely manage existing series. Do not drop columns, restore over newer writes, rewrite history or enable raw Realtime as a rollback.
+
+## Design completion criteria
+
+This phase delivers only these three documents. Review source links, consistency between tables/UX/test outcomes, limits and unresolved choices; run git diff --check. No application test/build is required for prose-only work. No SQL, runtime code, credentials, hosted settings, migration ledger or feature priorities change.
+
+Next action after review is authorization for the date-engine/golden-case slice, not immediate schema deployment or a larger architecture refactor.
