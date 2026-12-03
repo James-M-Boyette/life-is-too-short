@@ -16,7 +16,8 @@ const signature = 'public.convert_task_to_recurring(uuid,uuid,timestamptz,jsonb)
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^(SUPABASE_|PG|DATABASE_URL$|DB_URL$)/i.test(key)));
 const clients = [];
-const rescheduling = process.argv.includes('--rescheduling');
+const reconciliation = process.argv.includes('--reconciliation');
+const rescheduling = process.argv.includes('--rescheduling') || reconciliation;
 const outcomes = process.argv.includes('--outcomes') || rescheduling;
 let owned = false;
 function command(executable, args, input) {
@@ -45,6 +46,7 @@ function sql(statement) {
     return result.stdout.trim();
 }
 function ok(result, name) {
+    if (result.error && /^permission denied for (function|schema|table) [a-z_]+$/.test(result.error.message)) console.error(`Local permission diagnostic: ${result.error.message}`);
     assert(!result.error, `${name}: ${result.error?.code ?? 'unknown'}`);
     return result.data;
 }
@@ -107,6 +109,17 @@ try {
         localCli(['migration','up','--local']);
         assert.equal(sql("SELECT NOT has_function_privilege('authenticated','public.reschedule_recurring_occurrence(uuid,uuid,bigint,bigint,text,date,boolean)','EXECUTE')"),'t');
     }
+    if (reconciliation) {
+        const migration='20261203040000_add_recurring_task_reconciliation.sql';
+        const source=fs.readFileSync(path.join(root,'supabase/migrations',migration));
+        fs.writeFileSync(path.join(work,'supabase/migrations',migration),source);
+        assert(source.equals(fs.readFileSync(path.join(work,'supabase/migrations',migration))));
+        localCli(['migration','up','--local']);
+        for (const role of ['anon','authenticated','service_role']) {
+            assert.equal(sql(`SELECT NOT has_function_privilege('${role}','public.catch_up_recurring_tasks(integer,integer)','EXECUTE')
+                AND NOT has_function_privilege('${role}','recurrence_private.run_reconciliation_batch(integer,integer)','EXECUTE')`),'t');
+        }
+    }
     assert.equal(sql(`SELECT NOT has_function_privilege('authenticated','${signature}','EXECUTE')`), 't');
     console.log(`PASS: actual local Supabase migration chain on PostgreSQL ${sql('SHOW server_version')}, native Auth restrictions and closed RPC`);
     const client = () => {
@@ -147,6 +160,19 @@ try {
             GRANT EXECUTE ON FUNCTION public.reschedule_recurring_occurrence(uuid,uuid,bigint,bigint,text,date,boolean) TO authenticated;
             RESET ROLE; REVOKE recurrence_outcome_executor FROM postgres; NOTIFY pgrst,'reload schema'; COMMIT;`);
     }
+    if (reconciliation) {
+        // Disposable-only activation: ordinary API owners get only catch-up;
+        // a no-JWT local job principal gets only the private bounded entry.
+        sql(`CREATE ROLE recurrence_local_job NOLOGIN;
+            GRANT USAGE ON SCHEMA recurrence_private TO recurrence_local_job;
+            BEGIN; GRANT recurrence_reconciler TO postgres WITH SET TRUE,INHERIT FALSE;
+            SET LOCAL ROLE recurrence_reconciler;
+            GRANT EXECUTE ON FUNCTION public.catch_up_recurring_tasks(integer,integer) TO authenticated;
+            GRANT EXECUTE ON FUNCTION recurrence_private.run_reconciliation_batch(integer,integer) TO recurrence_local_job;
+            RESET ROLE; REVOKE recurrence_reconciler FROM postgres; COMMIT;
+            GRANT recurrence_local_job TO postgres WITH SET TRUE,INHERIT FALSE;
+            NOTIFY pgrst,'reload schema';`);
+    }
     const deadline = Date.now() + 10000;
     let visible = false;
     while (Date.now() < deadline && !visible) {
@@ -154,7 +180,7 @@ try {
             apikey: status.ANON_KEY, Authorization: `Bearer ${authA.session.access_token}`,
         }, signal: AbortSignal.timeout(5000) });
         const schema = await response.json();
-        visible = Boolean(schema.paths?.['/rpc/convert_task_to_recurring']) && (!outcomes || Boolean(schema.paths?.['/rpc/restore_recurring_occurrence'])) && (!rescheduling || Boolean(schema.paths?.['/rpc/reschedule_recurring_occurrence']));
+        visible = Boolean(schema.paths?.['/rpc/convert_task_to_recurring']) && (!outcomes || Boolean(schema.paths?.['/rpc/restore_recurring_occurrence'])) && (!rescheduling || Boolean(schema.paths?.['/rpc/reschedule_recurring_occurrence'])) && (!reconciliation || Boolean(schema.paths?.['/rpc/catch_up_recurring_tasks']));
         if (!visible) await new Promise(resolve => setTimeout(resolve, 50));
     }
     assert(visible, 'Observable local PostgREST schema reload timed out');
@@ -194,6 +220,50 @@ try {
         ok(await a.rpc('reschedule_recurring_occurrence',{...confirmation,p_request_id:randomUUID(),p_expected_task_revision:moved.recurrence_revision,p_date:null,p_keep_outstanding:false}),'controlling clear');
         assert.equal(ok(await a.from('tasks').select('planned_date').eq('id',task.id).single(),'cleared read').planned_date,null);
         console.log('PASS: actual local rescheduling, explicit Keep, idempotency, companion/provenance/series preservation, clearing and authorization');
+    }
+    if (reconciliation) {
+        const sid=randomUUID(),rid=randomUUID(),first=randomUUID();
+        sql(`BEGIN;
+            INSERT INTO public.recurring_series(id,user_id,mode,template_title,current_rule_id,generation_revision,last_generated_rule_id,last_generated_index)
+                VALUES('${sid}','${authA.user.id}','fixed','Synthetic catch-up','${rid}',1,'${rid}',0);
+            INSERT INTO public.recurring_rule_versions(id,user_id,series_id,version_no,mode,frequency,interval,anchor_date,end_date,date_field,timezone,unfinished_policy,generation_from)
+                VALUES('${rid}','${authA.user.id}','${sid}',1,'fixed','day',1,'2000-01-01','2003-01-05','planned_date','UTC','keep','2000-01-01T00:00Z');
+            INSERT INTO public.tasks(id,user_id,title,recurring_series_id,recurrence_rule_id,recurrence_index,original_scheduled_date,original_available_at,
+                recurrence_policy,keep_outstanding_override,recurrence_outcome,recurrence_revision,recurrence_calendar_anchor_date,planned_date)
+                VALUES('${first}','${authA.user.id}','Synthetic bootstrap','${sid}','${rid}',0,'2000-01-01','2000-01-01T00:00Z','keep',false,'pending',1,'2000-01-01','2000-01-01'); COMMIT;`);
+        const denied=ok(await b.rpc('catch_up_recurring_tasks',{p_slot_limit:100,p_series_limit:32}),'other-owner catch-up');
+        assert.equal(denied.processed_slots,0);
+        assert.equal(sql(`SELECT count(*) FROM public.tasks WHERE recurring_series_id='${sid}'`),'1');
+        assert((await anon.rpc('catch_up_recurring_tasks',{})).error);
+        assert.equal((await a.rpc('catch_up_recurring_tasks',{p_slot_limit:101})).error?.code,'22023');
+        // A browser-independent invocation: at most ten independent transactions,
+        // 100 slots each, no user JWT, no automatic retry after an SQL failure.
+        let processed=0,last;
+        for (let batch=0;batch<10;batch++) {
+            last=JSON.parse(sql(`BEGIN; SET LOCAL statement_timeout='15s'; SET LOCAL lock_timeout='2s'; SET LOCAL ROLE recurrence_local_job;
+                SELECT recurrence_private.run_reconciliation_batch(100,32); COMMIT;`));
+            assert(last.processed_slots<=100); processed+=last.processed_slots;
+            if (!last.catch_up_required || last.deadline_reached) break;
+        }
+        assert.equal(processed,1000);
+        assert.equal(last.catch_up_required,true);
+        const caughtUp=ok(await a.rpc('catch_up_recurring_tasks',{p_slot_limit:100,p_series_limit:32}),'ordinary owner API catch-up');
+        assert(caughtUp.processed_slots>0 && caughtUp.processed_slots<=100);
+        const rows=[];
+        for (let start=0;start<2000;start+=1000) {
+            const page=ok(await a.from('tasks').select('id,recurrence_index,original_scheduled_date,recurrence_outcome').eq('recurring_series_id',sid).order('recurrence_index').range(start,start+999),'authoritative generated page');
+            rows.push(...page);
+            if (page.length<1000) break;
+        }
+        assert.equal(rows.length,1101);
+        assert.equal(new Set(rows.map(row=>row.id)).size,rows.length);
+        assert.equal(rows[0].id,first);
+        assert(rows.every((row,index)=>row.recurrence_index===index && row.recurrence_outcome==='pending'));
+        assert.equal(ok(await b.from('tasks').select('id').eq('recurring_series_id',sid),'other-owner generated read').length,0);
+        const final=ok(await a.rpc('catch_up_recurring_tasks',{}),'finish bounded catch-up');
+        assert.equal(final.catch_up_required,false);
+        assert.equal(ok(await a.rpc('catch_up_recurring_tasks',{}),'catch-up retry').processed_slots,0);
+        console.log('PASS: native API owner isolation and authoritative reads; no-JWT worker stopped at 1,000 slots over ten transactions, owner resumed idempotently');
     }
     if (outcomes) {
         const pending = ok(await a.from('tasks').insert({user_id:authA.user.id,title:'Outcome smoke',planned_date:'2040-01-31',due_date:'2040-02-09'}).select().single(),'outcome seed');
