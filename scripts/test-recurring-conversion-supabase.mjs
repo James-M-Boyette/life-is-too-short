@@ -16,7 +16,8 @@ const signature = 'public.convert_task_to_recurring(uuid,uuid,timestamptz,jsonb)
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^(SUPABASE_|PG|DATABASE_URL$|DB_URL$)/i.test(key)));
 const clients = [];
-const outcomes = process.argv.includes('--outcomes');
+const rescheduling = process.argv.includes('--rescheduling');
+const outcomes = process.argv.includes('--outcomes') || rescheduling;
 let owned = false;
 function command(executable, args, input) {
     return spawnSync(executable, args, { cwd: work, env, input, encoding: 'utf8',
@@ -99,6 +100,13 @@ try {
             assert.equal(sql(`SELECT NOT has_function_privilege('authenticated','public.${operation}_recurring_occurrence(uuid,uuid,bigint,bigint)','EXECUTE')`),'t');
         }
     }
+    if (rescheduling) {
+        const migration='20261203030000_add_recurring_task_rescheduling.sql';
+        fs.copyFileSync(path.join(root,'supabase/migrations',migration),path.join(work,'supabase/migrations',migration));
+        assert(fs.readFileSync(path.join(root,'supabase/migrations',migration)).equals(fs.readFileSync(path.join(work,'supabase/migrations',migration))));
+        localCli(['migration','up','--local']);
+        assert.equal(sql("SELECT NOT has_function_privilege('authenticated','public.reschedule_recurring_occurrence(uuid,uuid,bigint,bigint,text,date,boolean)','EXECUTE')"),'t');
+    }
     assert.equal(sql(`SELECT NOT has_function_privilege('authenticated','${signature}','EXECUTE')`), 't');
     console.log(`PASS: actual local Supabase migration chain on PostgreSQL ${sql('SHOW server_version')}, native Auth restrictions and closed RPC`);
     const client = () => {
@@ -133,6 +141,12 @@ try {
             public.skip_recurring_occurrence(uuid,uuid,bigint,bigint),public.restore_recurring_occurrence(uuid,uuid,bigint,bigint) TO authenticated;
             RESET ROLE; REVOKE recurrence_outcome_executor FROM postgres; NOTIFY pgrst,'reload schema'; COMMIT;`);
     }
+    if (rescheduling) {
+        sql(`BEGIN; GRANT recurrence_outcome_executor TO postgres WITH SET TRUE, INHERIT FALSE;
+            SET LOCAL ROLE recurrence_outcome_executor;
+            GRANT EXECUTE ON FUNCTION public.reschedule_recurring_occurrence(uuid,uuid,bigint,bigint,text,date,boolean) TO authenticated;
+            RESET ROLE; REVOKE recurrence_outcome_executor FROM postgres; NOTIFY pgrst,'reload schema'; COMMIT;`);
+    }
     const deadline = Date.now() + 10000;
     let visible = false;
     while (Date.now() < deadline && !visible) {
@@ -140,7 +154,7 @@ try {
             apikey: status.ANON_KEY, Authorization: `Bearer ${authA.session.access_token}`,
         }, signal: AbortSignal.timeout(5000) });
         const schema = await response.json();
-        visible = Boolean(schema.paths?.['/rpc/convert_task_to_recurring']) && (!outcomes || Boolean(schema.paths?.['/rpc/restore_recurring_occurrence']));
+        visible = Boolean(schema.paths?.['/rpc/convert_task_to_recurring']) && (!outcomes || Boolean(schema.paths?.['/rpc/restore_recurring_occurrence'])) && (!rescheduling || Boolean(schema.paths?.['/rpc/reschedule_recurring_occurrence']));
         if (!visible) await new Promise(resolve => setTimeout(resolve, 50));
     }
     assert(visible, 'Observable local PostgREST schema reload timed out');
@@ -159,6 +173,28 @@ try {
         'Direct recurring completion must fail');
     assert.equal(ok(await b.from('tasks').select('id').eq('id', task.id), 'cross-owner read').length, 0);
     console.log('PASS: real GoTrue sessions, PostgREST conversion/retry, owner isolation and direct-write denial');
+    if (rescheduling) {
+        const seriesBefore=ok(await a.from('recurring_series').select().eq('id',converted.series_id).single(),'series before scheduling');
+        const input={p_task_id:task.id,p_request_id:randomUUID(),p_expected_task_revision:canonical.recurrence_revision,
+            p_expected_series_revision:seriesBefore.generation_revision,p_field:'planned_date',p_date:'2040-03-01',p_keep_outstanding:false};
+        assert.equal((await a.rpc('reschedule_recurring_occurrence',input)).error?.code,'22023');
+        const confirmation={...input,p_keep_outstanding:true};
+        ok(await a.rpc('reschedule_recurring_occurrence',confirmation),'confirmed reschedule');
+        ok(await a.rpc('reschedule_recurring_occurrence',confirmation),'reschedule retry');
+        const moved=ok(await a.from('tasks').select().eq('id',task.id).single(),'scheduled read');
+        assert.equal(moved.planned_date,'2040-03-01');
+        assert.equal(moved.due_date,canonical.due_date);
+        assert.equal(moved.original_expires_at,canonical.original_expires_at);
+        assert.equal(moved.keep_outstanding_override,true);
+        assert.deepEqual(ok(await a.from('recurring_series').select().eq('id',converted.series_id).single(),'series after scheduling'),seriesBefore);
+        assert.equal((await b.rpc('reschedule_recurring_occurrence',{...confirmation,p_request_id:randomUUID()})).error?.code,'42501');
+        const anonymous=await anon.rpc('reschedule_recurring_occurrence',confirmation);
+        assert(anonymous.error && ['42501','PGRST202'].includes(anonymous.error.code));
+        assert.equal((await a.from('tasks').update({planned_date:'2040-04-01'}).eq('id',task.id)).error?.code,'42501');
+        ok(await a.rpc('reschedule_recurring_occurrence',{...confirmation,p_request_id:randomUUID(),p_expected_task_revision:moved.recurrence_revision,p_date:null,p_keep_outstanding:false}),'controlling clear');
+        assert.equal(ok(await a.from('tasks').select('planned_date').eq('id',task.id).single(),'cleared read').planned_date,null);
+        console.log('PASS: actual local rescheduling, explicit Keep, idempotency, companion/provenance/series preservation, clearing and authorization');
+    }
     if (outcomes) {
         const pending = ok(await a.from('tasks').insert({user_id:authA.user.id,title:'Outcome smoke',planned_date:'2040-01-31',due_date:'2040-02-09'}).select().single(),'outcome seed');
         const linked = ok(await a.rpc('convert_task_to_recurring',{p_task_id:pending.id,p_request_id:randomUUID(),p_expected_updated_at:pending.updated_at,
