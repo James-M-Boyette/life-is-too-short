@@ -140,7 +140,7 @@ Use a subtle, decorative Tabler repeat glyph beside metadata, with a textual/acc
 - Restoring a completed recurrence must not delete or shift an existing successor. Recommend restoring only that occurrence, preserving an existing advancement link and making it independently actionable; re-completing it does not spawn another successor. An old expired fixed occurrence needs the same explicit Keep-outstanding override.
 - Restoration clears `completed_at`; re-completion records a new database timestamp. These are corrections to the current outcome, not an implementation of a full event-history ledger.
 
-The D3 policies require product approval before implementation because they affect ordinary uncheck/reschedule expectations. The restoration confirmation must make any additional outstanding task clear; one-off restoration remains unchanged.
+Phase 2 approves restoration preserving the existing successor and preventing duplicate advancement. After a successful recurring restoration, show a **dismissible informational pop-up**: the occurrence was reopened while other occurrences and the repeating schedule remain unchanged. This is not a pre-restoration confirmation. Implement it with the later lifecycle UI, not the schema phase; configurable notification verbosity remains a later consideration. One-off restoration remains unchanged. The proposed occurrence-only rescheduling override and other unapproved lifecycle details still need their own review.
 
 ## Prospective edits and lifecycle
 
@@ -167,6 +167,8 @@ An additional Repeat entry in TaskScheduler is a later small enhancement: it wou
 ## Focused decisions and approval status
 
 **Phase 1 date-contract approval, December 3, 2026:** D1 and D2 are accepted for the pure evaluator. The D3 date portion is also accepted: immutable original dates/fixed Replace boundaries, actual completion dates in the series timezone, and skips advancing from the previous nominal expected date while retaining overdue successors. This does **not** approve the proposed restore, reschedule override, pause/end enforcement or persistence behavior. Those remain later review gates. See the [implemented evaluator contract and verification](../verification/recurring-tasks-date-engine.md).
+
+**Phase 2 approval, December 3, 2026:** the additive schema and local integrity verification are authorized, including D3's successor-preserving restoration contract. The later approval supersedes the earlier restoration gate above; it does not authorize lifecycle RPC implementation, recurring-task activation or hosted deployment. See [schema verification and remaining dependencies](../verification/recurring-tasks-schema.md).
 
 | Decision | Recommendation | Blocking scope |
 | --- | --- | --- |

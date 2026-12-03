@@ -27,6 +27,8 @@ This choice does not make a scheduled slot's identity equal to its current date.
 
 ## Concrete proposed schema
 
+**Phase 2 implementation, December 3, 2026:** the [additive schema](../../supabase/migrations/20261203000000_add_recurring_task_schema.sql) is implemented for local review. See [actual choices, security boundary and tests](../verification/recurring-tasks-schema.md). The tables below remain the broader design reference; the implementation report takes precedence for this inactive foundation. No recurrence API, worker or hosted installation is enabled.
+
 The [Phase 1 evaluator](../verification/recurring-tasks-date-engine.md) now implements the accepted date contracts without persistence. Its immutable boundaries are **calendar date plus IANA timezone**, not resolved instants. Later SQL must independently implement and verify these contracts; TypeScript cannot run inside PostgreSQL. Completion-based skip lineage must retain the calendar anchor so a February clamp can return to March 31. Proposed schema details and numeric beta limits below remain subject to the persistence review.
 
 Names/types below are implementation contracts for review, not executable DDL. UUIDs use existing generation facilities; do not assume an additional extension is installed. Dates are calendar values; instants are `timestamptz`.
@@ -93,6 +95,8 @@ Initial indexes beyond the necessary unique/FK keys: `(user_id,recurring_series_
 Private, non-Data-API table: PK `(user_id,request_id uuid)`, operation, owned series/task IDs, bounded canonical request JSON, applied series revision, affected IDs and creation time. Reject a reused ID with different parameters. Store acknowledgements/identities rather than stale whole-task snapshots. Proposed seven-day retention is an operational parameter, not indefinite event history.
 
 Independent row revisions, unique slot/lineage constraints and terminal-state checks still prevent duplicate effects after receipt pruning. A very old retry with a mismatched expected revision returns a conflict instead of becoming a new action. Do not extend this into a generic mutation queue.
+
+The Phase 2 table enforces owner FKs, request-ID uniqueness and bounded payload storage only. Canonical request comparison, revision-aware retries and retention enforcement belong to the later inaccessible lifecycle routines; storage alone does not implement idempotent execution.
 
 ## Atomic operations and concurrency
 
