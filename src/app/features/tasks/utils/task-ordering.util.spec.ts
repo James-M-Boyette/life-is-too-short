@@ -19,6 +19,7 @@ function createTask(overrides: Partial<Task> = {}): Task {
         description: null,
         status: 'todo',
         is_done: false,
+        completed_at: null,
         planned_date: null,
         due_date: null,
         due_at: null,

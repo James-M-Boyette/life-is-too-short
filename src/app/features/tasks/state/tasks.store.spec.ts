@@ -24,6 +24,7 @@ function createTask(overrides: Partial<Task> = {}): Task {
         description: null,
         status: 'todo',
         is_done: false,
+        completed_at: null,
         planned_date: null,
         due_date: null,
         due_at: null,
@@ -562,7 +563,7 @@ describe('TasksStore', () => {
         { name: 'due date', changes: { due_date: '2026-11-10' }, mutate: (store, task) => store.updateDueDate(task, '2026-11-10') },
         { name: 'project assignment', changes: { project_id: 'new-project', project_position: 2000 }, mutate: (store, task) => store.updateProject(task, 'new-project') },
         { name: 'manual ordering', changes: { planned_position: 2500 }, mutate: (store, task) => store.updateTaskPosition(task, 'planned_position', 2500) },
-        { name: 'completion', changes: { is_done: true, status: 'done' }, mutate: (store, task) => store.toggleDone(task) },
+        { name: 'completion', changes: { is_done: true, status: 'done', completed_at: '2026-11-05T12:00:00Z' }, mutate: (store, task) => store.toggleDone(task) },
     ];
     for (const { name, changes, mutate } of mutationCases) {
         it(`preserves confirmed ${name} against a refresh started during its save`, async () => {
@@ -1481,6 +1482,71 @@ describe('TasksStore', () => {
 
         expect(store.tasks()[0].description).toBe('New description');
         expect(store.tasks()[0].planned_position).toBe(2500);
+    });
+
+    it('estimates completion time, accepts the database timestamp, and records a new time after restoration', async () => {
+        const original = createTask();
+        store.tasks.set([original]);
+        const pending = deferred<{ data: Task; error: null }>();
+        single.mockReturnValueOnce(pending.promise);
+        const before = Date.now();
+        const completing = store.toggleDone(original);
+        await vi.waitFor(() => expect(store.tasks()[0].is_done).toBe(true));
+        const estimated = Date.parse(store.tasks()[0].completed_at!);
+        expect(estimated).toBeGreaterThanOrEqual(before);
+        expect(estimated).toBeLessThanOrEqual(Date.now());
+        expect(update).toHaveBeenLastCalledWith({ is_done: true, status: 'done' });
+        const authoritative = '2026-11-05T12:00:00Z';
+        pending.resolve({ data: { ...original, is_done: true, status: 'done', completed_at: authoritative }, error: null });
+        await completing;
+        expect(store.tasks()[0].completed_at).toBe(authoritative);
+        single.mockResolvedValueOnce({ data: { ...original, completed_at: null }, error: null });
+        await store.toggleDone(store.tasks()[0]);
+        expect(store.tasks()[0].completed_at).toBeNull();
+        const recompleted = '2026-11-06T12:00:00Z';
+        single.mockResolvedValueOnce({ data: { ...original, is_done: true, status: 'done', completed_at: recompleted }, error: null });
+        await store.toggleDone(store.tasks()[0]);
+        expect(store.tasks()[0].completed_at).toBe(recompleted);
+    });
+
+    it.each([false, true])('rolls back failed completion changes while preserving unrelated fields (initially done: %s)', async (isDone) => {
+        const original = createTask({ is_done: isDone, status: isDone ? 'done' : 'waiting', completed_at: isDone ? '2026-11-04T12:00:00Z' : null });
+        store.tasks.set([original]);
+        const pending = deferred<{ data: Task | null; error: Error | null }>();
+        single.mockReturnValueOnce(pending.promise);
+        const operation = store.toggleDone(original);
+        const failed = expect(operation).rejects.toThrow('Offline');
+        await vi.waitFor(() => expect(store.tasks()[0].is_done).toBe(!isDone));
+        if (isDone) expect(store.tasks()[0].completed_at).toBeNull();
+        store.tasks.update(tasks => tasks.map(task => ({ ...task, planned_position: 9000 })));
+        pending.resolve({ data: null, error: new Error('Offline') });
+        await failed;
+        expect(store.tasks()[0]).toMatchObject({ is_done: isDone, status: original.status, completed_at: original.completed_at, planned_position: 9000 });
+    });
+
+    it.each([null, '2026-11-04T12:00:00Z'])('preserves the completion date when editing completed content (%s)', async (completedAt) => {
+        const original = createTask({ is_done: true, status: 'done', completed_at: completedAt });
+        store.tasks.set([original]);
+        single.mockResolvedValueOnce({ data: { ...original, title: 'Edited', description: 'Updated **Markdown**' }, error: null });
+        await store.updateContent(original, { title: 'Edited', description: 'Updated **Markdown**' });
+        expect(store.tasks()[0]).toMatchObject({ title: 'Edited', is_done: true, completed_at: completedAt });
+        expect(update).toHaveBeenCalledWith({ title: 'Edited', description: 'Updated **Markdown**' });
+    });
+
+    it('does not apply completion timestamps after an account switch', async () => {
+        const original = createTask();
+        store.tasks.set([original]);
+        const pending = deferred<{ data: Task; error: null }>();
+        single.mockReturnValueOnce(pending.promise);
+        const operation = store.toggleDone(original);
+        await vi.waitFor(() => expect(store.tasks()[0].is_done).toBe(true));
+        userId.set('user-2'); TestBed.tick();
+        await vi.waitFor(() => expect(store.loading()).toBe(false));
+        const other = createTask({ id: 'other', user_id: 'user-2' });
+        store.tasks.set([other]);
+        pending.resolve({ data: { ...original, is_done: true, completed_at: '2026-11-05T12:00:00Z' }, error: null });
+        await operation;
+        expect(store.tasks()).toEqual([other]);
     });
 
     it('preserves task position when toggling a stale task snapshot', async () => {

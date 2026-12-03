@@ -663,6 +663,7 @@ export class TasksStore {
 
             title: input.title,
             is_done: false,
+            completed_at: null,
 
             description: input.description,
 
@@ -1307,13 +1308,17 @@ export class TasksStore {
 
             const previousIsDone = currentTask.is_done;
             const previousStatus = currentTask.status;
+            const previousCompletedAt = currentTask.completed_at;
 
             const isDone = !currentTask.is_done;
             const status = isDone ? 'done' : 'todo';
+            const completedAt = isDone ? new Date().toISOString() : null;
 
             this.tasks.update((tasks) =>
                 tasks.map((current) =>
-                    current.id === task.id ? { ...current, is_done: isDone, status } : current,
+                    current.id === task.id
+                        ? { ...current, is_done: isDone, status, completed_at: completedAt }
+                        : current,
                 ),
             );
 
@@ -1344,6 +1349,7 @@ export class TasksStore {
                                       ...current,
                                       is_done: previousIsDone,
                                       status: previousStatus,
+                                      completed_at: previousCompletedAt,
                                   }
                                 : current,
                         ),
