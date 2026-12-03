@@ -5,6 +5,7 @@ import importlib.util
 import json
 import pathlib
 import sys
+import time
 import uuid
 
 sys.dont_write_bytecode=True
@@ -40,7 +41,7 @@ def run(lab,node):
     user=lab.connect(role='authenticated',owner=A); other=lab.connect(role='authenticated',owner=B)
     anonymous=lab.connect(role='anon'); anonymous.execute("SET request.jwt.claim.sub=''")
     for role in ['anon','authenticated','service_role']:
-        for function in [OWNER_RPC,WORKER_RPC,'recurrence_private.reconcile_batch(uuid,integer,integer)']:
+        for function in [OWNER_RPC,WORKER_RPC,'recurrence_private.reconcile_batch(uuid,integer,integer)','recurrence_private.reconciliation_boundary(date,text)']:
             assert admin.scalar(f"SELECT NOT has_function_privilege('{role}','{function}','EXECUTE')")=='t'
         assert admin.scalar(f"SELECT NOT pg_has_role('{role}','recurrence_reconciler','SET') AND NOT pg_has_role('{role}','recurrence_reconciler','USAGE')")=='t'
     assert admin.scalar("SELECT NOT rolcanlogin AND NOT rolbypassrls AND NOT rolsuper FROM pg_roles WHERE rolname='recurrence_reconciler'")=='t'
@@ -175,12 +176,57 @@ def run(lab,node):
     user.execute('COMMIT'); drain(); assert len(audit(sid))==153
     passed('transaction-wide private budget caps repeated calls at 100 slots; a fresh transaction resumes without losing slots')
 
-    sid,rid,tid=series(anchor='2011-12-28',ending='2011-12-31',zone='Pacific/Apia',policy='keep')
-    before=audit(sid); original=row('public.recurring_series',sid)
-    error('SELECT public.catch_up_recurring_tasks()','23514')
-    assert audit(sid)==before and row('public.recurring_series',sid)==original
-    fixture(f"UPDATE public.recurring_series SET state='ended' WHERE id='{sid}'")
-    passed('nonexistent civil boundary fails closed and rolls back earlier inserts/cursors rather than silently omitting a required slot')
+    # Discovery itself must tolerate an invalid next boundary, not just a
+    # failure reached after generation has started inside a selected series.
+    bad,bad_rule,bad_task=series(anchor='2011-12-28',ending='2011-12-31',zone='Pacific/Apia',policy='keep')
+    prior_slot=ident()
+    fixture(f"""INSERT INTO public.tasks(id,user_id,title,recurring_series_id,recurrence_rule_id,recurrence_index,
+        original_scheduled_date,original_available_at,recurrence_policy,keep_outstanding_override,recurrence_outcome,
+        recurrence_revision,recurrence_calendar_anchor_date,planned_date)
+        VALUES('{prior_slot}','{A}','Prior durable slot','{bad}','{bad_rule}',1,'2011-12-29',
+            recurrence_private.resolve_boundary('2011-12-29','Pacific/Apia'),'keep',false,'pending',1,'2011-12-28','2011-12-29');
+        INSERT INTO recurrence_private.generation_progress(series_id,rule_id,user_id,next_index,updated_at)
+            VALUES('{bad}','{bad_rule}','{A}',2,clock_timestamp());
+        UPDATE public.recurring_series SET last_generated_index=1 WHERE id='{bad}';""")
+    bad_series_before=row('public.recurring_series',bad)
+    bad_rows=audit(bad); bad_rule_before=row('public.recurring_rule_versions',bad_rule)
+    cursor_before=admin.scalar(f"SELECT to_jsonb(p) FROM recurrence_private.generation_progress p WHERE rule_id='{bad_rule}'")
+    # Here discovery is valid, but creating its next Replace slot would need
+    # the nonexistent next-day expiry. Its frozen existing expiry is still safe.
+    during,during_rule,during_task=series(anchor='2011-12-28',ending='2011-12-31',zone='Pacific/Apia')
+    healthy_a,_,_=series(policy='keep'); healthy_b,_,_=series(policy='keep',owner=B)
+    paused,_,paused_task=series(state='paused')
+    other_before=audit(healthy_b)
+    owner_result=batch()
+    assert owner_result['catch_up_required'] and owner_result['blocked_series_count']==2
+    assert owner_result['blocked_attempt_units']==2
+    assert owner_result['processed_slots']+owner_result['blocked_attempt_units']<=100
+    assert set(owner_result['blocked_series_ids'])=={bad,during}
+    assert audit(healthy_b)==other_before and len(audit(healthy_a))==5
+    assert audit(bad)==bad_rows and row('public.recurring_rule_versions',bad_rule)==bad_rule_before
+    assert all(row('public.recurring_series',bad)[key]==bad_series_before[key] for key in ['last_generated_rule_id','last_generated_index','reconciled_through'])
+    assert admin.scalar(f"SELECT to_jsonb(p) FROM recurrence_private.generation_progress p WHERE rule_id='{bad_rule}'")==cursor_before
+    assert len(audit(during))==1 and row('public.tasks',during_task)['recurrence_outcome']=='missed'
+    assert row('public.tasks',during_task)['outcome_effective_at']==row('public.tasks',during_task)['original_expires_at']
+    assert admin.scalar(f"SELECT count(*) FROM recurrence_private.generation_progress WHERE rule_id='{during_rule}'")=='0'
+    assert row('public.tasks',paused_task)['recurrence_outcome']=='missed'
+    result=batch(scope=worker)
+    assert result['catch_up_required'] and result['blocked_series_count']==2 and len(audit(healthy_b))==5
+    more=[series(policy='keep')[0] for _ in range(3)]
+    for _ in range(6):
+        result=batch(scope=worker,series_limit=1)
+        assert result['catch_up_required'] and result['blocked_series_count']==2
+    assert all(len(audit(key))==5 for key in more)
+    assert audit(bad)==bad_rows and len(audit(during))==1
+    assert batch(scope=worker)['processed_slots']==0
+    # Repeated entry does not retry quarantined generation or duplicate work.
+    retry=batch(scope=worker)
+    assert retry['catch_up_required'] and retry['blocked_series_count']==2 and audit(bad)==bad_rows
+    assert admin.scalar(f"SELECT to_jsonb(p) FROM recurrence_private.generation_progress p WHERE rule_id='{bad_rule}'")==cursor_before
+    # Retire only these synthetic fixtures for subsequent independent scenarios;
+    # this is not a production repair or a claim the invalid dates were resolved.
+    fixture(f"UPDATE public.recurring_series SET state='ended' WHERE id IN ('{bad}','{during}'); DELETE FROM recurrence_private.reconciliation_turns WHERE series_id IN ('{bad}','{during}')")
+    passed('invalid Apia discovery and mid-generation boundaries remain explicitly blocked without starving healthy accounts; frozen expiry, cursors and identities preserved')
 
     sid,rid,tid=series()
     for op in ['complete','skip','reschedule']: error(action(op,tid),'55000')
@@ -206,6 +252,15 @@ def run(lab,node):
     drain(); assert len(audit(sid))==5
     passed('injected interruption before cursor advancement rolls back expiry, generated tasks, task/series revisions and progress atomically')
 
+    healthy_one,_,_=series(); healthy_two,_,_=series(owner=B)
+    snapshots={key:(audit(key),row('public.recurring_series',key)) for key in [healthy_one,healthy_two]}
+    fixture("CREATE FUNCTION recurrence_private.fail_integrity() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Synthetic unrelated check violation' USING ERRCODE='23514'; END $$; CREATE TRIGGER fail_integrity BEFORE INSERT OR UPDATE ON recurrence_private.generation_progress FOR EACH ROW EXECUTE FUNCTION recurrence_private.fail_integrity()")
+    error('SELECT recurrence_private.run_reconciliation_batch(100,32)','23514',worker)
+    assert all((audit(key),row('public.recurring_series',key))==snapshots[key] for key in snapshots)
+    fixture('DROP TRIGGER fail_integrity ON recurrence_private.generation_progress; DROP FUNCTION recurrence_private.fail_integrity()')
+    drain(scope=worker)
+    passed('unrelated 23514 check violations are not misclassified; the entire multi-owner transaction rolls back atomically')
+
     sid,rid,tid=series(); before=audit(sid); series_before=row('public.recurring_series',sid)
     blocker=lab.connect(role='authenticated',owner=A); blocker.execute('BEGIN')
     blocker.execute(f"UPDATE public.tasks SET title=title WHERE id='{tid}'")
@@ -220,6 +275,35 @@ def run(lab,node):
     assert audit(sid)==before and row('public.recurring_series',sid)==series_before
     drain()
     passed('observed task-lock timeout aborts the full batch without partial cursor/task changes; later invocation recovers')
+
+    # Deterministically cross the engine deadline behind an observed barrier.
+    # Only the disposable function's lock timeout is temporarily extended so
+    # that the five-second cooperative deadline, rather than lock timeout, wins.
+    sid,rid,tid=series(policy='keep')
+    fixture(f"""ALTER FUNCTION {WORKER_RPC} SET lock_timeout='10s';
+        CREATE FUNCTION recurrence_private.deadline_barrier() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+            IF NEW.recurring_series_id='{sid}' THEN
+                PERFORM set_config('application_name',clock_timestamp()::text,true);
+                PERFORM pg_advisory_xact_lock(850075);
+            END IF; RETURN NEW; END $$;
+        CREATE TRIGGER zz_deadline_barrier BEFORE INSERT ON public.tasks FOR EACH ROW EXECUTE FUNCTION recurrence_private.deadline_barrier();""")
+    barrier=lab.connect(); barrier.execute('BEGIN'); barrier.execute('SELECT pg_advisory_xact_lock(850075)')
+    waiting=lab.connect(); waiting.execute('SET ROLE recurrence_test_job')
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        pending=pool.submit(waiting.scalar,'SELECT recurrence_private.run_reconciliation_batch(100,32)')
+        lab.blocked(waiting,barrier)
+        observed=admin.scalar(f"SELECT application_name FROM pg_stat_activity WHERE pid={waiting.pid}")
+        stop=time.monotonic()+10
+        while admin.scalar(f"SELECT clock_timestamp()>={r.o.c.literal(observed)}::timestamptz+interval '5 seconds'")!='t':
+            assert time.monotonic()<stop,'Deadline barrier observation did not complete'
+        barrier.execute('COMMIT'); result=json.loads(pending.result(timeout=8))
+    assert result['deadline_reached'] and result['catch_up_required'] and result['limit_reached']
+    assert result['processed_slots']==1 and len(audit(sid))==2
+    waiting.close(); barrier.close()
+    fixture(f"DROP TRIGGER zz_deadline_barrier ON public.tasks; DROP FUNCTION recurrence_private.deadline_barrier(); ALTER FUNCTION {WORKER_RPC} SET lock_timeout='2s'")
+    assert admin.scalar(f"SELECT proconfig @> ARRAY['lock_timeout=2s'] FROM pg_proc WHERE oid='{WORKER_RPC}'::regprocedure")=='t'
+    drain()
+    passed('observed server-clock barrier crosses the five-second deadline; honest partial progress stops without skipping required slots')
 
     # Worker-first: actual lifecycle RPC blocks on the worker's series lock;
     # observed pg_blocking_pids establishes the schedule, not a timing sleep.

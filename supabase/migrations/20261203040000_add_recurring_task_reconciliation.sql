@@ -38,6 +38,7 @@ CREATE TABLE recurrence_private.generation_progress (
 );
 CREATE TABLE recurrence_private.reconciliation_turns (
     series_id uuid PRIMARY KEY,user_id uuid NOT NULL,last_attempt timestamptz NOT NULL CHECK (isfinite(last_attempt)),
+    boundary_blocked_at timestamptz CHECK (isfinite(boundary_blocked_at)),
     FOREIGN KEY (series_id,user_id) REFERENCES public.recurring_series(id,user_id) ON DELETE CASCADE
 );
 REVOKE ALL ON recurrence_private.generation_progress,recurrence_private.reconciliation_turns FROM PUBLIC,anon,authenticated,service_role;
@@ -45,6 +46,7 @@ GRANT SELECT,INSERT,UPDATE ON recurrence_private.generation_progress,recurrence_
 ALTER TABLE recurrence_private.generation_progress ENABLE ROW LEVEL SECURITY;
 ALTER TABLE recurrence_private.reconciliation_turns ENABLE ROW LEVEL SECURITY;
 CREATE POLICY reconciliation_progress ON recurrence_private.generation_progress TO recurrence_reconciler USING (true) WITH CHECK (true);
+CREATE INDEX reconciliation_blocked ON recurrence_private.reconciliation_turns(user_id,series_id) WHERE boundary_blocked_at IS NOT NULL;
 CREATE POLICY reconciliation_turns ON recurrence_private.reconciliation_turns TO recurrence_reconciler USING (true) WITH CHECK (true);
 -- Transaction-wide accounting also bounds accidental repeated entry calls.
 -- No caller-set GUC authorizes or resets this budget. Old committed counters
@@ -189,6 +191,20 @@ BEGIN
     RETURN NEW;
 END;
 $$;
+-- Classify only the boundary validator's two explicit domain failures. All
+-- other check violations, authorization errors, timeouts and infrastructure
+-- failures retain their original error and abort the entire transaction.
+CREATE FUNCTION recurrence_private.reconciliation_boundary(local_date date,zone text)
+RETURNS timestamptz LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path=''
+AS $$
+BEGIN
+    RETURN recurrence_private.resolve_boundary(local_date,zone);
+EXCEPTION WHEN check_violation THEN
+    IF SQLERRM NOT IN ('Recurrence civil date does not exist in its timezone','Invalid recurrence date or timezone') THEN RAISE; END IF;
+    RAISE EXCEPTION USING ERRCODE='P7501',MESSAGE='Recurrence boundary requires repair';
+END;
+$$;
+
 -- First required index is derived from the immutable generation window, never
 -- from today's date. Version one reserves the imported slot zero and skips
 -- only pre-conversion history. Other versions begin at their window boundary.
@@ -206,7 +222,7 @@ BEGIN
     END LOOP;
     candidate := recurrence_private.fixed_slot_date(rule.anchor_date,rule.frequency,rule.interval,rule.weekdays,low,rule.end_date);
     IF candidate IS NULL THEN RETURN NULL; END IF;
-    instant := recurrence_private.resolve_boundary(candidate,rule.timezone);
+    instant := recurrence_private.reconciliation_boundary(candidate,rule.timezone);
     IF instant<rule.generation_from OR (rule.version_no=1 AND instant=rule.generation_from) THEN low:=low+1; END IF;
     RETURN low;
 END;
@@ -222,9 +238,12 @@ BEGIN
     IF slot IS NULL THEN RETURN NULL; END IF;
     nominal:=recurrence_private.fixed_slot_date(rule.anchor_date,rule.frequency,rule.interval,rule.weekdays,slot,rule.end_date);
     IF nominal IS NULL THEN RETURN NULL; END IF;
-    instant:=recurrence_private.resolve_boundary(nominal,rule.timezone);
+    instant:=recurrence_private.reconciliation_boundary(nominal,rule.timezone);
     IF rule.generation_until IS NOT NULL AND instant>=rule.generation_until THEN RETURN NULL; END IF;
     RETURN instant;
+EXCEPTION WHEN SQLSTATE 'P7501' THEN
+    -- Query-only sentinel: unresolved work, never a persisted task boundary.
+    RETURN '-infinity'::timestamptz;
 END;
 $$;
 
@@ -256,6 +275,8 @@ DECLARE
     series_count integer:=0; rules_seen integer:=0; project_order numeric; planned_order numeric;
     transaction_used integer; requested_limit integer:=slot_limit; transaction_id xid8:=pg_current_xact_id();
     deadline timestamptz:=clock_timestamp()+interval '5 seconds'; deadline_reached boolean:=false;
+    blocked_attempt_units integer:=0; series_blocked boolean; processed_before_generation integer; generated_before integer;
+    affected_before uuid[]; progress_before jsonb; blocked_ids jsonb; blocked_count bigint;
     task_id uuid; affected uuid[]:='{}'; progress jsonb:='[]'; remaining boolean;
 BEGIN
     IF slot_limit IS NULL OR slot_limit NOT BETWEEN 1 AND 100 OR series_limit IS NULL OR series_limit NOT BETWEEN 1 AND 32 THEN
@@ -272,38 +293,45 @@ BEGIN
     slot_limit:=least(slot_limit,100-transaction_used);
     FOR series IN
         SELECT s.* FROM public.recurring_series s LEFT JOIN recurrence_private.reconciliation_turns turn ON turn.series_id=s.id
-        WHERE slot_limit>0 AND (owner_id IS NULL OR s.user_id=owner_id) AND recurrence_private.series_next_work(s)<=cutoff
+        WHERE slot_limit>0 AND (owner_id IS NULL OR s.user_id=owner_id) AND (
+            EXISTS(SELECT FROM public.tasks t WHERE t.recurring_series_id=s.id AND t.user_id=s.user_id
+                AND t.recurrence_outcome='pending' AND t.recurrence_policy='replace' AND NOT t.keep_outstanding_override AND t.original_expires_at<=cutoff)
+            OR (turn.boundary_blocked_at IS NULL AND recurrence_private.series_next_work(s)<=cutoff))
         ORDER BY coalesce(turn.last_attempt,s.created_at),s.id LIMIT series_limit FOR UPDATE OF s SKIP LOCKED
     LOOP
         IF clock_timestamp()>=deadline THEN deadline_reached:=true; EXIT; END IF;
-        EXIT WHEN processed>=slot_limit;
+        EXIT WHEN processed+blocked_attempt_units>=slot_limit;
         series_count:=series_count+1;
+        SELECT EXISTS(SELECT FROM recurrence_private.reconciliation_turns t WHERE t.series_id=series.id AND t.boundary_blocked_at IS NOT NULL) INTO series_blocked;
         -- The acquired series lock serializes against all lifecycle actions;
         -- stable task-ID locking re-reads Keep/outcome before any expiry write.
         FOR task IN SELECT t.* FROM public.tasks t WHERE t.recurring_series_id=series.id AND t.user_id=series.user_id
             AND t.recurrence_outcome='pending' AND t.recurrence_policy='replace' AND NOT t.keep_outstanding_override
-            AND t.original_expires_at<=cutoff ORDER BY t.id LIMIT (slot_limit-processed) FOR UPDATE
+            AND t.original_expires_at<=cutoff ORDER BY t.id LIMIT (slot_limit-processed-blocked_attempt_units) FOR UPDATE
         LOOP
             IF clock_timestamp()>=deadline THEN deadline_reached:=true; EXIT; END IF;
             UPDATE public.tasks t SET is_done=false,status='cancelled',recurrence_outcome='missed',
                 outcome_effective_at=t.original_expires_at,outcome_recorded_at=clock_timestamp() WHERE t.id=task.id;
             affected:=array_append(affected,task.id); processed:=processed+1; expired:=expired+1;
         END LOOP;
-        IF series.state='active' AND series.mode='fixed' AND processed<slot_limit AND NOT deadline_reached THEN
+        IF series.state='active' AND series.mode='fixed' AND processed+blocked_attempt_units<slot_limit AND NOT deadline_reached AND NOT series_blocked THEN
+            processed_before_generation:=processed; generated_before:=generated;
+            affected_before:=affected; progress_before:=progress;
+            BEGIN
             FOR rule IN SELECT r.* FROM public.recurring_rule_versions r WHERE r.series_id=series.id AND r.user_id=series.user_id
                 AND r.mode='fixed' AND recurrence_private.rule_next_work(r)<=cutoff
                 ORDER BY r.generation_from,r.id LIMIT 32
             LOOP
                 IF clock_timestamp()>=deadline THEN deadline_reached:=true; EXIT; END IF;
                 rules_seen:=rules_seen+1;
-                EXIT WHEN processed>=slot_limit;
+                EXIT WHEN processed+blocked_attempt_units>=slot_limit;
                 SELECT p.next_index INTO slot FROM recurrence_private.generation_progress p WHERE p.rule_id=rule.id;
                 IF NOT FOUND THEN slot:=recurrence_private.first_required_index(rule); END IF;
-                WHILE slot IS NOT NULL AND processed<slot_limit LOOP
+                WHILE slot IS NOT NULL AND processed+blocked_attempt_units<slot_limit LOOP
                     IF clock_timestamp()>=deadline THEN deadline_reached:=true; EXIT; END IF;
                     nominal:=recurrence_private.fixed_slot_date(rule.anchor_date,rule.frequency,rule.interval,rule.weekdays,slot,rule.end_date);
                     IF nominal IS NULL THEN slot:=NULL; EXIT; END IF;
-                    activation:=recurrence_private.resolve_boundary(nominal,rule.timezone);
+                    activation:=recurrence_private.reconciliation_boundary(nominal,rule.timezone);
                     IF rule.generation_until IS NOT NULL AND activation>=rule.generation_until THEN slot:=NULL; EXIT; END IF;
                     EXIT WHEN activation>cutoff;
                     -- Account for existing slots too: no cursor jumps over gaps.
@@ -312,7 +340,7 @@ BEGIN
                     IF NOT FOUND THEN
                         expiry_date:=CASE WHEN rule.unfinished_policy='replace' THEN recurrence_private.fixed_slot_date(
                             rule.anchor_date,rule.frequency,rule.interval,rule.weekdays,slot+1,rule.end_date) ELSE NULL END;
-                        expiry:=CASE WHEN expiry_date IS NOT NULL THEN recurrence_private.resolve_boundary(expiry_date,rule.timezone) ELSE NULL END;
+                        expiry:=CASE WHEN expiry_date IS NOT NULL THEN recurrence_private.reconciliation_boundary(expiry_date,rule.timezone) ELSE NULL END;
                         SELECT coalesce(max(t.project_position),0)+1024 INTO project_order FROM public.tasks t
                             WHERE t.user_id=series.user_id AND t.project_id IS NOT DISTINCT FROM series.template_project_id;
                         SELECT coalesce(max(t.planned_position),0)+1024 INTO planned_order FROM public.tasks t
@@ -340,24 +368,50 @@ BEGIN
                     ON CONFLICT(rule_id) DO UPDATE SET next_index=excluded.next_index,updated_at=excluded.updated_at;
                 progress:=progress||jsonb_build_array(jsonb_build_object('series_id',series.id,'rule_id',rule.id,'next_index',slot));
             END LOOP;
+            EXCEPTION WHEN SQLSTATE 'P7501' THEN
+                -- This subtransaction rolls back only this series's generation.
+                -- PL/pgSQL counters survive rollback and must be restored too.
+                blocked_attempt_units:=blocked_attempt_units+least(slot_limit-processed_before_generation-blocked_attempt_units,
+                    processed-processed_before_generation+1);
+                processed:=processed_before_generation; generated:=generated_before;
+                affected:=affected_before; progress:=progress_before; series_blocked:=true;
+            END;
         END IF;
         next_work:=recurrence_private.series_next_work(series);
+        IF next_work='-infinity'::timestamptz THEN
+            series_blocked:=true;
+            -- Frozen expiry does not require resolving any new civil boundary.
+            SELECT min(t.original_expires_at) INTO next_work FROM public.tasks t
+                WHERE t.recurring_series_id=series.id AND t.user_id=series.user_id
+                    AND t.recurrence_outcome='pending' AND t.recurrence_policy='replace' AND NOT t.keep_outstanding_override;
+        END IF;
         UPDATE public.recurring_series s SET generation_revision=s.generation_revision+1,updated_at=clock_timestamp(),
-            next_work_at=next_work,reconciled_through=CASE WHEN next_work IS NULL OR next_work>cutoff THEN cutoff ELSE s.reconciled_through END
+            next_work_at=next_work,reconciled_through=CASE WHEN NOT series_blocked AND (next_work IS NULL OR next_work>cutoff) THEN cutoff ELSE s.reconciled_through END
             WHERE s.id=series.id;
-        INSERT INTO recurrence_private.reconciliation_turns(series_id,user_id,last_attempt) VALUES(series.id,series.user_id,clock_timestamp())
-            ON CONFLICT(series_id) DO UPDATE SET last_attempt=excluded.last_attempt;
+        INSERT INTO recurrence_private.reconciliation_turns(series_id,user_id,last_attempt,boundary_blocked_at)
+            VALUES(series.id,series.user_id,clock_timestamp(),CASE WHEN series_blocked THEN clock_timestamp() END)
+            ON CONFLICT(series_id) DO UPDATE SET last_attempt=excluded.last_attempt,
+                boundary_blocked_at=coalesce(reconciliation_turns.boundary_blocked_at,excluded.boundary_blocked_at);
     END LOOP;
     -- Includes locked/skipped candidates: contention never reports false completion.
     SELECT EXISTS(SELECT FROM public.recurring_series s WHERE (owner_id IS NULL OR s.user_id=owner_id)
         AND recurrence_private.series_next_work(s)<=cutoff) INTO remaining;
-    UPDATE recurrence_private.reconciliation_budgets b SET processed=transaction_used+batch_state.processed
+    SELECT count(*) INTO blocked_count FROM recurrence_private.reconciliation_turns t
+        WHERE t.boundary_blocked_at IS NOT NULL AND (owner_id IS NULL OR t.user_id=owner_id);
+    SELECT coalesce(jsonb_agg(t.series_id),'[]'::jsonb) INTO blocked_ids FROM (
+        SELECT b.series_id FROM recurrence_private.reconciliation_turns b
+        WHERE b.boundary_blocked_at IS NOT NULL AND (owner_id IS NULL OR b.user_id=owner_id)
+        ORDER BY b.series_id LIMIT 32) t;
+    remaining:=remaining OR blocked_count>0;
+    UPDATE recurrence_private.reconciliation_budgets b SET processed=transaction_used+batch_state.processed+blocked_attempt_units
         WHERE b.transaction_id=batch_state.transaction_id;
     RETURN jsonb_build_object('cutoff',cutoff,'processed_slots',processed,'generated',generated,'expired_existing',expired,
         'selected_series',series_count,'visited_rules',rules_seen,'affected_task_ids',affected,'progress',progress,
-        'transaction_budget_remaining',100-transaction_used-processed,'requested_slot_limit',requested_limit,
+        'blocked_attempt_units',blocked_attempt_units,'transaction_budget_remaining',100-transaction_used-processed-blocked_attempt_units,'requested_slot_limit',requested_limit,
+        'blocked_series_count',blocked_count,'blocked_series_ids',blocked_ids,
+        'blocked_reason',CASE WHEN blocked_count>0 THEN 'invalid_boundary_requires_repair' END,
         'catch_up_required',remaining,'deadline_reached',deadline_reached,
-        'limit_reached',remaining AND (processed>=slot_limit OR series_count>=series_limit OR rules_seen>=32 OR deadline_reached),
+        'limit_reached',remaining AND (processed+blocked_attempt_units>=slot_limit OR series_count>=series_limit OR rules_seen>=32 OR deadline_reached),
         'contention_or_remaining_work',remaining,'refresh_required',true);
 END;
 $$;
@@ -375,11 +429,11 @@ CREATE FUNCTION recurrence_private.run_reconciliation_batch(p_slot_limit integer
 RETURNS jsonb LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path='' SET row_security=on SET timezone='UTC' SET lock_timeout='2s'
 AS $$ SELECT recurrence_private.reconcile_batch(NULL,p_slot_limit,p_series_limit) $$;
 
-REVOKE ALL ON FUNCTION recurrence_private.first_required_index(public.recurring_rule_versions),
+REVOKE ALL ON FUNCTION recurrence_private.reconciliation_boundary(date,text),recurrence_private.first_required_index(public.recurring_rule_versions),
     recurrence_private.rule_next_work(public.recurring_rule_versions),recurrence_private.series_next_work(public.recurring_series),
     recurrence_private.reconcile_batch(uuid,integer,integer),recurrence_private.run_reconciliation_batch(integer,integer),
     public.catch_up_recurring_tasks(integer,integer) FROM PUBLIC,anon,authenticated,service_role;
-GRANT EXECUTE ON FUNCTION recurrence_private.first_required_index(public.recurring_rule_versions),
+GRANT EXECUTE ON FUNCTION recurrence_private.reconciliation_boundary(date,text),recurrence_private.first_required_index(public.recurring_rule_versions),
     recurrence_private.rule_next_work(public.recurring_rule_versions),recurrence_private.series_next_work(public.recurring_series),
     recurrence_private.reconcile_batch(uuid,integer,integer) TO recurrence_reconciler;
 GRANT CREATE ON SCHEMA public,recurrence_private TO recurrence_reconciler;

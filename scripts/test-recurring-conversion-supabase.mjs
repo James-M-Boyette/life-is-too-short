@@ -264,6 +264,36 @@ try {
         assert.equal(final.catch_up_required,false);
         assert.equal(ok(await a.rpc('catch_up_recurring_tasks',{}),'catch-up retry').processed_slots,0);
         console.log('PASS: native API owner isolation and authoritative reads; no-JWT worker stopped at 1,000 slots over ten transactions, owner resumed idempotently');
+        const bad=randomUUID(),badRule=randomUUID(),badTasks=[randomUUID(),randomUUID()];
+        const good=randomUUID(),goodRule=randomUUID(),goodTask=randomUUID();
+        sql(`BEGIN;
+            INSERT INTO public.recurring_series(id,user_id,mode,template_title,current_rule_id,generation_revision,last_generated_rule_id,last_generated_index)
+                VALUES('${bad}','${authA.user.id}','fixed','Invalid synthetic boundary','${badRule}',1,'${badRule}',1),
+                    ('${good}','${authB.user.id}','fixed','Healthy other owner','${goodRule}',1,'${goodRule}',0);
+            INSERT INTO public.recurring_rule_versions(id,user_id,series_id,version_no,mode,frequency,interval,anchor_date,end_date,date_field,timezone,unfinished_policy,generation_from)
+                VALUES('${badRule}','${authA.user.id}','${bad}',1,'fixed','day',1,'2011-12-28','2011-12-31','planned_date','Pacific/Apia','keep','2011-12-28T00:00Z'),
+                    ('${goodRule}','${authB.user.id}','${good}',1,'fixed','day',1,'2000-01-01','2000-01-03','planned_date','UTC','keep','2000-01-01T00:00Z');
+            INSERT INTO public.tasks(id,user_id,title,recurring_series_id,recurrence_rule_id,recurrence_index,original_scheduled_date,original_available_at,
+                recurrence_policy,keep_outstanding_override,recurrence_outcome,recurrence_revision,recurrence_calendar_anchor_date,planned_date)
+                VALUES('${badTasks[0]}','${authA.user.id}','Synthetic slot zero','${bad}','${badRule}',0,'2011-12-28',recurrence_private.resolve_boundary('2011-12-28','Pacific/Apia'),'keep',false,'pending',1,'2011-12-28','2011-12-28'),
+                    ('${badTasks[1]}','${authA.user.id}','Synthetic durable slot','${bad}','${badRule}',1,'2011-12-29',recurrence_private.resolve_boundary('2011-12-29','Pacific/Apia'),'keep',false,'pending',1,'2011-12-28','2011-12-29'),
+                    ('${goodTask}','${authB.user.id}','Other owner bootstrap','${good}','${goodRule}',0,'2000-01-01','2000-01-01T00:00Z','keep',false,'pending',1,'2000-01-01','2000-01-01');
+            INSERT INTO recurrence_private.generation_progress(series_id,rule_id,user_id,next_index,updated_at) VALUES('${bad}','${badRule}','${authA.user.id}',2,clock_timestamp()); COMMIT;`);
+        const blocked=ok(await a.rpc('catch_up_recurring_tasks',{}),'blocked owner catch-up');
+        assert.equal(blocked.blocked_series_count,1); assert.deepEqual(blocked.blocked_series_ids,[bad]);
+        assert.equal(blocked.catch_up_required,true);
+        assert.equal(sql(`SELECT count(*) FROM public.tasks WHERE recurring_series_id='${good}'`),'1');
+        const independent=ok(await b.rpc('catch_up_recurring_tasks',{}),'healthy isolated owner catch-up');
+        assert.equal(independent.blocked_series_count,0); assert.equal(independent.catch_up_required,false);
+        assert.equal(independent.generated,2);
+        const remaining=JSON.parse(sql(`BEGIN; SET LOCAL statement_timeout='15s'; SET LOCAL ROLE recurrence_local_job;
+            SELECT recurrence_private.run_reconciliation_batch(100,32); COMMIT;`));
+        assert.equal(remaining.blocked_series_count,1); assert.equal(remaining.catch_up_required,true);
+        assert.equal(remaining.processed_slots,0); assert.equal(remaining.selected_series,0);
+        assert.equal(sql(`SELECT next_index FROM recurrence_private.generation_progress WHERE rule_id='${badRule}'`),'2');
+        assert.equal(sql(`SELECT count(*) FROM public.tasks WHERE recurring_series_id='${bad}'`),'2');
+        console.log('PASS: native invalid-boundary reporting preserves cursor/tasks while another owner reconciles; worker remains honest without reselecting blocked generation');
+
     }
     if (outcomes) {
         const pending = ok(await a.from('tasks').insert({user_id:authA.user.id,title:'Outcome smoke',planned_date:'2040-01-31',due_date:'2040-02-09'}).select().single(),'outcome seed');
