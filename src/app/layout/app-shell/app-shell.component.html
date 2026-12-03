@@ -18,11 +18,11 @@
                         aria-controls="desktop-sidebar-content"
                         pTooltip="Expand navigation"
                         tooltipPosition="right"
-                        (click)="setDesktopCollapsed(false)"
-                        ><tabler-icon
+                        (click)="setDesktopCollapsed(false)">
+                        <tabler-icon
                             [icon]="icons.chevronsRight"
-                            [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }"
-                    /></button>
+                            [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+                    </button>
                     @for (destination of railDestinations; track destination.route) {
                         <a
                             class="navigation-control"
@@ -47,11 +47,11 @@
                     aria-controls="desktop-sidebar-content"
                     pTooltip="Collapse navigation"
                     tooltipPosition="right"
-                    (click)="setDesktopCollapsed(true)"
-                    ><tabler-icon
+                    (click)="setDesktopCollapsed(true)">
+                    <tabler-icon
                         [icon]="icons.chevronsLeft"
-                        [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }"
-                /></button>
+                        [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+                </button>
             }
 
             <aside

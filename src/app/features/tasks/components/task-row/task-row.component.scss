@@ -287,6 +287,13 @@ button:disabled {
     font: inherit;
 }
 
+// PrimeNG reserves a font-icon box; center the larger SVG without resizing the tag.
+.expanded-date-tag ::ng-deep .p-tag-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
 :is(.compact-date-label, .compact-schedule-control, .compact-project-link, .compact-edit-project) {
     display: none;
 }

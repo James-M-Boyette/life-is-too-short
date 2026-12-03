@@ -5,14 +5,14 @@
         aria-label="Show navigation"
         aria-controls="mobile-navigation"
         [attr.aria-expanded]="navigationOpen()"
-        (click)="showNavigation.emit()"
-        ><tabler-icon
+        (click)="showNavigation.emit()">
+        <tabler-icon
             [icon]="icons.menu2"
-            [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }"
-    /></button>
-    <button type="button" class="icon-button" aria-label="Add task" (click)="createTask.emit()"
-        ><tabler-icon
+            [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+    </button>
+    <button type="button" class="icon-button" aria-label="Add task" (click)="createTask.emit()">
+        <tabler-icon
             [icon]="icons.plus"
-            [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }"
-    /></button>
+            [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+    </button>
 </header>
