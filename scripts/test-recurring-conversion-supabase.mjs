@@ -16,7 +16,8 @@ const signature = 'public.convert_task_to_recurring(uuid,uuid,timestamptz,jsonb)
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^(SUPABASE_|PG|DATABASE_URL$|DB_URL$)/i.test(key)));
 const clients = [];
-const closedWindows = process.argv.includes('--closed-windows');
+const fixedResume = process.argv.includes('--fixed-resume');
+const closedWindows = process.argv.includes('--closed-windows') || fixedResume;
 const ruleEditing = process.argv.includes('--rule-editing') || closedWindows;
 const seriesState = process.argv.includes('--series-state') || ruleEditing;
 const reconciliation = process.argv.includes('--reconciliation') || seriesState;
@@ -153,6 +154,17 @@ try {
         localCli(['migration','up','--local']);
         assert.equal(sql("SELECT NOT has_function_privilege('authenticated','public.catch_up_recurring_tasks(integer,integer)','EXECUTE')"),'t');
     }
+    if (fixedResume) {
+        const migration='20261203080000_add_fixed_recurring_series_resume.sql';
+        const bytes=fs.readFileSync(path.join(root,'supabase/migrations',migration));
+        fs.writeFileSync(path.join(work,'supabase/migrations',migration),bytes);
+        assert(bytes.equals(fs.readFileSync(path.join(work,'supabase/migrations',migration))));
+        localCli(['migration','up','--local']);
+        for (const role of ['anon','authenticated','service_role']) {
+            assert.equal(sql(`SELECT NOT has_function_privilege('${role}','public.resume_recurring_series(uuid,uuid,bigint,date,jsonb)','EXECUTE')`),'t');
+        }
+        assert.equal(sql("SELECT has_column_privilege('recurrence_rule_editor','public.recurring_series','state','UPDATE') AND NOT has_table_privilege('recurrence_rule_editor','public.tasks','UPDATE')"),'t');
+    }
     assert.equal(sql(`SELECT NOT has_function_privilege('authenticated','${signature}','EXECUTE')`), 't');
     console.log(`PASS: actual local Supabase migration chain on PostgreSQL ${sql('SHOW server_version')}, native Auth restrictions and closed RPC`);
     const client = () => {
@@ -218,6 +230,12 @@ try {
             GRANT EXECUTE ON FUNCTION public.revise_recurring_rule(uuid,uuid,bigint,date,jsonb) TO authenticated;
             RESET ROLE; REVOKE recurrence_rule_editor FROM postgres; NOTIFY pgrst,'reload schema'; COMMIT;`);
     }
+    if (fixedResume) {
+        sql(`BEGIN; GRANT recurrence_rule_editor TO postgres WITH SET TRUE,INHERIT FALSE;
+            SET LOCAL ROLE recurrence_rule_editor;
+            GRANT EXECUTE ON FUNCTION public.resume_recurring_series(uuid,uuid,bigint,date,jsonb) TO authenticated;
+            RESET ROLE; REVOKE recurrence_rule_editor FROM postgres; NOTIFY pgrst,'reload schema'; COMMIT;`);
+    }
     const deadline = Date.now() + 10000;
     let visible = false;
     while (Date.now() < deadline && !visible) {
@@ -225,7 +243,7 @@ try {
             apikey: status.ANON_KEY, Authorization: `Bearer ${authA.session.access_token}`,
         }, signal: AbortSignal.timeout(5000) });
         const schema = await response.json();
-        visible = Boolean(schema.paths?.['/rpc/convert_task_to_recurring']) && (!outcomes || Boolean(schema.paths?.['/rpc/restore_recurring_occurrence'])) && (!rescheduling || Boolean(schema.paths?.['/rpc/reschedule_recurring_occurrence'])) && (!reconciliation || Boolean(schema.paths?.['/rpc/catch_up_recurring_tasks'])) && (!seriesState || Boolean(schema.paths?.['/rpc/pause_recurring_series']) && Boolean(schema.paths?.['/rpc/end_recurring_series'])) && (!ruleEditing || Boolean(schema.paths?.['/rpc/revise_recurring_rule']));
+        visible = Boolean(schema.paths?.['/rpc/convert_task_to_recurring']) && (!outcomes || Boolean(schema.paths?.['/rpc/restore_recurring_occurrence'])) && (!rescheduling || Boolean(schema.paths?.['/rpc/reschedule_recurring_occurrence'])) && (!reconciliation || Boolean(schema.paths?.['/rpc/catch_up_recurring_tasks'])) && (!seriesState || Boolean(schema.paths?.['/rpc/pause_recurring_series']) && Boolean(schema.paths?.['/rpc/end_recurring_series'])) && (!ruleEditing || Boolean(schema.paths?.['/rpc/revise_recurring_rule'])) && (!fixedResume || Boolean(schema.paths?.['/rpc/resume_recurring_series']));
         if (!visible) await new Promise(resolve => setTimeout(resolve, 50));
     }
     assert(visible, 'Observable local PostgREST schema reload timed out');
@@ -444,6 +462,59 @@ try {
         assert.equal(ok(await b.from('tasks').select('id').eq('recurring_series_id',cohorts[2].sid),'other owner historical read').length,4);
         const again=ok(await a.rpc('catch_up_recurring_tasks',{}),'closed retry'); assert.equal(again.processed_slots,0);
         console.log('PASS: native owner/private-worker inactive historical catch-up, exact closure, direct Missed/Keep outcomes, identity, isolation and idempotence alongside quarantine');
+    }
+    if (fixedResume) {
+        const seed=ok(await a.from('tasks').insert({user_id:authA.user.id,title:'Fixed Resume fixture',description:'**Preserved**',planned_date:'2040-01-31',due_date:'2040-02-09'}).select().single(),'Resume seed');
+        const original=ok(await a.rpc('convert_task_to_recurring',{p_task_id:seed.id,p_request_id:randomUUID(),p_expected_updated_at:seed.updated_at,
+            p_rule:{mode:'fixed',frequency:'month',interval:1,anchor_date:'2040-01-31',date_field:'planned_date',timezone:'UTC',unfinished_policy:'replace'}}),'Resume conversion');
+        const paused=ok(await a.rpc('pause_recurring_series',{p_series_id:original.series_id,p_request_id:randomUUID(),p_expected_series_revision:original.current_series_revision}),'Pause before Resume');
+        const before=ok(await a.from('tasks').select().eq('id',seed.id).single(),'Resume task snapshot');
+        const closed=ok(await a.from('recurring_rule_versions').select().eq('id',original.rule_id).single(),'Resume closed rule snapshot');
+        const input={p_series_id:original.series_id,p_request_id:randomUUID(),p_expected_series_revision:paused.current_series_revision,
+            p_first_occurrence_date:'2040-02-29',p_rule:{mode:'fixed',frequency:'month',interval:1,anchor_date:'2040-01-31',date_field:'due_date',timezone:'UTC',unfinished_policy:'keep'}};
+        assert.equal((await b.rpc('resume_recurring_series',input)).error?.code,'42501');
+        assert((await anon.rpc('resume_recurring_series',input)).error);
+        const resumed=ok(await a.rpc('resume_recurring_series',input),'fixed Resume');
+        assert.equal(resumed.rule_version_no,2); assert.equal(resumed.current_state,'active');
+        assert.equal(resumed.current_series_revision,paused.current_series_revision+1);
+        assert.deepEqual(ok(await a.from('tasks').select().eq('id',seed.id).single(),'Resume task unchanged'),before);
+        assert.deepEqual(ok(await a.from('recurring_rule_versions').select().eq('id',original.rule_id).single(),'Resume closed window unchanged'),closed);
+        assert.equal(sql(`SELECT recurrence_private.first_required_index(r) FROM public.recurring_rule_versions r WHERE id='${resumed.rule_id}'`),'1');
+        assert.equal(sql(`SELECT generation_from='2040-02-29T00:00Z'::timestamptz FROM public.recurring_rule_versions WHERE id='${resumed.rule_id}'`),'t');
+        assert.equal((await a.rpc('resume_recurring_series',{...input,p_request_id:randomUUID(),p_expected_series_revision:resumed.current_series_revision})).error?.code,'23514');
+        assert.equal((await a.rpc('resume_recurring_series',{...input,p_first_occurrence_date:'2040-03-31'})).error?.code,'22023');
+        const ended=ok(await a.rpc('end_recurring_series',{p_series_id:original.series_id,p_request_id:randomUUID(),p_expected_series_revision:resumed.current_series_revision}),'End resumed series');
+        const replay=ok(await a.rpc('resume_recurring_series',input),'Resume retry after End');
+        assert.equal(replay.rule_id,resumed.rule_id); assert.equal(replay.current_state,'ended'); assert.equal(replay.current_series_revision,ended.current_series_revision);
+        assert.equal((await a.from('recurring_series').update({state:'active'}).eq('id',original.series_id)).error?.code,'42501');
+        const blocked=JSON.parse(sql(`SELECT jsonb_build_object('id',s.id,'revision',s.generation_revision) FROM public.recurring_series s
+            JOIN recurrence_private.reconciliation_turns t ON t.series_id=s.id WHERE s.user_id='${authA.user.id}' AND t.boundary_blocked_at IS NOT NULL LIMIT 1`));
+        const blockedPause=ok(await a.rpc('pause_recurring_series',{p_series_id:blocked.id,p_request_id:randomUUID(),p_expected_series_revision:blocked.revision}),'Pause quarantined series');
+        assert.equal((await a.rpc('resume_recurring_series',{...input,p_series_id:blocked.id,p_request_id:randomUUID(),p_expected_series_revision:blockedPause.current_series_revision})).error?.code,'55000');
+        console.log('PASS: native fixed Resume, retained month anchor, immutable tasks/windows, fresh receipt after End, owner/direct-write denial and unchanged quarantine');
+
+        const sid=randomUUID(),rid=randomUUID(),tid=randomUUID();
+        sql(`BEGIN;
+            INSERT INTO public.recurring_series(id,user_id,state,mode,template_title,current_rule_id,generation_revision,last_generated_rule_id,last_generated_index)
+                VALUES('${sid}','${authA.user.id}','paused','fixed','Resume history','${rid}',1,'${rid}',0);
+            INSERT INTO public.recurring_rule_versions(id,user_id,series_id,version_no,mode,frequency,interval,anchor_date,end_date,date_field,timezone,unfinished_policy,generation_from,generation_until)
+                VALUES('${rid}','${authA.user.id}','${sid}',1,'fixed','day',1,'2000-01-01','2000-01-10','planned_date','UTC','keep','2000-01-01T00:00Z','2000-01-05T00:00Z');
+            INSERT INTO public.tasks(id,user_id,title,recurring_series_id,recurrence_rule_id,recurrence_index,original_scheduled_date,original_available_at,recurrence_policy,keep_outstanding_override,recurrence_outcome,recurrence_revision,recurrence_calendar_anchor_date,planned_date)
+                VALUES('${tid}','${authA.user.id}','Resume imported slot','${sid}','${rid}',0,'2000-01-01','2000-01-01T00:00Z','keep',false,'pending',1,'2000-01-01','2000-01-01'); COMMIT;`);
+        const historyInput={...input,p_series_id:sid,p_request_id:randomUUID(),p_expected_series_revision:1,p_first_occurrence_date:'2040-01-05',
+            p_rule:{mode:'fixed',frequency:'day',interval:1,date_field:'planned_date',timezone:'UTC',unfinished_policy:'keep'}};
+        const resumedHistory=ok(await a.rpc('resume_recurring_series',historyInput),'Resume historical backlog');
+        assert.equal(sql(`SELECT count(*) FROM public.tasks WHERE recurring_series_id='${sid}'`),'1');
+        assert.equal(sql(`SELECT count(*) FROM recurrence_private.generation_progress WHERE series_id='${sid}'`),'0');
+        const caught=ok(await a.rpc('catch_up_recurring_tasks',{}),'Resume historical catch-up');
+        assert.equal(caught.generated,3); assert(caught.catch_up_required && caught.blocked_series_count===1);
+        const rows=ok(await a.from('tasks').select().eq('recurring_series_id',sid).order('recurrence_index'),'Resumed history');
+        assert.deepEqual(rows.map(t=>t.original_scheduled_date),['2000-01-01','2000-01-02','2000-01-03','2000-01-04']);
+        assert.equal(rows[0].id,tid); assert(rows.every(t=>t.recurrence_rule_id===rid && t.recurrence_outcome==='pending'));
+        assert.equal(sql(`SELECT count(*) FROM public.tasks WHERE recurrence_rule_id='${resumedHistory.rule_id}'`),'0');
+        assert.equal(ok(await a.rpc('catch_up_recurring_tasks',{}),'Resumed historical retry').processed_slots,0);
+        assert.equal(ok(await b.from('tasks').select('id').eq('recurring_series_id',sid),'Resumed history cross-owner denial').length,0);
+        console.log('PASS: native Resume performs no inline catch-up, preserves closed historical discovery and skips the paused gap/new future window');
     }
     if (outcomes) {
         const pending = ok(await a.from('tasks').insert({user_id:authA.user.id,title:'Outcome smoke',planned_date:'2040-01-31',due_date:'2040-02-09'}).select().single(),'outcome seed');
