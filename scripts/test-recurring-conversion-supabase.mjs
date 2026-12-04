@@ -16,7 +16,8 @@ const signature = 'public.convert_task_to_recurring(uuid,uuid,timestamptz,jsonb)
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^(SUPABASE_|PG|DATABASE_URL$|DB_URL$)/i.test(key)));
 const clients = [];
-const fixedResume = process.argv.includes('--fixed-resume');
+const completionEditing = process.argv.includes('--completion-editing');
+const fixedResume = process.argv.includes('--fixed-resume') || completionEditing;
 const closedWindows = process.argv.includes('--closed-windows') || fixedResume;
 const ruleEditing = process.argv.includes('--rule-editing') || closedWindows;
 const seriesState = process.argv.includes('--series-state') || ruleEditing;
@@ -165,6 +166,17 @@ try {
         }
         assert.equal(sql("SELECT has_column_privilege('recurrence_rule_editor','public.recurring_series','state','UPDATE') AND NOT has_table_privilege('recurrence_rule_editor','public.tasks','UPDATE')"),'t');
     }
+    if (completionEditing) {
+        const migration='20261203090000_add_completion_recurring_rule_revision.sql';
+        const bytes=fs.readFileSync(path.join(root,'supabase/migrations',migration));
+        fs.writeFileSync(path.join(work,'supabase/migrations',migration),bytes);
+        assert(bytes.equals(fs.readFileSync(path.join(work,'supabase/migrations',migration))));
+        localCli(['migration','up','--local']);
+        for (const role of ['anon','authenticated','service_role']) {
+            assert.equal(sql(`SELECT NOT has_function_privilege('${role}','public.revise_completion_recurring_rule(uuid,uuid,bigint,jsonb)','EXECUTE')`),'t');
+        }
+        assert.equal(sql("SELECT NOT has_table_privilege('recurrence_rule_editor','public.tasks','UPDATE') AND NOT has_column_privilege('recurrence_rule_editor','public.tasks','title','SELECT')"),'t');
+    }
     assert.equal(sql(`SELECT NOT has_function_privilege('authenticated','${signature}','EXECUTE')`), 't');
     console.log(`PASS: actual local Supabase migration chain on PostgreSQL ${sql('SHOW server_version')}, native Auth restrictions and closed RPC`);
     const client = () => {
@@ -236,6 +248,12 @@ try {
             GRANT EXECUTE ON FUNCTION public.resume_recurring_series(uuid,uuid,bigint,date,jsonb) TO authenticated;
             RESET ROLE; REVOKE recurrence_rule_editor FROM postgres; NOTIFY pgrst,'reload schema'; COMMIT;`);
     }
+    if (completionEditing) {
+        sql(`BEGIN; GRANT recurrence_rule_editor TO postgres WITH SET TRUE,INHERIT FALSE;
+            SET LOCAL ROLE recurrence_rule_editor;
+            GRANT EXECUTE ON FUNCTION public.revise_completion_recurring_rule(uuid,uuid,bigint,jsonb) TO authenticated;
+            RESET ROLE; REVOKE recurrence_rule_editor FROM postgres; NOTIFY pgrst,'reload schema'; COMMIT;`);
+    }
     const deadline = Date.now() + 10000;
     let visible = false;
     while (Date.now() < deadline && !visible) {
@@ -243,7 +261,7 @@ try {
             apikey: status.ANON_KEY, Authorization: `Bearer ${authA.session.access_token}`,
         }, signal: AbortSignal.timeout(5000) });
         const schema = await response.json();
-        visible = Boolean(schema.paths?.['/rpc/convert_task_to_recurring']) && (!outcomes || Boolean(schema.paths?.['/rpc/restore_recurring_occurrence'])) && (!rescheduling || Boolean(schema.paths?.['/rpc/reschedule_recurring_occurrence'])) && (!reconciliation || Boolean(schema.paths?.['/rpc/catch_up_recurring_tasks'])) && (!seriesState || Boolean(schema.paths?.['/rpc/pause_recurring_series']) && Boolean(schema.paths?.['/rpc/end_recurring_series'])) && (!ruleEditing || Boolean(schema.paths?.['/rpc/revise_recurring_rule'])) && (!fixedResume || Boolean(schema.paths?.['/rpc/resume_recurring_series']));
+        visible = Boolean(schema.paths?.['/rpc/convert_task_to_recurring']) && (!outcomes || Boolean(schema.paths?.['/rpc/restore_recurring_occurrence'])) && (!rescheduling || Boolean(schema.paths?.['/rpc/reschedule_recurring_occurrence'])) && (!reconciliation || Boolean(schema.paths?.['/rpc/catch_up_recurring_tasks'])) && (!seriesState || Boolean(schema.paths?.['/rpc/pause_recurring_series']) && Boolean(schema.paths?.['/rpc/end_recurring_series'])) && (!ruleEditing || Boolean(schema.paths?.['/rpc/revise_recurring_rule'])) && (!fixedResume || Boolean(schema.paths?.['/rpc/resume_recurring_series'])) && (!completionEditing || Boolean(schema.paths?.['/rpc/revise_completion_recurring_rule']));
         if (!visible) await new Promise(resolve => setTimeout(resolve, 50));
     }
     assert(visible, 'Observable local PostgREST schema reload timed out');
@@ -515,6 +533,40 @@ try {
         assert.equal(ok(await a.rpc('catch_up_recurring_tasks',{}),'Resumed historical retry').processed_slots,0);
         assert.equal(ok(await b.from('tasks').select('id').eq('recurring_series_id',sid),'Resumed history cross-owner denial').length,0);
         console.log('PASS: native Resume performs no inline catch-up, preserves closed historical discovery and skips the paused gap/new future window');
+    }
+    if (completionEditing) {
+        const seed=ok(await a.from('tasks').insert({user_id:authA.user.id,title:'Completion editing',description:'**Preserved**',planned_date:'2040-01-31',due_date:'2040-02-09'}).select().single(),'completion editing seed');
+        const rule={mode:'after_completion',frequency:'month',interval:1,anchor_date:'2040-01-31',timezone:'UTC',date_field:'planned_date',unfinished_policy:null};
+        const original=ok(await a.rpc('convert_task_to_recurring',{p_task_id:seed.id,p_request_id:randomUUID(),p_expected_updated_at:seed.updated_at,p_rule:rule}),'completion edit conversion');
+        const before=ok(await a.from('tasks').select().eq('id',seed.id).single(),'head snapshot');
+        const input={p_series_id:original.series_id,p_request_id:randomUUID(),p_expected_series_revision:original.current_series_revision,p_rule:{...rule,interval:2,timezone:'America/New_York',date_field:'due_date'}};
+        assert.equal((await b.rpc('revise_completion_recurring_rule',input)).error?.code,'42501');
+        assert((await anon.rpc('revise_completion_recurring_rule',input)).error);
+        const edited=ok(await a.rpc('revise_completion_recurring_rule',input),'completion edit');
+        assert.equal(edited.rule_version_no,2);
+        assert.deepEqual(ok(await a.from('tasks').select().eq('id',seed.id).single(),'head unchanged'),before);
+        assert.equal(sql(`SELECT old.generation_until=new.generation_from FROM public.recurring_rule_versions old,public.recurring_rule_versions new WHERE old.id='${original.rule_id}' AND new.id='${edited.rule_id}'`),'t');
+        assert.equal(ok(await a.rpc('revise_completion_recurring_rule',input),'edit retry').rule_id,edited.rule_id);
+        assert.equal((await a.rpc('revise_completion_recurring_rule',{...input,p_request_id:randomUUID()})).error?.code,'40001');
+        assert.equal((await a.from('recurring_rule_versions').update({interval:3}).eq('id',edited.rule_id)).error?.code,'42501');
+        const skipped=ok(await a.rpc('skip_recurring_occurrence',{p_task_id:seed.id,p_request_id:randomUUID(),p_expected_task_revision:before.recurrence_revision,p_expected_series_revision:edited.current_series_revision}),'Skip edited head');
+        const successor=skipped.affected_task_ids.find(id=>id!==seed.id);
+        const head=ok(await a.from('tasks').select().eq('id',successor).single(),'edited successor');
+        assert.equal(head.original_scheduled_date,'2040-03-31'); assert.equal(head.due_date,'2040-03-31'); assert.equal(head.planned_date,null);
+        assert.equal(head.recurrence_rule_id,edited.rule_id); assert.equal(head.recurrence_calendar_anchor_date,'2040-01-31');
+        const nextRule={...rule,frequency:'week',interval:2,anchor_date:'2040-01-31',timezone:'Pacific/Kiritimati'};
+        const second=ok(await a.rpc('revise_completion_recurring_rule',{...input,p_request_id:randomUUID(),p_expected_series_revision:skipped.current_series_revision,p_rule:nextRule}),'second prospective edit');
+        const completed=ok(await a.rpc('complete_recurring_occurrence',{p_task_id:head.id,p_request_id:randomUUID(),p_expected_task_revision:head.recurrence_revision,p_expected_series_revision:second.current_series_revision}),'Complete edited head');
+        const done=ok(await a.from('tasks').select().eq('id',head.id).single(),'completion timestamp');
+        const childId=completed.affected_task_ids.find(id=>id!==head.id); const child=ok(await a.from('tasks').select().eq('id',childId).single(),'actual completion successor');
+        assert.equal(child.original_scheduled_date,sql(`SELECT (('${done.completed_at}'::timestamptz AT TIME ZONE 'Pacific/Kiritimati')::date+14)::text`));
+        assert.equal(child.recurrence_rule_id,second.rule_id);
+        const replay=ok(await a.rpc('revise_completion_recurring_rule',input),'old edit fresh metadata');
+        assert.equal(replay.rule_id,edited.rule_id); assert.equal(replay.current_rule_id,second.rule_id);
+        const restored=ok(await a.rpc('restore_recurring_occurrence',{p_task_id:done.id,p_request_id:randomUUID(),p_expected_task_revision:done.recurrence_revision,p_expected_series_revision:completed.current_series_revision}),'restore edited history');
+        ok(await a.rpc('complete_recurring_occurrence',{p_task_id:done.id,p_request_id:randomUUID(),p_expected_task_revision:restored.current_task_revision,p_expected_series_revision:restored.current_series_revision}),'recomplete edited history');
+        assert.equal(ok(await a.from('tasks').select('id').eq('generated_from_task_id',done.id),'one successor').length,1);
+        console.log('PASS: native completion edits preserve head/history, use prospective Skip/actual Complete rules, retain anchors, deny other owners and never duplicate restored advancement');
     }
     if (outcomes) {
         const pending = ok(await a.from('tasks').insert({user_id:authA.user.id,title:'Outcome smoke',planned_date:'2040-01-31',due_date:'2040-02-09'}).select().single(),'outcome seed');
