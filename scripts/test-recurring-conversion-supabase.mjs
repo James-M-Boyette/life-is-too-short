@@ -16,7 +16,8 @@ const signature = 'public.convert_task_to_recurring(uuid,uuid,timestamptz,jsonb)
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^(SUPABASE_|PG|DATABASE_URL$|DB_URL$)/i.test(key)));
 const clients = [];
-const ruleEditing = process.argv.includes('--rule-editing');
+const closedWindows = process.argv.includes('--closed-windows');
+const ruleEditing = process.argv.includes('--rule-editing') || closedWindows;
 const seriesState = process.argv.includes('--series-state') || ruleEditing;
 const reconciliation = process.argv.includes('--reconciliation') || seriesState;
 const rescheduling = process.argv.includes('--rescheduling') || reconciliation;
@@ -143,6 +144,14 @@ try {
         for (const role of ['anon','authenticated','service_role']) {
             assert.equal(sql(`SELECT NOT has_function_privilege('${role}','public.revise_recurring_rule(uuid,uuid,bigint,date,jsonb)','EXECUTE')`),'t');
         }
+    }
+    if (closedWindows) {
+        const migration='20261203070000_reconcile_closed_recurring_windows.sql';
+        const bytes=fs.readFileSync(path.join(root,'supabase/migrations',migration));
+        fs.writeFileSync(path.join(work,'supabase/migrations',migration),bytes);
+        assert(bytes.equals(fs.readFileSync(path.join(work,'supabase/migrations',migration))));
+        localCli(['migration','up','--local']);
+        assert.equal(sql("SELECT NOT has_function_privilege('authenticated','public.catch_up_recurring_tasks(integer,integer)','EXECUTE')"),'t');
     }
     assert.equal(sql(`SELECT NOT has_function_privilege('authenticated','${signature}','EXECUTE')`), 't');
     console.log(`PASS: actual local Supabase migration chain on PostgreSQL ${sql('SHOW server_version')}, native Auth restrictions and closed RPC`);
@@ -403,6 +412,38 @@ try {
             JOIN recurrence_private.reconciliation_turns t ON t.series_id=s.id WHERE s.user_id='${authA.user.id}' AND t.boundary_blocked_at IS NOT NULL LIMIT 1`));
         assert.equal((await a.rpc('revise_recurring_rule',{...input,p_series_id:blocked.id,p_request_id:randomUUID(),p_expected_series_revision:blocked.revision})).error?.code,'55000');
         console.log('PASS: real API fixed-rule cutover, retained month anchor, canonical retry, unchanged tasks, owner denial and quarantine preservation');
+    }
+    if (closedWindows) {
+        const cohorts=[];
+        for (const [owner,state,policy] of [[authA.user.id,'paused','keep'],[authA.user.id,'ended','replace'],[authB.user.id,'paused','keep']]) {
+            const sid=randomUUID(),rid=randomUUID(),tid=randomUUID(); cohorts.push({sid,rid,tid,owner,policy});
+            sql(`BEGIN;
+                INSERT INTO public.recurring_series(id,user_id,state,mode,template_title,current_rule_id,generation_revision,last_generated_rule_id,last_generated_index)
+                    VALUES('${sid}','${owner}','${state}','fixed','Synthetic closed window','${rid}',1,'${rid}',0);
+                INSERT INTO public.recurring_rule_versions(id,user_id,series_id,version_no,mode,frequency,interval,anchor_date,end_date,date_field,timezone,unfinished_policy,generation_from,generation_until)
+                    VALUES('${rid}','${owner}','${sid}',1,'fixed','day',1,'2000-01-01','2000-01-10','planned_date','UTC','${policy}','2000-01-01T00:00Z','2000-01-05T00:00Z');
+                INSERT INTO public.tasks(id,user_id,title,recurring_series_id,recurrence_rule_id,recurrence_index,original_scheduled_date,original_available_at,
+                    original_expires_on,original_expires_at,recurrence_policy,keep_outstanding_override,recurrence_outcome,recurrence_revision,recurrence_calendar_anchor_date,planned_date)
+                    VALUES('${tid}','${owner}','Synthetic imported slot','${sid}','${rid}',0,'2000-01-01','2000-01-01T00:00Z',
+                        CASE WHEN '${policy}'='replace' THEN DATE '2000-01-02' END,CASE WHEN '${policy}'='replace' THEN TIMESTAMPTZ '2000-01-02T00:00Z' END,
+                        '${policy}',false,'pending',1,'2000-01-01','2000-01-01'); COMMIT;`);
+        }
+        const own=ok(await a.rpc('catch_up_recurring_tasks',{}),'closed owner catch-up');
+        assert.equal(own.generated,6); assert(own.catch_up_required && own.blocked_series_count===1);
+        assert.equal(sql(`SELECT count(*) FROM public.tasks WHERE recurring_series_id='${cohorts[2].sid}'`),'1');
+        for (const cohort of cohorts.slice(0,2)) {
+            const rows=ok(await a.from('tasks').select().eq('recurring_series_id',cohort.sid).order('recurrence_index'),'closed historical rows');
+            assert.deepEqual(rows.map(t=>t.original_scheduled_date),['2000-01-01','2000-01-02','2000-01-03','2000-01-04']);
+            assert.equal(rows[0].id,cohort.tid);
+            assert(rows.every(t=>t.recurrence_outcome===(cohort.policy==='replace'?'missed':'pending') && !t.is_done && t.completed_at===null));
+            if (cohort.policy==='replace') assert(rows.every(t=>t.outcome_effective_at===t.original_expires_at));
+        }
+        const job=JSON.parse(sql(`BEGIN; SET LOCAL statement_timeout='15s'; SET LOCAL ROLE recurrence_local_job;
+            SELECT recurrence_private.run_reconciliation_batch(100,32); COMMIT;`));
+        assert.equal(job.generated,3); assert(job.catch_up_required && job.blocked_series_count===1);
+        assert.equal(ok(await b.from('tasks').select('id').eq('recurring_series_id',cohorts[2].sid),'other owner historical read').length,4);
+        const again=ok(await a.rpc('catch_up_recurring_tasks',{}),'closed retry'); assert.equal(again.processed_slots,0);
+        console.log('PASS: native owner/private-worker inactive historical catch-up, exact closure, direct Missed/Keep outcomes, identity, isolation and idempotence alongside quarantine');
     }
     if (outcomes) {
         const pending = ok(await a.from('tasks').insert({user_id:authA.user.id,title:'Outcome smoke',planned_date:'2040-01-31',due_date:'2040-02-09'}).select().single(),'outcome seed');
