@@ -152,7 +152,18 @@ Two persisted obligations from different versions can fall on the same day. Do n
 
 For completion-based edits, the outstanding head remains under its original version; its next successor uses the current prospective rule version when it completes/skips. A stopped/paused series creates no successor on completion. **Recommended deferral:** switching an established series between fixed and completion-based modes requires a separate explicit head/cutover design; initial editing supports changes within the selected mode. Creating either mode is supported.
 
-Pause/end freezes generation immediately but does not clear existing tasks or rewrite their frozen expiry. Existing Replace tasks can still expire under their prior contract; tell the user that stopping generation does not cancel outstanding work. Resume creates a new version/window starting from an explicit future date, with no invented missed slots during the paused interval. A completion-based head that completed while paused requires an explicit restart occurrence/date on resume, not a duplicate of an old task.
+Pause/end freezes generation immediately but does not clear existing tasks or rewrite their frozen expiry. Existing Replace tasks can still expire under their prior contract; tell the user that stopping generation does not cancel outstanding work. Fixed Resume creates a new version/window starting from an explicit future date, with no invented missed slots during the paused interval. Completion-based Resume follows the owner-approved provisional contract below instead of that future-activation requirement.
+
+### Completion-based Resume — owner-approved provisional contract
+
+**Approved December 7, 2026 for the initial implementation:** activate the resumed completion-based rule immediately at the authoritative server cutoff. Keep this activation timestamp separate from the occurrence's nominal date.
+
+- With a valid designated pending, unadvanced head, reactivate without creating or modifying an occurrence. Preserve its UUID, content, dates, originating rule, calendar anchor, ordering and outcome. The new rule applies to its next successful advancement.
+- Without a valid advancing head following legitimate inactive advancement, require an explicit restart occurrence date and create exactly one new pending advancing occurrence with a new identity. Preserve all completed/skipped history, advancement markers and independently restored historical obligations. Inconsistent metadata is an error, not permission to manufacture a head.
+- A restart occurrence may be nominally upcoming while the rule is already Active. Early completion remains supported and calculates the next occurrence from actual database completion in the new rule's timezone. Skip retains the nominal-date/anchor contract. No paused-gap missed chain is generated.
+- Planned and Due remain distinct. Resume is not an implicit reschedule, history repair or reversal of terminal End.
+
+This is deliberately **provisional product behavior**, to be reassessed after practical usage during the post-recurring-tasks UI/UX refinement phase. Future scheduled reactivation or another explicit restart workflow remains a possible design change, not initial functionality. Do not add activation flags, additional states or speculative scheduling infrastructure now. The [Phase 6B4A design](recurring-tasks-completion-resume-design.md) separates these approved decisions from proposed eligibility, provenance, authorization and date-validation details; no implementation or deployment is authorized by this specification update.
 
 ## Future visibility and errors
 
