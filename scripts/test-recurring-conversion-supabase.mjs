@@ -628,6 +628,33 @@ try {
         assert.equal(recompleted.current_series_revision,restored.current_series_revision+1);
         assert.equal(sql(`SELECT count(*) FROM recurrence_private.completion_restart_origins WHERE series_id='${original.series_id}'`),'2');
         console.log('PASS: native A/B Resume, stale retain conflict, immediate early completion, today/past timezone policy, multiple permanent roots and independent restored history');
+        const pausedLast=ok(await a.rpc('pause_recurring_series',{p_series_id:original.series_id,p_request_id:randomUUID(),p_expected_series_revision:recompleted.current_series_revision}),'Pause final root');
+        const lastTask=ok(await a.from('tasks').select().eq('id',second.created_task_id).single(),'last root');
+        const lastHandled=ok(await a.rpc('skip_recurring_occurrence',{p_task_id:lastTask.id,p_request_id:randomUUID(),p_expected_task_revision:lastTask.recurrence_revision,p_expected_series_revision:pausedLast.current_series_revision}),'Handle final root while inactive');
+        assert.equal(sql("SELECT count(*) FROM pg_constraint WHERE conrelid='recurrence_private.completion_restart_origins'::regclass AND pg_get_constraintdef(oid)='UNIQUE (handled_witness_id)'"),'1');
+        const snapshot=()=>sql(`SELECT jsonb_build_object(
+            'series',(SELECT to_jsonb(s) FROM public.recurring_series s WHERE id='${original.series_id}'),
+            'tasks',(SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM public.tasks t WHERE recurring_series_id='${original.series_id}'),
+            'rules',(SELECT jsonb_agg(to_jsonb(r) ORDER BY version_no) FROM public.recurring_rule_versions r WHERE series_id='${original.series_id}'),
+            'origins',(SELECT jsonb_agg(to_jsonb(o) ORDER BY task_id) FROM recurrence_private.completion_restart_origins o WHERE series_id='${original.series_id}'),
+            'receipts',(SELECT jsonb_agg(to_jsonb(r) ORDER BY request_id) FROM recurrence_private.action_receipts r WHERE series_id='${original.series_id}'))`);
+        // Trusted local-only corruption; all attempted Resume writes use the
+        // authenticated API. No guard or policy is disabled.
+        sql(`UPDATE public.recurring_series SET last_generated_rule_id='${head.recurrence_rule_id}',last_generated_index=${head.recurrence_index} WHERE id='${original.series_id}'`);
+        for (const pruned of [false,true]) {
+            if (pruned) sql(`DELETE FROM recurrence_private.action_receipts WHERE user_id='${authA.user.id}' AND series_id='${original.series_id}'`);
+            const beforeFailure=snapshot();
+            const attempt={...restart,p_request_id:randomUUID(),p_expected_series_revision:lastHandled.current_series_revision,p_restart_date:'2040-04-30'};
+            assert.equal((await a.rpc('resume_completion_recurring_series',attempt)).error?.code,'55000');
+            assert.equal((await b.rpc('resume_completion_recurring_series',attempt)).error?.code,'42501');
+            assert((await anon.rpc('resume_completion_recurring_series',attempt)).error);
+            assert.equal(snapshot(),beforeFailure,'Rejected history must remain unchanged, including private origins and receipts');
+        }
+        sql(`UPDATE public.recurring_series SET last_generated_rule_id='${lastTask.recurrence_rule_id}',last_generated_index=${lastTask.recurrence_index} WHERE id='${original.series_id}'`);
+        const recovered=ok(await a.rpc('resume_completion_recurring_series',{...restart,p_request_id:randomUUID(),p_expected_series_revision:lastHandled.current_series_revision,p_restart_date:'2040-04-30'}),'Resume correct latest witness after pruning');
+        assert(recovered.created_task_id && recovered.created_task_id!==lastTask.id);
+        assert.equal(sql(`SELECT count(*) FROM recurrence_private.completion_restart_origins WHERE series_id='${original.series_id}'`),'3');
+        console.log('PASS: native consumed-witness cursor rejection before/after receipt pruning, unchanged private/public state, owner isolation and legitimate latest-witness recovery');
     }
     if (outcomes) {
         const pending = ok(await a.from('tasks').insert({user_id:authA.user.id,title:'Outcome smoke',planned_date:'2040-01-31',due_date:'2040-02-09'}).select().single(),'outcome seed');

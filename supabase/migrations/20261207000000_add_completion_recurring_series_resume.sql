@@ -49,7 +49,7 @@ CREATE POLICY completion_resumer_blocked_read ON recurrence_private.reconciliati
 CREATE TABLE recurrence_private.completion_restart_origins(
     task_id uuid PRIMARY KEY,user_id uuid NOT NULL,series_id uuid NOT NULL,rule_id uuid NOT NULL,
     request_id uuid NOT NULL,handled_witness_id uuid NOT NULL,activation_at timestamptz NOT NULL CHECK(isfinite(activation_at)),
-    UNIQUE(user_id,request_id),UNIQUE(series_id,rule_id),
+    UNIQUE(user_id,request_id),UNIQUE(series_id,rule_id),UNIQUE(handled_witness_id),
     CHECK(task_id<>handled_witness_id),
     FOREIGN KEY(series_id,user_id) REFERENCES public.recurring_series(id,user_id) ON DELETE CASCADE,
     FOREIGN KEY(rule_id,series_id,user_id) REFERENCES public.recurring_rule_versions(id,series_id,user_id) ON DELETE CASCADE,
@@ -65,10 +65,16 @@ CREATE POLICY completion_origin_insert ON recurrence_private.completion_restart_
         AND EXISTS(SELECT FROM public.recurring_series s JOIN public.recurring_rule_versions r ON r.id=s.current_rule_id
             JOIN public.tasks witness ON witness.id=completion_restart_origins.handled_witness_id AND witness.user_id=s.user_id AND witness.recurring_series_id=s.id
                 AND witness.recurrence_rule_id=s.last_generated_rule_id AND witness.recurrence_index=s.last_generated_index
+            JOIN public.recurring_rule_versions witness_rule ON witness_rule.id=witness.recurrence_rule_id
+                AND witness_rule.series_id=s.id AND witness_rule.user_id=s.user_id
             WHERE s.id=completion_restart_origins.series_id AND s.user_id=completion_restart_origins.user_id AND s.state='paused' AND s.mode='after_completion'
             AND s.advancing_task_id IS NULL AND r.id=completion_restart_origins.rule_id AND r.version_no>1 AND r.mode='after_completion'
             AND r.generation_until IS NULL AND r.generation_from=completion_restart_origins.activation_at
             AND witness.recurrence_advanced_at IS NOT NULL AND witness.recurrence_advanced_at<=completion_restart_origins.activation_at
+            AND witness_rule.version_no<r.version_no
+            AND NOT EXISTS(SELECT FROM public.tasks newer JOIN public.recurring_rule_versions newer_rule ON newer_rule.id=newer.recurrence_rule_id
+                WHERE newer.recurring_series_id=s.id AND newer.user_id=s.user_id
+                    AND ROW(newer_rule.version_no,newer.recurrence_index)>ROW(witness_rule.version_no,witness.recurrence_index))
             AND NOT EXISTS(SELECT FROM public.tasks child WHERE child.generated_from_task_id=witness.id)));
 CREATE FUNCTION recurrence_private.guard_completion_origin_history() RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path=''
 AS $$ BEGIN
@@ -276,17 +282,28 @@ BEGIN
         )) OR EXISTS(SELECT FROM recurrence_private.completion_restart_origins o
             LEFT JOIN public.tasks t ON t.id=o.task_id LEFT JOIN public.tasks parent ON parent.id=o.handled_witness_id
             LEFT JOIN public.recurring_rule_versions r ON r.id=o.rule_id
+            LEFT JOIN public.recurring_rule_versions parent_rule ON parent_rule.id=parent.recurrence_rule_id
             WHERE o.series_id=s.id AND o.user_id=s.user_id AND (t.id IS NULL OR parent.id IS NULL OR r.id IS NULL
                 OR t.recurrence_rule_id<>o.rule_id OR t.recurring_series_id<>s.id OR t.user_id<>s.user_id
                 OR t.generated_from_task_id IS NOT NULL OR t.recurrence_index<>0 OR r.version_no<=1
                 OR t.recurrence_calendar_anchor_date<>r.anchor_date OR o.activation_at<>r.generation_from
+                OR parent_rule.id IS NULL OR parent_rule.series_id<>s.id OR parent_rule.user_id<>s.user_id OR parent_rule.version_no>=r.version_no
                 OR parent.recurrence_advanced_at IS NULL OR parent.recurrence_advanced_at>o.activation_at
                 OR EXISTS(SELECT FROM public.tasks child WHERE child.generated_from_task_id=parent.id))) THEN
         RAISE EXCEPTION USING ERRCODE='55000',MESSAGE='RECURRENCE_HISTORY_INVALID: inconsistent roots, pending heads or handled lineage';
     END IF;
-    SELECT t.id,t.recurrence_outcome,t.recurrence_advanced_at INTO witness FROM public.tasks t
+    SELECT t.id,t.recurrence_outcome,t.recurrence_advanced_at,t.recurrence_index,r.version_no INTO witness FROM public.tasks t
+        JOIN public.recurring_rule_versions r ON r.id=t.recurrence_rule_id AND r.series_id=s.id AND r.user_id=s.user_id
         WHERE t.user_id=s.user_id AND t.recurring_series_id=s.id AND t.recurrence_rule_id=s.last_generated_rule_id AND t.recurrence_index=s.last_generated_index;
     IF NOT FOUND THEN RAISE EXCEPTION USING ERRCODE='55000',MESSAGE='RECURRENCE_HISTORY_INVALID: missing cursor witness'; END IF;
+    -- Materialization order is rule version then slot, never nominal/current date.
+    -- Rule-only edits and retained-head Resume deliberately materialize no slot.
+    IF EXISTS(SELECT FROM public.tasks newer JOIN public.recurring_rule_versions r ON r.id=newer.recurrence_rule_id
+        WHERE newer.recurring_series_id=s.id AND newer.user_id=s.user_id
+            AND ROW(r.version_no,newer.recurrence_index)>ROW(witness.version_no,witness.recurrence_index))
+       OR EXISTS(SELECT FROM recurrence_private.completion_restart_origins o WHERE o.handled_witness_id=witness.id) THEN
+        RAISE EXCEPTION USING ERRCODE='55000',MESSAGE='RECURRENCE_HISTORY_INVALID: cursor is not the latest unconsumed materialization';
+    END IF;
     IF EXISTS(SELECT FROM public.tasks child WHERE child.generated_from_task_id=witness.id)
        OR (s.advancing_task_id IS NOT NULL AND (witness.id<>s.advancing_task_id OR witness.recurrence_outcome<>'pending' OR witness.recurrence_advanced_at IS NOT NULL))
        OR (s.advancing_task_id IS NULL AND (witness.recurrence_advanced_at IS NULL OR witness.recurrence_outcome NOT IN ('pending','completed','skipped'))) THEN

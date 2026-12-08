@@ -103,6 +103,64 @@ def run(lab,node,mode='final'):
     def edit(sid):return f"SELECT public.revise_completion_recurring_rule('{sid}','{ident()}',{series(sid)['generation_revision']},{literal(json.dumps(definition()))}::jsonb)"
     passed('entire selected chain installed non-superuser; dedicated role has no existing-task mutation/content authority and all client/private defaults are closed')
 
+    def history_snapshot(sid):
+        values=[series(sid),tasks(sid),rules(sid)]
+        for table,ordering in [('completion_restart_origins','task_id'),('action_receipts','request_id')]:
+            values.append(admin.scalar(f"SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY {ordering}),'[]') FROM recurrence_private.{table} t WHERE series_id='{sid}' AND user_id='{A}'"))
+        return values
+
+    accepted=[];histories=[]
+    for pruned in [False,True]:
+        sid,first=paused(True)
+        middle=resume(sid,date='2040-02-29')['created_task_id'];user.execute(state('pause',sid));act('skip',middle)
+        latest=resume(sid,date='2040-03-31')['created_task_id'];user.execute(state('pause',sid));act('complete',latest)
+        assert series(sid)['advancing_task_id'] is None and series(sid)['last_generated_rule_id']==task(latest)['recurrence_rule_id']
+        if pruned:fixture(f"DELETE FROM recurrence_private.action_receipts WHERE series_id='{sid}' AND user_id='{A}'")
+        fixture(f"SET ROLE postgres; UPDATE public.recurring_series SET last_generated_rule_id='{task(first)['recurrence_rule_id']}',last_generated_index={task(first)['recurrence_index']} WHERE id='{sid}'")
+        histories.append((sid,first,middle,latest,pruned))
+        before=history_snapshot(sid)
+        try:result=resume(sid,date='2040-04-30')
+        except b.s.h.SqlError as failure:
+            assert failure.state=='55000';assert history_snapshot(sid)==before
+        else:
+            assert result['created_task_id'] not in [first,middle,latest]
+            assert admin.scalar(f"SELECT count(*) FROM recurrence_private.completion_restart_origins WHERE handled_witness_id='{first}'")=='2'
+            label='receipts pruned' if pruned else 'receipts retained';accepted.append(label)
+            print('REPRODUCED: older consumed witness authorized another root ('+label+')',flush=True)
+    assert not accepted,'Consumed historical restart witness accepted: '+', '.join(accepted)
+    passed('rewound consumed cursor is rejected without changing tasks, rules, state, cursor, origins or receipts, both before and after receipt pruning')
+
+    for sid,first,middle,latest,pruned in histories:
+        act('restore',first)
+        if pruned:fixture(f"DELETE FROM recurrence_private.action_receipts WHERE series_id='{sid}' AND user_id='{A}'")
+        before=history_snapshot(sid);error(command(sid,date='2040-04-30'),'55000');assert history_snapshot(sid)==before
+        # Unique witness consumption must also hold for a trusted INSERT that
+        # bypasses RLS. The deferred missing-root FK must not mask uniqueness.
+        rid=ident();admin.execute('BEGIN')
+        admin.execute(f"INSERT INTO public.recurring_rule_versions(id,user_id,series_id,version_no,mode,frequency,interval,anchor_date,date_field,timezone,generation_from,generation_until) VALUES('{rid}','{A}','{sid}',4,'after_completion','month',1,'2040-01-31','planned_date','UTC','2040-01-01','2040-01-01')")
+        error(f"INSERT INTO recurrence_private.completion_restart_origins VALUES('{ident()}','{A}','{sid}','{rid}','{ident()}','{first}','2040-01-01')",'23505',admin)
+        admin.execute('ROLLBACK');assert history_snapshot(sid)==before
+        # Correcting only the test-corrupted cursor makes the valid old roots
+        # usable again, even with a restored independent witness and no receipts.
+        fixture(f"SET ROLE postgres; UPDATE public.recurring_series SET last_generated_rule_id='{task(latest)['recurrence_rule_id']}',last_generated_index={task(latest)['recurrence_index']} WHERE id='{sid}'")
+        before_task=task(first);resume(sid,date='2040-04-30');assert task(first)==before_task
+
+    sid,first=converted();original=task(first)
+    for _ in range(3):user.execute(edit(sid))
+    assert len(tasks(sid))==1 and series(sid)['last_generated_rule_id']==original['recurrence_rule_id']
+    user.execute(state('pause',sid));resume(sid);assert task(first)==original
+    act('complete',first);second=child(first);assert task(second)['original_scheduled_date']<original['original_scheduled_date']
+    assert series(sid)['last_generated_rule_id']==task(second)['recurrence_rule_id'] and series(sid)['last_generated_index']==task(second)['recurrence_index']
+    user.execute(state('pause',sid));resume(sid,rule=definition(anchor_date=task(second)['recurrence_calendar_anchor_date']))
+    act('skip',second);third=child(second);act('skip',third);latest=child(third)
+    assert task(latest)['recurrence_index']==task(third)['recurrence_index']+1
+    user.execute(state('pause',sid))
+    fixture(f"SET ROLE postgres; UPDATE public.recurring_series SET last_generated_rule_id='{task(third)['recurrence_rule_id']}',last_generated_index={task(third)['recurrence_index']} WHERE id='{sid}'")
+    before=history_snapshot(sid);error(command(sid,rule=definition(anchor_date=task(latest)['recurrence_calendar_anchor_date'])),'55000');assert history_snapshot(sid)==before
+    fixture(f"SET ROLE postgres; UPDATE public.recurring_series SET last_generated_rule_id='{task(latest)['recurrence_rule_id']}',last_generated_index={task(latest)['recurrence_index']} WHERE id='{sid}'")
+    before_task=task(latest);resume(sid,rule=definition(anchor_date=task(latest)['recurrence_calendar_anchor_date']));assert task(latest)==before_task
+    passed('unique consumed witnesses, restored receipt-pruned history, rule-only edits, retained old-rule heads and early-date successors obey immutable version/slot materialization order')
+
     sid,tid=paused();before=tasks(sid);old=rules(sid);cursor=(series(sid)['last_generated_rule_id'],series(sid)['last_generated_index']);old_progress=progress(sid)
     request=ident();sql=command(sid,request=request);result=json.loads(user.scalar(sql));assert result['retained_head'] and result['created_task_id'] is None and result['affected_task_ids']==[]
     assert tasks(sid)==before and rules(sid)[:-1]==old and progress(sid)==old_progress
@@ -256,6 +314,13 @@ def run(lab,node,mode='final'):
         error(insert_root(rootid,**changes),'23514',actor);actor.execute('ROLLBACK')
     error(f"INSERT INTO recurrence_private.completion_restart_origins VALUES('{ident()}','{A}','{sid}','{rid}','{ident()}','{witness}','2000-01-01')",'42501',actor)
     error(insert_root(ident()),'23514',actor)
+    # A forged latest witness from a later rule cannot be consumed by an older
+    # current rule, even with otherwise valid owner/cursor/clock metadata.
+    later_rule,later_task=ident(),ident()
+    fixture(f"SET ROLE postgres; INSERT INTO public.recurring_rule_versions(id,user_id,series_id,version_no,mode,frequency,interval,anchor_date,date_field,timezone,generation_from,generation_until) VALUES('{later_rule}','{A}','{sid}',3,'after_completion','month',1,'2040-01-31','planned_date','UTC','{stamp}','{stamp}'); INSERT INTO public.tasks(id,user_id,title,status,recurring_series_id,recurrence_rule_id,recurrence_index,original_scheduled_date,original_available_at,keep_outstanding_override,recurrence_outcome,recurrence_revision,recurrence_calendar_anchor_date,recurrence_advanced_at,outcome_effective_at,outcome_recorded_at) VALUES('{later_task}','{A}','Later trusted witness','cancelled','{sid}','{later_rule}',0,'2040-03-31','2040-03-31',false,'skipped',1,'2040-01-31','2020-01-01','2020-01-01','2020-01-01'); UPDATE public.recurring_series SET last_generated_rule_id='{later_rule}',last_generated_index=0 WHERE id='{sid}'")
+    before=history_snapshot(sid)
+    error(f"INSERT INTO recurrence_private.completion_restart_origins VALUES('{ident()}','{A}','{sid}','{rid}','{ident()}','{later_task}','{stamp}')",'42501',actor)
+    assert history_snapshot(sid)==before
     ordinary=ident();error(f"INSERT INTO public.tasks(id,user_id,title) VALUES('{ordinary}','{A}','Not a restart')",'42501',actor)
     error(f"UPDATE public.tasks SET title='Forbidden' WHERE id='{witness}'",'42501',actor);actor.close()
     fixture(f"SET ROLE postgres; UPDATE public.recurring_rule_versions SET generation_until=generation_from WHERE id='{rid}'")
