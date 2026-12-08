@@ -48,7 +48,7 @@ Continue project/task affordances, navigation, quick capture, useful keyboard in
 
 The date engine, additive schema, conversion/outcomes/rescheduling, bounded reconciliation, pause/end, rule revisions, and fixed/completion-based Resume are implemented on main through Phase 6B4B.1. Disposable PostgreSQL 17.11/17.6 and native local Supabase verification is recorded; this does not establish hosted installation, activation, or UI acceptance. [Backend acceptance and integration readiness](../verification/recurring-tasks-backend-acceptance.md)
 
-The next planned slice is Phase 7, TasksStore read/write integration. Fixed projections, exact-slot materialization, combined task/series/rule snapshots, and archive-aware Missed/Skipped handling remain outstanding. Keep RPC grants closed and production API-only until the implementation and separate release gates are accepted. The second UI/UX assessment, Habit Tracker, and later planning evaluation remain sequenced after recurrence.
+Phase 7A now defines opt-in recurrence models and owner-scoped read-query contracts; the existing TasksStore read lifecycle remains unchanged. Phase 7B must first resolve the coherent owner-authorized snapshot capability, then integrate the accepted read model. Fixed projections, exact-slot materialization, and archive-aware Missed/Skipped presentation remain outstanding. Keep RPC grants closed and production API-only until implementation and separate release gates are accepted. [Phase 7A report](../verification/recurring-tasks-read-contracts.md). The second UI/UX assessment, Habit Tracker, and later planning evaluation remain sequenced after recurrence.
 
 ## Planned: Dedicated second UI/UX assessment
 

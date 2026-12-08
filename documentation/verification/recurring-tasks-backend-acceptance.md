@@ -6,7 +6,7 @@ December 7, 2026. Source baseline `2f396f0` (updated `main`, PR #123 merged). Re
 
 The merged local backend contains the calendar evaluator, owned series/rule schema and guards, conversion, occurrence outcomes, rescheduling, bounded reconciliation, pause/end, prospective rule revisions, and fixed/completion-based Resume. The latest disposable verification reports establish the documented PostgreSQL 17.11/17.6 and native local Supabase cases for those operations. This review found no new backend source defect in those completed lifecycle paths.
 
-This is **not ready for client activation**. Projections, exact projected-slot materialization, a combined recurrence/task read snapshot, and recurrence-aware task rendering/mutations are absent. In particular, current open-task filters classify Missed and Skipped rows as open. RPCs remain revoked from API roles by design. Keep recurrence inactive until the integration blockers and separate release gates below are met.
+This is **not ready for client activation**. Phase 7A has since added opt-in typed read models and owner-scoped query primitives; see the [Phase 7A report](recurring-tasks-read-contracts.md). The new queries are not connected to the app and cannot establish a combined recurrence/task database snapshot. Projections, exact projected-slot materialization, and recurrence-aware task rendering/mutations are absent. In particular, current open-task filters classify Missed and Skipped rows as open. RPCs remain revoked from API roles by design. Keep recurrence inactive until the integration blockers and separate release gates below are met.
 
 ## Implemented operation inventory
 
@@ -47,10 +47,10 @@ No additional defect was identified in the reviewed lifecycle sources. This stat
 | --- | --- |
 | Fixed-occurrence projections | **Absent.** Calendar evaluation exists; no bounded client projection/read model is implemented. |
 | Exact projected-slot materialization (`ensure_recurring_occurrence`) | **Absent.** Worker/owner catch-up materializes required schedule slots, not an arbitrary selected projected slot. |
-| Series/rule read contracts | **Partial backend foundation.** Owner-scoped SELECT grants/RLS exist on the public tables; no typed TasksStore contract or atomic combined read is implemented. |
-| Materialized slot-key retrieval and projection deduplication | **Absent in client.** Database uniqueness is `(series, rule, index)`; current Task model does not expose these keys and no projection merge exists. |
-| Archived Missed/Skipped history filtering | **Absent.** Current view filters use `is_done`; this is the P1 leak described above. |
-| Coherent paginated task + recurrence metadata snapshots | **Absent.** Existing task-only pagination is locally applied atomically, but does not include recurrence tables or one database snapshot across requests. |
+| Series/rule read contracts | **Phase 7A typed read queries implemented, not integrated.** Owner-scoped SELECT grants/RLS exist; the queries do not provide an atomic combined read. |
+| Materialized slot-key retrieval and projection deduplication | **Phase 7A slot-key retrieval implemented, not integrated.** It reads rescheduled and archived rows by canonical `(series, rule, index)`; no projection merge exists. |
+| Archived Missed/Skipped history filtering | **Read-query filtering implemented, UI filtering absent.** The ordinary recurrence task query excludes those bodies and a separate bounded archive query returns them; current live views still use `is_done`. |
+| Coherent paginated task + recurrence metadata snapshots | **Typed prototype in Phase 7A; coherent snapshot absent.** Existing task-only pagination remains unchanged. Separate REST reads cannot establish one database snapshot. |
 
 ## Smallest integration sequence
 
@@ -62,7 +62,7 @@ No additional defect was identified in the reviewed lifecycle sources. This stat
 
 ## Remaining backend and release dependencies
 
-- Implement `ensure_recurring_occurrence`, bounded projection/read contracts, and coherent task/series/rule snapshots; do not grant the existing lifecycle RPCs to clients until the corresponding client and authorization acceptance is complete.
+- Resolve a reviewed owner-authorized coherent snapshot read capability for Phase 7B. Then integrate the Phase 7A contracts and implement `ensure_recurring_occurrence` plus bounded projections; do not grant existing lifecycle RPCs to clients until corresponding client and authorization acceptance is complete.
 - Keep RPCs closed, recurrence inactive, and production API-only. Do not install a job or change Broadcast as part of integration.
 - Before release, independently review executor privileges/guard branches and run the exact migration manifest with the real non-superuser Supabase migration role and full local API services. Then use separately approved hosted preflight, backup/recovery, and activation steps.
 - Job scheduling/authority, hosted behavior, client rollout/cached tabs, performance budgets, and rollback operations remain separate operational gates. Existing local evidence does not establish them.
