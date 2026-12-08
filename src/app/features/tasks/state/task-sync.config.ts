@@ -12,13 +12,17 @@ export type TaskSyncConfig = {
 // Rollout is a deliberate build configuration change, never join-status detection.
 export const TASK_SYNC_CONFIG = new InjectionToken<TaskSyncConfig>('TASK_SYNC_CONFIG', {
     providedIn: 'root',
-    factory: () => ({
-        mode:
+    factory: () => {
+        const mode =
             (environment as { taskSyncMode?: TaskSyncConfig['mode'] }).taskSyncMode ??
-            'postgres-changes',
-        recurrenceReadEnabled:
-            !environment.production &&
-            (environment as { recurrenceReadEnabled?: boolean }).recurrenceReadEnabled === true,
-        safetyRefreshMs: 120_000,
-    }),
+            'postgres-changes';
+        return {
+            mode,
+            recurrenceReadEnabled:
+                !environment.production &&
+                mode === 'api-only' &&
+                (environment as { recurrenceReadEnabled?: boolean }).recurrenceReadEnabled === true,
+            safetyRefreshMs: 120_000,
+        };
+    },
 });
