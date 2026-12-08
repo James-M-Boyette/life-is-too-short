@@ -30,6 +30,21 @@ const MAX_ORDINAL = civilOrdinal(9999, 12, 31);
 const MAX_SLOT_COUNT = MAX_ORDINAL - MIN_ORDINAL + 1;
 export const MAX_RECURRENCE_DATE_PAGE_SIZE = 1000;
 
+/** Canonical natural identity shared by persisted slots and virtual projections. */
+export function getRecurrenceSlotKey(
+    seriesId: string,
+    ruleVersionId: string,
+    slotIndex: number,
+): string {
+    for (const id of [seriesId, ruleVersionId]) {
+        if (typeof id !== 'string' || !id.trim()) {
+            throw new RangeError('Invalid recurrence identity');
+        }
+    }
+    requireIndex(slotIndex);
+    return JSON.stringify([seriesId, ruleVersionId, slotIndex]);
+}
+
 export function getFixedOccurrence(
     rule: FixedRecurrenceDateRule,
     slotIndex: number,
@@ -267,7 +282,7 @@ function makeSlot(
         seriesId: rule.seriesId,
         ruleVersionId: rule.ruleVersionId,
         slotIndex,
-        slotKey: JSON.stringify([rule.seriesId, rule.ruleVersionId, slotIndex]),
+        slotKey: getRecurrenceSlotKey(rule.seriesId, rule.ruleVersionId, slotIndex),
         dateField: rule.dateField,
         originalScheduledDate: date,
         availableOn: boundary(date),
