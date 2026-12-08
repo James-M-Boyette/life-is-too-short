@@ -352,6 +352,7 @@ describe('evaluateFixedOccurrenceProjections', () => {
         const recurringRule = makeRule('series-a', {
             anchor_date: '2011-12-29',
             timezone: 'Pacific/Apia',
+            generation_from: '2011-12-29T10:00:00Z',
             unfinished_policy: 'keep',
         });
         expect(
@@ -366,6 +367,24 @@ describe('evaluateFixedOccurrenceProjections', () => {
             reason: 'unresolvable-timezone-boundary',
             projections: [],
         });
+    });
+
+    it('skips a nonexistent civil date that falls before the generation window', () => {
+        const recurringRule = makeRule('series-a', {
+            anchor_date: '2011-12-29',
+            timezone: 'Pacific/Apia',
+            generation_from: '2011-12-30T10:00:00Z',
+            unfinished_policy: 'keep',
+        });
+
+        expect(
+            projectedDates(
+                makeSnapshot([recurringRule], {
+                    projectionHorizon: { fromDate: '2011-12-29', throughDate: '2011-12-31' },
+                }),
+                '2011-12-30T09:00:00Z',
+            ),
+        ).toEqual(['2011-12-31']);
     });
 
     it('returns no occurrence for a closed empty generation window', () => {

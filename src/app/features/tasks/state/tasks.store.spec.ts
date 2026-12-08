@@ -7,6 +7,7 @@ import { AuthStore } from '@/shared/supabase/auth.store';
 import type { Task } from '@/features/tasks/models/tasks.model';
 import { SUPABASE_CLIENT } from '@/shared/supabase/supabase.client';
 import { TASK_SYNC_CONFIG } from './task-sync.config';
+import { addLocalDays, getLocalDateString } from '@/shared/utils/date.util';
 
 function deferred<T>() {
     let resolve!: (value: T) => void;
@@ -4204,6 +4205,7 @@ describe('TasksStore', () => {
         TestBed.inject(TASK_SYNC_CONFIG).mode = 'api-only';
         await authenticateForCreation();
         expect(TestBed.inject(TASK_SYNC_CONFIG).recurrenceReadEnabled).toBe(false);
+        expect(store.fixedOccurrenceProjections()).toBeNull();
         expect(rpc).not.toHaveBeenCalled();
         const fromCallsBeforeRpc = from.mock.calls.length;
 
@@ -4226,6 +4228,214 @@ describe('TasksStore', () => {
         expect(store.tasks().map(({ id }) => id)).toEqual([row.id]);
         expect(store.recurrenceServerSnapshot()?.tasks).toHaveLength(1);
         expect(store.recurrenceServerSnapshot()?.contractVersion).toBe(1);
+        expect(store.fixedOccurrenceProjections()).toMatchObject({ status: 'complete', projections: [] });
+    });
+
+    it('derives fixed projections from each accepted rule snapshot without adding them to Tasks', async () => {
+        await authenticateApiOnly();
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-12-08T09:00:00Z'));
+        try {
+            const config = TestBed.inject(TASK_SYNC_CONFIG);
+            config.recurrenceReadEnabled = true;
+            const firstFrom = getLocalDateString(new Date());
+            const initialRule = {
+                ...recurringRule,
+                version_no: 2,
+                anchor_date: firstFrom,
+                generation_from: `${firstFrom}T00:00:00Z`,
+            };
+            const initialSeries = { ...recurringSeries };
+            mockCoherentReadOnce([], 'user-1', {
+                series: [initialSeries],
+                rules: [initialRule],
+            });
+            await store.refreshTasks();
+
+            const first = store.fixedOccurrenceProjections();
+            expect(first?.status).toBe('complete');
+            if (first?.status !== 'complete') return;
+            expect(first.projections.slice(0, 3).map(({ originalScheduledDate }) => originalScheduledDate)).toEqual([
+                firstFrom,
+                addLocalDays(firstFrom, 1),
+                addLocalDays(firstFrom, 2),
+            ]);
+
+            const failedRead = pendingRpc();
+            const failedRefresh = store.refreshTasks();
+            await failedRead.started;
+            expect(store.fixedOccurrenceProjections()).toBeNull();
+            failedRead.request.resolve({ data: null, error: new Error('Temporary read failure') });
+            await expect(failedRefresh).rejects.toThrow('Temporary read failure');
+            expect(store.fixedOccurrenceProjections()).toBeNull();
+            expect(store.recurrenceServerSnapshot()?.rules).toEqual([initialRule]);
+
+            vi.setSystemTime(new Date('2026-12-08T12:00:00Z'));
+            const revisedRuleId = '44444444-4444-4444-8444-444444444444';
+            const revisedSeries = { ...initialSeries, current_rule_id: revisedRuleId };
+            const cutover = new Date().toISOString();
+            const revisedRules = [
+                { ...initialRule, generation_until: cutover },
+                {
+                    ...initialRule,
+                    id: revisedRuleId,
+                    version_no: 3,
+                    frequency: 'week',
+                    weekdays: [3],
+                    generation_from: cutover,
+                },
+            ];
+            mockCoherentReadOnce([], 'user-1', {
+                series: [revisedSeries],
+                rules: revisedRules,
+            });
+            await store.refreshTasks();
+
+            const revised = store.fixedOccurrenceProjections();
+            expect(revised?.status).toBe('complete');
+            if (revised?.status !== 'complete') return;
+            expect(revised.projections.slice(0, 3).map(({ originalScheduledDate }) => originalScheduledDate)).toEqual([
+                '2026-12-09',
+                '2026-12-16',
+                '2026-12-23',
+            ]);
+            expect(store.tasks()).toEqual([]);
+            expect(revised.projections.every((projection) => !('id' in projection))).toBe(true);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('suppresses a newly materialized slot only after its coherent snapshot is accepted', async () => {
+        await authenticateApiOnly();
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-12-08T12:00:00Z'));
+        try {
+            const config = TestBed.inject(TASK_SYNC_CONFIG);
+            config.recurrenceReadEnabled = true;
+            const date = getLocalDateString(new Date());
+            const rule = {
+                ...recurringRule,
+                version_no: 2,
+                anchor_date: date,
+                generation_from: `${date}T00:00:00Z`,
+            };
+            mockCoherentReadOnce([], 'user-1', { series: [recurringSeries], rules: [rule] });
+            await store.refreshTasks();
+            const before = store.fixedOccurrenceProjections();
+            expect(before?.status).toBe('complete');
+            if (before?.status !== 'complete') return;
+            expect(before.projections[0]).toMatchObject({ slotIndex: 0, originalScheduledDate: date });
+
+            const persisted = recurringTask('pending');
+            const slot = {
+                task_id: recurringTaskId,
+                series_id: recurringSeriesId,
+                rule_id: recurringRuleId,
+                recurrence_index: 0,
+                outcome: 'pending',
+                recurrence_advanced_at: null,
+                original_scheduled_date: date,
+            };
+            mockCoherentReadOnce([persisted], 'user-1', {
+                series: [recurringSeries],
+                rules: [rule],
+                slots: [slot],
+            });
+            await store.refreshTasks();
+
+            const after = store.fixedOccurrenceProjections();
+            expect(after?.status).toBe('complete');
+            if (after?.status !== 'complete') return;
+            expect(after.projections.some(({ slotIndex }) => slotIndex === 0)).toBe(false);
+            expect(store.tasks().map(({ id }) => id)).toEqual([recurringTaskId]);
+            expect(after.projections.every((projection) => !('id' in projection))).toBe(true);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('keeps an over-budget recurrence evaluation unavailable instead of publishing an empty schedule', async () => {
+        await authenticateApiOnly();
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-12-08T12:00:00Z'));
+        try {
+            const config = TestBed.inject(TASK_SYNC_CONFIG);
+            config.recurrenceReadEnabled = true;
+            const date = getLocalDateString(new Date());
+            const series = Array.from({ length: 6 }, (_, index) => {
+                const suffix = String(index + 10).padStart(12, '0');
+                const seriesId = `22222222-2222-4222-8222-${suffix}`;
+                const ruleId = `33333333-3333-4333-8333-${suffix}`;
+                return {
+                    series: {
+                        ...recurringSeries,
+                        id: seriesId,
+                        current_rule_id: ruleId,
+                    },
+                    rule: {
+                        ...recurringRule,
+                        id: ruleId,
+                        series_id: seriesId,
+                        version_no: 2,
+                        anchor_date: date,
+                        generation_from: `${date}T00:00:00Z`,
+                    },
+                };
+            });
+            mockCoherentReadOnce([], 'user-1', {
+                series: series.map(({ series: row }) => row),
+                rules: series.map(({ rule }) => rule),
+            });
+            await store.refreshTasks();
+
+            expect(store.fixedOccurrenceProjections()).toMatchObject({
+                status: 'unavailable',
+                reason: 'projection-limit-exceeded',
+                projections: [],
+            });
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('updates the projection horizon after an accepted read on the next local date', async () => {
+        await authenticateApiOnly();
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-12-08T18:00:00Z'));
+        try {
+            const config = TestBed.inject(TASK_SYNC_CONFIG);
+            config.recurrenceReadEnabled = true;
+            const initialDate = getLocalDateString(new Date());
+            const rule = {
+                ...recurringRule,
+                version_no: 2,
+                anchor_date: initialDate,
+                generation_from: `${initialDate}T00:00:00Z`,
+            };
+            mockCoherentReadOnce([], 'user-1', { series: [recurringSeries], rules: [rule] });
+            await store.refreshTasks();
+            const firstFrom = (rpc.mock.calls.at(-1)?.[1] as { p_projection_from: string })
+                .p_projection_from;
+            expect(store.fixedOccurrenceProjections()).toMatchObject({ status: 'complete' });
+
+            vi.setSystemTime(new Date('2026-12-09T18:00:00Z'));
+            mockCoherentReadOnce([], 'user-1', { series: [recurringSeries], rules: [rule] });
+            await store.refreshTasks();
+            const secondArguments = rpc.mock.calls.at(-1)?.[1] as {
+                p_projection_from: string;
+                p_projection_through: string;
+            };
+
+            expect(secondArguments.p_projection_from).toBe(addLocalDays(firstFrom, 1));
+            expect(secondArguments.p_projection_through).toBe(addLocalDays(firstFrom, 90));
+            const result = store.fixedOccurrenceProjections();
+            expect(result?.status).toBe('complete');
+            if (result?.status !== 'complete') return;
+            expect(result.projections[0].originalScheduledDate).toBe(secondArguments.p_projection_from);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('does not fall back or replace the last valid snapshot after an RPC error', async () => {
@@ -4239,6 +4449,15 @@ describe('TasksStore', () => {
         });
         await store.refreshTasks();
         const accepted = store.recurrenceServerSnapshot();
+        expect(store.fixedOccurrenceProjections()).toMatchObject({ status: 'complete' });
+
+        const beforeFailure = pendingRpc();
+        const failingRefresh = store.refreshTasks();
+        await beforeFailure.started;
+        expect(store.fixedOccurrenceProjections()).toBeNull();
+        beforeFailure.request.resolve({ data: null, error: new Error('Response exceeds 32 MiB') });
+        await expect(failingRefresh).rejects.toThrow('Response exceeds 32 MiB');
+        expect(store.fixedOccurrenceProjections()).toBeNull();
 
         rpc.mockReturnValueOnce({
             abortSignal: vi.fn().mockReturnThis(),
@@ -4259,6 +4478,7 @@ describe('TasksStore', () => {
         const older = pendingRpc();
         const olderRefresh = store.refreshTasks();
         await older.started;
+        expect(store.fixedOccurrenceProjections()).toBeNull();
         const newer = pendingRpc();
         const newerRefresh = store.refreshTasks();
         await newer.started;
@@ -4266,10 +4486,12 @@ describe('TasksStore', () => {
         older.request.resolve({ data: coherentResponse([createTask({ id: 'older' })]), error: null });
         await olderRefresh;
         expect(store.recurrenceServerSnapshot()).toBeNull();
+        expect(store.fixedOccurrenceProjections()).toBeNull();
 
         newer.request.resolve({ data: coherentResponse([createTask({ id: 'newer' })]), error: null });
         await newerRefresh;
         expect(store.recurrenceServerSnapshot()?.tasks.map(({ id }) => id)).toEqual(['newer']);
+        expect(store.fixedOccurrenceProjections()).toMatchObject({ status: 'complete', projections: [] });
     });
 
     it('preserves a local edit overlay while retaining the unchanged coherent server response', async () => {
@@ -4354,6 +4576,7 @@ describe('TasksStore', () => {
         TestBed.tick();
         expect(store.tasks()).toEqual([]);
         expect(store.recurrenceServerSnapshot()).toBeNull();
+        expect(store.fixedOccurrenceProjections()).toBeNull();
         oldAccount.request.resolve({ data: coherentResponse([createTask({ user_id: 'A' })], 'A'), error: null });
         await oldRefresh;
         expect(store.recurrenceServerSnapshot()).toBeNull();
@@ -4365,6 +4588,21 @@ describe('TasksStore', () => {
         TestBed.tick();
         expect(store.tasks()).toEqual([]);
         expect(store.recurrenceServerSnapshot()).toBeNull();
+        expect(store.fixedOccurrenceProjections()).toBeNull();
+
+        const reauthenticated = pendingRpc();
+        userId.set('B');
+        TestBed.tick();
+        expect(store.recurrenceServerSnapshot()).toBeNull();
+        expect(store.fixedOccurrenceProjections()).toBeNull();
+        await reauthenticated.started;
+        reauthenticated.request.resolve({
+            data: coherentResponse([], 'B'),
+            error: null,
+        });
+        await vi.waitFor(() =>
+            expect(store.recurrenceServerSnapshot()?.ownerId).toBe('B'),
+        );
     });
 
     it('aborts the recurrence RPC at the existing 30-second whole-snapshot deadline', async () => {

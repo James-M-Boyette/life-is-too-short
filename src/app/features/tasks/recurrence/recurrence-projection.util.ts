@@ -119,7 +119,19 @@ export function evaluateFixedOccurrenceProjections(
                 if (generationUntil !== null && generationUntil < generationFrom) {
                     return unavailable('inconsistent-metadata');
                 }
+                if (generationUntil !== null && generationUntil === generationFrom) continue;
                 if (generationUntil !== null && generationUntil <= asOfMicros) continue;
+
+                let generationFromDate: string;
+                let generationUntilDate: string | null;
+                try {
+                    generationFromDate = getDateInTimeZone(rule.generation_from, rule.timezone);
+                    generationUntilDate = rule.generation_until
+                        ? getDateInTimeZone(rule.generation_until, rule.timezone)
+                        : null;
+                } catch {
+                    return unavailable('invalid-fixed-rule');
+                }
 
                 let page: RecurrenceDatePage;
                 try {
@@ -134,6 +146,13 @@ export function evaluateFixedOccurrenceProjections(
                 if (page.hasMore) return unavailable('invalid-horizon');
 
                 for (const slot of page.slots) {
+                    if (
+                        slot.originalScheduledDate < generationFromDate ||
+                        (generationUntilDate !== null &&
+                            slot.originalScheduledDate > generationUntilDate)
+                    ) {
+                        continue;
+                    }
                     const materialized = maps.slotsByKey.get(slot.slotKey);
                     if (materialized) continue;
 

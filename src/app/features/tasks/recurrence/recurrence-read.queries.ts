@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Task } from '@/features/tasks/models/tasks.model';
+import { getRecurrenceSlotKey } from './recurrence-date.util';
 import type {
     ArchivedHistoryPage,
     MaterializedOccurrenceSlot,
@@ -423,7 +424,7 @@ function mapRpcSlot(row: Row): MaterializedOccurrenceSlot {
         seriesId,
         ruleVersionId,
         slotIndex,
-        slotKey: `${seriesId}:${ruleVersionId}:${slotIndex}`,
+        slotKey: getRecurrenceSlotKey(seriesId, ruleVersionId, slotIndex),
         taskId: requiredString(row, 'task_id'),
         outcome: outcome as RecurrenceOutcome,
         recurrenceAdvancedAt: nullableString(row, 'recurrence_advanced_at'),

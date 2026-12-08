@@ -1,16 +1,31 @@
 # Recurring tasks — Phase 1 product and UX specification
 
-Design for review, December 2, 2026. Baseline: main `a230908`, including Completed Today/Earlier and the Tabler integration. Nothing in this document is implemented or deployment-authorized. Read the [architecture](recurring-tasks-architecture.md) and [implementation plan](recurring-tasks-implementation-plan.md) together with it.
+Design originated December 2, 2026. Updated December 8 to record the owner-approved provisional initial UI direction and later implementation status. The specification does not authorize deployment. Read the [architecture](recurring-tasks-architecture.md) and [implementation plan](recurring-tasks-implementation-plan.md) together with it.
 
 ## Status and scope
 
-The product requirements supplied by the owner are binding. Details marked **recommended** below resolve implementation ambiguities and require review; they are not claims of earlier agreement. The later product decision supersedes the earlier idea of putting full recurrence controls in TaskCreate.
+The product requirements supplied by the owner are binding. The initial UI direction below is owner-approved and provisional; other details marked **recommended** resolve implementation ambiguities and require review. The later product decision supersedes the earlier idea of putting full recurrence controls in TaskCreate.
 
 - Keep Add Task unchanged and fast. Repeat is absent from its initial form.
 - Configure recurrence on an existing task through More Actions → **Repeat…**.
-- Offer Daily, Weekly, Monthly, Yearly and Custom first. Only Custom exposes interval, weekdays, mode, rollover policy and optional end date.
+- Use the compact repeat editor and controls recorded in the owner-approved initial UI direction below.
 - Support fixed and completion-based recurrence, stable series/occurrence identities, versioned rules, preserved outstanding obligations, skip and occurrence-only rescheduling.
 - Use date-only scheduling initially. Timed appointments, multiple combined rules, occurrence-count endings, history dashboards and habit scoring are deferred.
+
+## Initial UI direction — owner-approved provisional
+
+Approved for the initial recurrence UI, subject to practical usage and later UI/UX refinement:
+
+- Leave Add Task unchanged. Configure repetition after task creation through its existing three-dot **More Actions** menu.
+- Use a compact Todoist-inspired Repeat editor.
+- Let the user choose scheduled-date versus completion-date recurrence basis, frequency, and interval. Use selectable circular buttons for weekdays where applicable.
+- Let the user choose Planned or Due and set the starting date.
+- Show **Ends** as a dual segmented toggle: **Never** / **On date**. Reveal the end-date picker only when **On date** is selected.
+- For fixed schedules, offer **Replace** / **Keep** for unfinished occurrences with explanatory helper text.
+- Show a human-readable recurrence summary.
+- Provide context-sensitive recurring-task actions in the existing **More Actions** menu.
+
+This approval replaces conflicting proposed entry-point and editor-control layouts below. It does not approve UI implementation in Phase 7D.2 or change persistence, recurrence lifecycle, or activation gates.
 
 ## Core concepts
 
