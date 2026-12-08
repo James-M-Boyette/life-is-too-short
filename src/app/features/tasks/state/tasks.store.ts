@@ -704,9 +704,6 @@ export class TasksStore {
                 return this.sortDesc([...merged.values()]);
             });
             this.recurrenceServerSnapshotState.set(recurrenceSnapshot);
-            if (recurrenceSnapshot) {
-                this.clearReconciledRecurringRequests(recurrenceSnapshot, requestId);
-            }
             this.syncError.set(
                 this.syncConnectionFailed
                     ? 'Live task connection unavailable. Refresh the task list to catch up.'
@@ -1408,17 +1405,24 @@ export class TasksStore {
     }
 
     private async reconcileRecurringReceipt(
+        ownerId: string,
+        requestKey: string,
+        isOwnerCurrent: () => boolean,
         affectedTaskIds: readonly string[],
         refreshErrorMessage: string,
         validatePublication?: () => void,
     ): Promise<void> {
         this.markRecurringReceiptTasks(affectedTaskIds);
         if (!(await this.refreshTasks())) throw new Error(refreshErrorMessage);
+        if (!isOwnerCurrent()) throw new Error('Mutation cancelled: session changed');
         validatePublication?.();
+        this.retireReconciledRecurringRequest(ownerId, requestKey, isOwnerCurrent);
     }
 
     private async recoverRecurringMutationError(
         error: unknown,
+        ownerId: string,
+        requestKey: string,
         isOwnerCurrent: () => boolean,
         rpcAttempted: boolean,
         rpcAcknowledged: boolean,
@@ -1439,7 +1443,9 @@ export class TasksStore {
         let failure = error;
         if (rpcAcknowledged && readPublished) {
             try {
+                if (!isOwnerCurrent()) throw new Error('Mutation cancelled: session changed');
                 validateRecoveredPublication?.();
+                this.retireReconciledRecurringRequest(ownerId, requestKey, isOwnerCurrent);
                 return;
             } catch (validationError) {
                 failure = validationError;
@@ -1648,21 +1654,17 @@ export class TasksStore {
         response: RecurringTaskConversionResponse,
     ): void {
         const snapshot = this.recurrenceServerSnapshot();
-        const series = snapshot?.series.find(
-            (row) => row.id === response.seriesId && row.user_id === ownerId,
-        );
-        const rule = snapshot?.rules.find(
-            (row) =>
-                row.id === response.ruleId &&
-                row.series_id === response.seriesId &&
-                row.user_id === ownerId,
-        );
+        const series = snapshot?.series.find((row) => row.id === response.seriesId);
+        const rule = snapshot?.rules.find((row) => row.id === response.ruleId);
         const task = snapshot?.tasks.find((row) => row.id === response.taskId);
         const slotRows =
             snapshot?.materializedSlots.filter((row) => row.taskId === response.taskId) ?? [];
-        const matchingSlot = slotRows.some(
-            (row) => row.seriesId === response.seriesId && row.ruleVersionId === response.ruleId,
-        );
+        const matchingSlot =
+            slotRows.length > 0 &&
+            slotRows.every(
+                (row) =>
+                    row.seriesId === response.seriesId && row.ruleVersionId === response.ruleId,
+            );
         const taskMatches = task
             ? (
                   task as Task & {
@@ -1677,8 +1679,9 @@ export class TasksStore {
         if (
             !snapshot ||
             snapshot.ownerId !== ownerId ||
-            !series ||
-            !rule ||
+            (series !== undefined && series.user_id !== ownerId) ||
+            (rule !== undefined &&
+                (rule.user_id !== ownerId || rule.series_id !== response.seriesId)) ||
             !taskMatches ||
             (task !== undefined && !matchingSlot) ||
             (slotRows.length > 0 && !matchingSlot)
@@ -1709,18 +1712,7 @@ export class TasksStore {
             if (!receipt) {
                 throw new Error('The conversion receipt is unavailable for snapshot validation.');
             }
-            try {
-                this.assertConversionMatchesSnapshot(ownerId, receipt);
-            } catch (error) {
-                if (request?.status === 'acknowledged') {
-                    request = {
-                        ...request,
-                        acknowledgedAfterRefreshId: this.latestRefreshRequest,
-                    };
-                    this.pendingRecurringTaskRequests.set(key, request);
-                }
-                throw error;
-            }
+            this.assertConversionMatchesSnapshot(ownerId, receipt);
         };
 
         try {
@@ -1819,6 +1811,9 @@ export class TasksStore {
 
             if (!isOwnerCurrent()) return;
             await this.reconcileRecurringReceipt(
+                ownerId,
+                key,
+                isOwnerCurrent,
                 [result.response.taskId],
                 'The conversion was acknowledged, but its coherent refresh was superseded. Refresh and retry.',
                 validatePublication,
@@ -1826,6 +1821,8 @@ export class TasksStore {
         } catch (error: unknown) {
             await this.recoverRecurringMutationError(
                 error,
+                ownerId,
+                key,
                 isOwnerCurrent,
                 rpcAttempted,
                 rpcAcknowledged,
@@ -2071,12 +2068,17 @@ export class TasksStore {
 
             if (!isOwnerCurrent() || !result.response) return;
             await this.reconcileRecurringReceipt(
+                ownerId,
+                key,
+                isOwnerCurrent,
                 result.response.affectedTaskIds,
                 'The reschedule was acknowledged, but its coherent refresh was superseded. Refresh and retry.',
             );
         } catch (error: unknown) {
             await this.recoverRecurringMutationError(
                 error,
+                ownerId,
+                key,
                 isOwnerCurrent,
                 rpcAttempted,
                 rpcAcknowledged,
@@ -2273,6 +2275,9 @@ export class TasksStore {
             if (result.response) {
                 // runMutation has settled, so its pending-task protection no longer hides Skip.
                 await this.reconcileRecurringReceipt(
+                    ownerId,
+                    key,
+                    isOwnerCurrent,
                     result.response.affectedTaskIds,
                     'The outcome was acknowledged, but its coherent refresh was superseded. Refresh and retry.',
                 );
@@ -2280,6 +2285,8 @@ export class TasksStore {
         } catch (error: unknown) {
             await this.recoverRecurringMutationError(
                 error,
+                ownerId,
+                key,
                 isOwnerCurrent,
                 rpcAttempted,
                 rpcAcknowledged,
@@ -2407,19 +2414,22 @@ export class TasksStore {
         return { ...context, rule };
     }
 
-    private clearReconciledRecurringRequests(
-        snapshot: RecurrenceAwareWorkingSet,
-        refreshRequestId: number,
+    private retireReconciledRecurringRequest(
+        ownerId: string,
+        requestKey: string,
+        isOwnerCurrent: () => boolean,
     ): void {
-        for (const [key, request] of this.pendingRecurringTaskRequests) {
-            if (
-                request.ownerId === snapshot.ownerId &&
-                request.status === 'acknowledged' &&
-                request.acknowledgedAfterRefreshId !== null &&
-                refreshRequestId > request.acknowledgedAfterRefreshId
-            ) {
-                this.pendingRecurringTaskRequests.delete(key);
-            }
+        if (!isOwnerCurrent()) return;
+        const snapshot = this.recurrenceServerSnapshot();
+        if (!snapshot || snapshot.ownerId !== ownerId) return;
+        const request = this.pendingRecurringTaskRequests.get(requestKey);
+        if (
+            request?.ownerId === ownerId &&
+            request.status === 'acknowledged' &&
+            request.acknowledgedAfterRefreshId !== null &&
+            this.latestRefreshRequest > request.acknowledgedAfterRefreshId
+        ) {
+            this.pendingRecurringTaskRequests.delete(requestKey);
         }
     }
 

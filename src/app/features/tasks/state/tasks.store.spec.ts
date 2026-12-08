@@ -895,7 +895,7 @@ describe('TasksStore', () => {
         expect(store.tasks()[0].id).toBe(original.id);
     });
 
-    it('retains the conversion receipt identity until series and rule IDs agree with the coherent read', async () => {
+    it('accepts bounded metadata absence but retains a receipt across contradictory identities and independent refreshes', async () => {
         await authenticateApiOnly();
         const original = createTask({ id: conversionTaskId });
         const converted = {
@@ -922,6 +922,11 @@ describe('TasksStore', () => {
         ).rejects.toThrow('The conversion receipt did not match the coherent recurrence snapshot.');
         const originalRequest = rpc.mock.calls.find(([name]) => name === 'convert_task_to_recurring')?.[1];
 
+        // A later unrelated working-set refresh must not retire a request whose receipt still
+        // conflicts with the relevant identities returned alongside the task.
+        mockCoherentReadOnce([converted], 'user-1', metadata);
+        await store.refreshTasks();
+
         mockCoherentReadOnce([converted], 'user-1', metadata);
         mockConversionReceipt();
         mockCoherentReadOnce([converted], 'user-1', metadata);
@@ -930,6 +935,26 @@ describe('TasksStore', () => {
         const replay = rpc.mock.calls.filter(([name]) => name === 'convert_task_to_recurring')[1]?.[1];
         expect(replay).toEqual(originalRequest);
         expect(store.tasks()[0].id).toBe(original.id);
+    });
+
+    it('accepts a conversion receipt when archived task and bounded recurrence metadata are absent', async () => {
+        await authenticateApiOnly();
+        const original = createTask({ id: conversionTaskId });
+        mockCoherentReadOnce([original]);
+        mockConversionReceipt();
+        mockCoherentReadOnce([]);
+
+        await expect(
+            store.convertTaskToRecurring(original.id, fixedConversionRule),
+        ).resolves.toBeUndefined();
+
+        expect(store.tasks()).toEqual([]);
+        expect(store.recurrenceServerSnapshot()).toMatchObject({
+            tasks: [],
+            series: [],
+            rules: [],
+            materializedSlots: [],
+        });
     });
 
     it('rejects an explicit conversion retry when another device changed the still-ordinary task token', async () => {
@@ -1066,6 +1091,30 @@ describe('TasksStore', () => {
 
         expect(store.tasks()).toEqual([]);
         expect(store.recurrenceServerSnapshot()?.ownerId).toBe('user-2');
+    });
+
+    it('does not publish an old conversion reconciliation after same-account reauthentication', async () => {
+        await authenticateApiOnly();
+        const original = createTask({ id: conversionTaskId });
+        mockCoherentReadOnce([original]);
+        mockConversionReceipt();
+        const reconciliationRead = pendingRpc();
+        const conversion = store.convertTaskToRecurring(original.id, fixedConversionRule);
+        await reconciliationRead.started;
+
+        mockCoherentReadOnce([], 'user-1');
+        userId.set(null);
+        TestBed.tick();
+        userId.set('user-1');
+        TestBed.tick();
+        await vi.waitFor(() => expect(store.recurrenceServerSnapshot()?.ownerId).toBe('user-1'));
+
+        reconciliationRead.request.resolve({
+            data: coherentResponse([], 'user-1'),
+            error: null,
+        });
+        await expect(conversion).rejects.toThrow('coherent refresh was superseded');
+        expect(store.tasks()).toEqual([]);
     });
 
     it('keeps conversion disabled unless the recurrence reader is enabled in API-only mode', async () => {

@@ -32,12 +32,30 @@ The focused adapter and store suites passed: **186 tests** (170 TasksStore tests
 
 The shared execution refactor separately passed **171 focused outcome, reschedule, and adapter tests** before the conversion implementation was added.
 
-Full Angular verification passed: **646 passed, 2 skipped** across 36 files. The skipped tests are the existing opt-in local synchronization tests. Prettier passed for all source TypeScript, HTML, SCSS and CSS plus the changed documentation. The production build passed with the existing TaskRow (7.25 kB) and AppSidebar (4.31 kB) component-style warnings against the unchanged 4 kB warning budget. `git diff --check` passed. No new build-budget adjustment was made.
+## Phase 7C.3A.1 reconciliation correction
 
-Commands used (Node 24.22.3 invoked directly because the local NVM shim has no active Node selection):
+The coherent working-set SQL returns series and rule metadata selected for eligible tasks, archived slots in the projection bounds, applicable projection windows, and a separately paginated management slice. Its main `series` and `rule_versions` arrays are not lifetime catalogs. Conversion reconciliation now treats an absent converted task, materialized slot, series, or originating rule as permitted when that metadata is outside the current read's relevance boundaries. When a row is present, conflicting task provenance, slot identity, rule-to-series identity, or series ownership still rejects reconciliation. The conversion receipt remains authoritative evidence that the request committed; the client does not request lifetime metadata to validate it.
+
+Acknowledged request retirement now occurs after that operation's own coherent read and any operation-specific validation. Generic `refreshTasks()` publication no longer retires requests. Retirement is limited to the matching owner-scoped request key, so an unrelated refresh cannot clear an unresolved conversion retry or another concurrently acknowledged operation. Conversion, outcome and rescheduling use this same reconciliation boundary. Session generation and owner checks run after the asynchronous read and before validation/retirement, including same-account reauthentication.
+
+Regression coverage accepts a receipt when the archived task and all associated bounded metadata are absent; rejects contradictory identities that are present; verifies an unrelated refresh cannot retire the retry identity after a mismatch; and prevents an old reconciliation from publishing after same-account reauthentication. Existing uncertain receipt replay and outcome/rescheduling suites also pass.
+
+Focused adapter and TasksStore verification now passes: **188 tests** (172 TasksStore and 16 conversion-adapter tests). Full Angular verification passed: **648 passed, 2 skipped** across 36 files. The skipped tests are the existing opt-in local synchronization tests. Prettier passed for the modified source files. The production build passed with the existing TaskRow (7.25 kB) and AppSidebar (4.31 kB) component-style warnings against the unchanged 4 kB warning budget. `git diff --check` passed. No new build-budget adjustment was made.
+
+Commands used for this correction (Node 24.22.3 invoked directly because the local NVM shim has no active Node selection):
 
 ```powershell
 $node = 'C:/Users/james/AppData/Local/Author Software/nvm/installs/v24.22.3/node.exe'
+& $node node_modules/@angular/cli/bin/ng.js test --watch=false --include src/app/features/tasks/recurrence/recurrence-conversion.queries.spec.ts --include src/app/features/tasks/state/tasks.store.spec.ts
+& $node node_modules/@angular/cli/bin/ng.js test --watch=false
+& $node node_modules/prettier/bin/prettier.cjs --check src/app/features/tasks/state/tasks.store.ts src/app/features/tasks/state/tasks.store.spec.ts documentation/verification/recurring-tasks-conversion-integration.md
+& $node node_modules/@angular/cli/bin/ng.js build --configuration production
+git diff --check
+```
+
+The original Phase 7C.3A verification commands and results were:
+
+```powershell
 & $node node_modules/@angular/cli/bin/ng.js test --watch=false --include src/app/features/tasks/recurrence/recurrence-conversion.queries.spec.ts --include src/app/features/tasks/state/tasks.store.spec.ts
 & $node node_modules/@angular/cli/bin/ng.js test --watch=false
 & $node node_modules/prettier/bin/prettier.cjs --check 'src/**/*.{ts,html,scss,css}' documentation/verification/recurring-tasks-conversion-integration.md documentation/project-context/Current_status.md documentation/project-context/product_roadmap.md documentation/features/recurring-tasks-implementation-plan.md
