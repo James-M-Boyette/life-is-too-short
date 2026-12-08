@@ -56,7 +56,6 @@ describe('applyRecurringOutcome', () => {
     });
 
     it.each([
-        ['skip', 'skip_recurring_occurrence'],
         ['restore', 'restore_recurring_occurrence'],
     ] as const)('routes %s to its existing RPC', async (operation, rpcName) => {
         const { client, rpc } = clientFor(
@@ -69,6 +68,21 @@ describe('applyRecurringOutcome', () => {
         await applyRecurringOutcome(client, operation, request, seriesId);
 
         expect(rpc).toHaveBeenCalledExactlyOnceWith(rpcName, expect.any(Object));
+    });
+
+    it('accepts a Skip receipt that advanced a completion-based series', async () => {
+        const successorId = '44444444-4444-4444-8444-444444444444';
+        const { client, rpc } = clientFor(
+            response({
+                operation: 'skip',
+                affected_task_ids: [request.taskId, successorId],
+            }),
+        );
+
+        const result = await applyRecurringOutcome(client, 'skip', request, seriesId);
+
+        expect(rpc).toHaveBeenCalledExactlyOnceWith('skip_recurring_occurrence', expect.any(Object));
+        expect(result.affectedTaskIds).toEqual([request.taskId, successorId]);
     });
 
     it('treats malformed receipts as uncertain and requires advancing revisions', async () => {

@@ -83,7 +83,7 @@ function validateResponse(
     if (
         affectedTaskIds[0] !== taskId ||
         new Set(affectedTaskIds).size !== affectedTaskIds.length ||
-        (operation !== 'complete' && affectedTaskIds.length !== 1)
+        (operation === 'restore' && affectedTaskIds.length !== 1)
     ) {
         throw new RecurringOutcomeRpcError(
             'Invalid recurring outcome affected task identities',
