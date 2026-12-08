@@ -15,7 +15,7 @@
 ### Recurring tasks
 
 - The backend lifecycle through completion-based Resume (Phase 6B4B.1) is merged on main and has disposable PostgreSQL 17.11/17.6 plus native local Supabase verification. This is local source/test evidence only; no hosted installation, client RPC grants, worker/job activation, or recurrence UI is established. [Backend acceptance and integration readiness](../verification/recurring-tasks-backend-acceptance.md), [latest lifecycle verification](../verification/recurring-tasks-completion-resume.md)
-- Phase 7A adds recurrence TypeScript read models and opt-in owner-scoped read queries. They are not connected to TasksStore. Fixed projections, exact projected-slot materialization, coherent cross-table snapshots, recurrence-aware store integration/actions, and Missed/Skipped view filtering remain outstanding. RPCs remain closed pending integration and release gates. [Phase 7A read-contract report](../verification/recurring-tasks-read-contracts.md)
+- Phase 7A adds recurrence TypeScript read models and opt-in owner-scoped read queries. They are not connected to TasksStore. Phase 7B.1's unmerged branch adds a closed owner-authorized coherent working-set read migration with local PostgreSQL/native Supabase evidence; client integration and workload/security release approval remain open. Fixed projections, exact projected-slot materialization, recurrence-aware store integration/actions, and Missed/Skipped view filtering remain outstanding. RPCs remain closed pending integration and release gates. [Phase 7A read-contract report](../verification/recurring-tasks-read-contracts.md), [Phase 7B.1 coherent-read report](../verification/recurring-tasks-coherent-read.md)
 
 ### Responsive navigation and accessibility
 

@@ -16,7 +16,8 @@ const signature = 'public.convert_task_to_recurring(uuid,uuid,timestamptz,jsonb)
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^(SUPABASE_|PG|DATABASE_URL$|DB_URL$)/i.test(key)));
 const clients = [];
-const completionResume = process.argv.includes('--completion-resume');
+const workingSetRead = process.argv.includes('--working-set-read');
+const completionResume = process.argv.includes('--completion-resume') || workingSetRead;
 const completionEditing = process.argv.includes('--completion-editing') || completionResume;
 const fixedResume = process.argv.includes('--fixed-resume') || completionEditing;
 const closedWindows = process.argv.includes('--closed-windows') || fixedResume;
@@ -188,6 +189,16 @@ try {
             assert.equal(sql(`SELECT NOT has_function_privilege('${role}','public.resume_completion_recurring_series(uuid,uuid,bigint,uuid,date,jsonb)','EXECUTE') AND NOT pg_has_role('${role}','recurrence_completion_resumer','SET') AND NOT pg_has_role('${role}','recurrence_completion_resumer','USAGE')`),'t');
         }
         assert.equal(sql("SELECT NOT has_any_column_privilege('recurrence_rule_editor','public.tasks','UPDATE') AND NOT has_any_column_privilege('recurrence_completion_resumer','public.tasks','UPDATE') AND NOT pg_has_role('postgres','recurrence_completion_resumer','SET')"),'t');
+    }
+    if (workingSetRead) {
+        const migration='20261207010000_add_recurring_working_set_read.sql';
+        const bytes=fs.readFileSync(path.join(root,'supabase/migrations',migration));
+        fs.writeFileSync(path.join(work,'supabase/migrations',migration),bytes);
+        assert(bytes.equals(fs.readFileSync(path.join(work,'supabase/migrations',migration))));
+        localCli(['migration','up','--local']);
+        for (const role of ['anon','authenticated','service_role']) {
+            assert.equal(sql(`SELECT NOT has_function_privilege('${role}','public.read_recurring_task_working_set(date,date,uuid,integer)','EXECUTE')`),'t');
+        }
     }
     assert.equal(sql(`SELECT NOT has_function_privilege('authenticated','${signature}','EXECUTE')`), 't');
     console.log(`PASS: actual local Supabase migration chain on PostgreSQL ${sql('SHOW server_version')}, native Auth restrictions and closed RPC`);
@@ -682,6 +693,68 @@ try {
         assert.equal((await act('restore',pending.id,b)).error?.code,'42501');
         assert.equal((await a.from('tasks').update({recurrence_advanced_at:null}).eq('id',pending.id)).error?.code,'23514');
         console.log('PASS: actual local outcome RPCs, successor/skip, restore without rewind, cross-owner and direct-marker denial');
+    }
+    if (workingSetRead) {
+        const grant='public.read_recurring_task_working_set(date,date,uuid,integer)';
+        sql(`GRANT EXECUTE ON FUNCTION ${grant} TO authenticated; NOTIFY pgrst,'reload schema';`);
+        const readTask=ok(await a.from('tasks').insert({user_id:authA.user.id,title:'Read contract archive',planned_date:'2040-01-31'}).select().single(),'read fixture task');
+        const readSeries=ok(await a.rpc('convert_task_to_recurring',{p_task_id:readTask.id,p_request_id:randomUUID(),p_expected_updated_at:readTask.updated_at,p_rule:args.p_rule}),'read fixture conversion');
+        const skipTask=ok(await a.from('tasks').select().eq('id',readTask.id).single(),'read fixture occurrence');
+        const skipSeries=ok(await a.from('recurring_series').select('generation_revision').eq('id',readSeries.series_id).single(),'read fixture series');
+        ok(await a.rpc('skip_recurring_occurrence',{p_task_id:skipTask.id,p_request_id:randomUUID(),p_expected_task_revision:skipTask.recurrence_revision,p_expected_series_revision:skipSeries.generation_revision}),'read fixture archive');
+        const read=async client=>ok(await client.rpc('read_recurring_task_working_set',{p_projection_from:'2040-01-01',p_projection_through:'2040-03-30',p_management_after:null,p_management_limit:50}),'coherent read');
+        const snapshot=await read(a);
+        assert.equal(snapshot.complete,true); assert.equal(snapshot.owner_id,authA.user.id);
+        assert(snapshot.tasks.some(task=>task.is_done && task.recurrence_outcome==='completed'),
+            'Completed recurring tasks belong in the ordinary complete working set');
+        assert(!snapshot.tasks.some(task=>task.id===readTask.id),'Skipped task body must be excluded');
+        assert(snapshot.materialized_slots.some(slot=>slot.task_id===readTask.id && slot.outcome==='skipped'),'Original archived slot identity must be retained');
+        assert(snapshot.series.some(series=>series.id===readSeries.series_id));
+        assert(snapshot.rule_versions.some(rule=>rule.id===readSeries.rule_id));
+        const outsideHorizon=ok(await a.rpc('read_recurring_task_working_set',{p_projection_from:'2040-04-01',p_projection_through:'2040-06-29',p_management_after:null,p_management_limit:50}),'outside-horizon read');
+        assert(!outsideHorizon.materialized_slots.some(slot=>slot.task_id===readTask.id),'Archived slot keys must be horizon bounded');
+        const concurrentSeries=snapshot.series.find(series=>series.id===readSeries.series_id);
+        const [duringRevision,revision] = await Promise.all([
+            read(a),
+            a.rpc('revise_recurring_rule',{p_series_id:readSeries.series_id,p_request_id:randomUUID(),
+                p_expected_series_revision:concurrentSeries.generation_revision,p_first_occurrence_date:'2040-02-01',
+                p_rule:{mode:'fixed',frequency:'week',interval:1,weekdays:[3],anchor_date:'2040-01-31',
+                    date_field:'planned_date',timezone:'UTC',unfinished_policy:'replace'}}),
+        ]);
+        ok(revision,'concurrent rule revision');
+        for (const candidate of [snapshot,duringRevision]) {
+            assert(candidate.rule_versions.some(rule=>rule.id===readSeries.rule_id),
+                'Historical rule referenced by an archived original slot must be retained');
+            for (const series of candidate.series) {
+                assert(candidate.rule_versions.some(rule=>rule.id===series.current_rule_id),
+                    'Every returned series current_rule_id must have its rule in the same response snapshot');
+            }
+            for (const task of candidate.tasks.filter(task=>task.recurring_series_id)) {
+                assert(candidate.series.some(series=>series.id===task.recurring_series_id));
+                assert(candidate.rule_versions.some(rule=>rule.id===task.recurrence_rule_id),
+                    'Every returned occurrence rule must be retained in the same response snapshot');
+            }
+        }
+        const otherSnapshot=await read(b);
+        assert(!otherSnapshot.tasks.some(task=>task.user_id===authA.user.id));
+        assert(!otherSnapshot.series.some(series=>series.id===readSeries.series_id));
+        assert((await anon.rpc('read_recurring_task_working_set',{p_projection_from:'2040-01-01',p_projection_through:'2040-03-30'})).error,'Anonymous RPC must fail');
+        const invalid=await a.rpc('read_recurring_task_working_set',{p_projection_from:'2040-01-01',p_projection_through:'2040-04-01'});
+        assert.equal(invalid.error?.code,'22023','Over-limit projection horizon must fail explicitly');
+        assert.equal(sql(`SELECT count(*) FROM public.tasks WHERE id='${readTask.id}' AND recurrence_outcome='skipped'`),'1','Read must not mutate source rows');
+
+        const headTask=ok(await a.from('tasks').insert({user_id:authA.user.id,title:'Read contract paused head',planned_date:'2040-01-31'}).select().single(),'management fixture task');
+        const headSeries=ok(await a.rpc('convert_task_to_recurring',{p_task_id:headTask.id,p_request_id:randomUUID(),p_expected_updated_at:headTask.updated_at,
+            p_rule:{...args.p_rule,mode:'after_completion',unfinished_policy:null}}),'management fixture conversion');
+        const paused=ok(await a.rpc('pause_recurring_series',{p_series_id:headSeries.series_id,p_request_id:randomUUID(),p_expected_series_revision:headSeries.current_series_revision}),'management pause');
+        const live=ok(await a.from('tasks').select().eq('id',headTask.id).single(),'management occurrence');
+        ok(await a.rpc('complete_recurring_occurrence',{p_task_id:live.id,p_request_id:randomUUID(),p_expected_task_revision:live.recurrence_revision,p_expected_series_revision:paused.current_series_revision}),'headless completion');
+        const headless=ok(await a.from('recurring_series').select('state,advancing_task_id').eq('id',headSeries.series_id).single(),'headless series');
+        assert.equal(headless.state,'paused'); assert.equal(headless.advancing_task_id,null);
+        const management=await read(a);
+        assert(management.management_page.series.some(series=>series.id===headSeries.series_id),'Paused/headless series must remain manageable');
+        assert(management.management_page.current_rule_versions.some(rule=>rule.series_id===headSeries.series_id));
+        console.log('PASS: native Auth/PostgREST coherent read under concurrent rule revision, archive deduplication, completed task retention, owner/anonymous denial, bounded management discoverability, read-only behavior and explicit limits');
     }
     if (sql("SELECT has_table_privilege('postgres','auth.users','DELETE')") === 't') {
         assert(/^[0-9a-f-]{36}$/.test(authA.user.id) && /^[0-9a-f-]{36}$/.test(authB.user.id));
