@@ -663,6 +663,36 @@ describe('TasksStore', () => {
         expect(store.recurrenceServerSnapshot()?.series[0].generation_revision).toBe(5);
     });
 
+    it('keeps mutation state active until overlapping task and series operations both settle', async () => {
+        await authenticateApiOnly();
+        const ordinaryTask = createTask({ id: 'ordinary-task' });
+        store.tasks.set([ordinaryTask]);
+        let resolveTaskSave!: (value: { data: unknown; error: null }) => void;
+        single.mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    resolveTaskSave = resolve;
+                }),
+        );
+        const taskMutation = store.updateContent(ordinaryTask, {
+            title: 'Updated title',
+            description: null,
+        });
+        await vi.waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+        expect(store.mutating()).toBe(true);
+
+        const metadata = seriesStateMetadata();
+        mockCoherentReadOnce([], 'user-1', metadata);
+        mockSeriesStateReceipt('pause');
+        mockCoherentReadOnce([], 'user-1', metadata);
+        await store.pauseRecurringSeries(recurringSeriesId);
+
+        expect(store.mutating()).toBe(true);
+        resolveTaskSave({ data: { title: 'Updated title', description: null }, error: null });
+        await taskMutation;
+        expect(store.mutating()).toBe(false);
+    });
+
     it('supports a headless series from management metadata and accepts bounded metadata absence after its receipt', async () => {
         await authenticateApiOnly();
         const activeHeadlessSeries = { ...recurringSeries };
@@ -733,6 +763,7 @@ describe('TasksStore', () => {
         await expect(store.pauseRecurringSeries(recurringSeriesId)).rejects.toThrow(
             'pause response lost',
         );
+        expect(store.mutating()).toBe(false);
         const originalRequest = rpc.mock.calls[1];
         await expect(store.endRecurringSeries(recurringSeriesId)).rejects.toThrow(
             'An unresolved recurring operation exists; retry it explicitly first.',
@@ -781,6 +812,7 @@ describe('TasksStore', () => {
         mockCoherentReadOnce([], 'user-1', endedMetadata);
         await store.endRecurringSeries(recurringSeriesId);
 
+        expect(store.mutating()).toBe(false);
         expect(rpc.mock.calls.filter(([name]) => name === 'end_recurring_series')).toHaveLength(1);
     });
 
@@ -810,6 +842,7 @@ describe('TasksStore', () => {
         await expect(store.endRecurringSeries(recurringSeriesId)).rejects.toThrow(
             'A different recurring operation is already in progress.',
         );
+        expect(store.mutating()).toBe(true);
 
         mockCoherentReadOnce([pendingTask], 'user-1', pausedMetadata);
         pauseRpc.request.resolve({
@@ -825,6 +858,7 @@ describe('TasksStore', () => {
             error: null,
         });
         await Promise.all([pausing, duplicatePause]);
+        expect(store.mutating()).toBe(false);
 
         const completedTask = recurringTask('completed', 6);
         const nextSeries = { ...pausedSeries, generation_revision: 6 };
@@ -948,6 +982,45 @@ describe('TasksStore', () => {
         });
         await expect(pausing).rejects.toThrow('coherent refresh was superseded');
         expect(store.recurrenceServerSnapshot()?.managementPage.series).toEqual([]);
+    });
+
+    it('keeps a new session mutation indicator intact when an old series operation settles late', async () => {
+        await authenticateApiOnly();
+        mockCoherentReadOnce([], 'user-1', seriesStateMetadata());
+        const oldPauseRpc = pendingRpc();
+        const oldPause = store.pauseRecurringSeries(recurringSeriesId);
+        await oldPauseRpc.started;
+
+        mockCoherentReadOnce([], 'user-1');
+        userId.set(null);
+        TestBed.tick();
+        mockCoherentReadOnce([], 'user-1', seriesStateMetadata());
+        userId.set('user-1');
+        TestBed.tick();
+        await vi.waitFor(() => expect(store.recurrenceServerSnapshot()?.ownerId).toBe('user-1'));
+
+        mockSeriesStateReceipt('pause');
+        mockCoherentReadOnce([], 'user-1', seriesStateMetadata());
+        const currentPause = store.pauseRecurringSeries(recurringSeriesId);
+        await vi.waitFor(() => expect(store.mutating()).toBe(true));
+
+        oldPauseRpc.request.resolve({
+            data: {
+                operation: 'pause',
+                series_id: recurringSeriesId,
+                current_rule_id: recurringRuleId,
+                applied_revision: 5,
+                current_series_revision: 5,
+                current_state: 'paused',
+                refresh_required: true,
+            },
+            error: null,
+        });
+        await expect(oldPause).rejects.toThrow('Mutation cancelled: session changed');
+        expect(store.mutating()).toBe(true);
+
+        await currentPause;
+        expect(store.mutating()).toBe(false);
     });
 
     it('keeps series actions disabled by default and outside API-only mode', async () => {
@@ -1480,6 +1553,7 @@ describe('TasksStore', () => {
         expect(store.tasks()[1].title).toBe('Local edit');
         save.resolve({ data: { title: 'Local edit', description: null }, error: null });
         await editing;
+        expect(store.mutating()).toBe(false);
     });
 
     it('recovers a conversion acknowledgement after its post-mutation snapshot is superseded', async () => {
@@ -1632,6 +1706,7 @@ describe('TasksStore', () => {
 
         await store.convertTaskToRecurring(original.id, fixedConversionRule);
 
+        expect(store.mutating()).toBe(false);
         expect(store.tasks()[0].id).toBe(original.id);
         expect(store.recurrenceServerSnapshot()?.tasks[0]).toMatchObject({
             recurring_series_id: recurringSeriesId,
@@ -1772,6 +1847,7 @@ describe('TasksStore', () => {
         await expect(store.updateDueDate(original, '2026-12-13')).rejects.toThrow(
             'reschedule response lost',
         );
+        expect(store.mutating()).toBe(false);
         const originalRequest = rpc.mock.calls[1][1];
         await expect(store.updateDueDate(original, '2026-12-14')).rejects.toThrow(
             'An unresolved recurring operation exists; retry it explicitly first.',
@@ -1785,6 +1861,7 @@ describe('TasksStore', () => {
         mockCoherentReadOnce([moved], 'user-1', recurringMetadata(moved));
         await store.retryRecurringOccurrenceReschedule(recurringTaskId);
 
+        expect(store.mutating()).toBe(false);
         expect(rpc.mock.calls[4]).toEqual(['reschedule_recurring_occurrence', originalRequest]);
         expect(store.tasks()[0].due_date).toBe('2026-12-13');
     });
@@ -1819,6 +1896,7 @@ describe('TasksStore', () => {
         });
         await rescheduling;
 
+        expect(store.mutating()).toBe(false);
         expect(rpc.mock.calls.some(([name]) => name === 'complete_recurring_occurrence')).toBe(
             false,
         );
@@ -2067,6 +2145,7 @@ describe('TasksStore', () => {
                       }),
                   );
         await action;
+        expect(store.mutating()).toBe(false);
 
         const outcomeCall = rpc.mock.calls.find(([name]) => name === `${operation}_recurring_occurrence`);
         expect(outcomeCall).toBeDefined();
@@ -2149,6 +2228,7 @@ describe('TasksStore', () => {
         await expect(store.toggleDone(createTask({ id: recurringTaskId }))).rejects.toThrow(
             'request timed out',
         );
+        expect(store.mutating()).toBe(false);
         const firstRequest = rpc.mock.calls[1][1].p_request_id;
         expect(store.tasks()[0]).toMatchObject({ recurrence_outcome: 'pending', is_done: false });
 
@@ -2161,6 +2241,7 @@ describe('TasksStore', () => {
         mockCoherentReadOnce([completedTask], 'user-1', recurringMetadata(completedTask));
         await store.retryRecurringOccurrenceOutcome(recurringTaskId);
 
+        expect(store.mutating()).toBe(false);
         expect(rpc.mock.calls[4][1].p_request_id).toBe(firstRequest);
         expect(store.tasks()[0]).toMatchObject({ recurrence_outcome: 'completed', is_done: true });
     });

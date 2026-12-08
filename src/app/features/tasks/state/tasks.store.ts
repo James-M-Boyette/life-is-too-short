@@ -153,6 +153,13 @@ export class TasksStore {
 
     private channel: RealtimeChannel | null = null;
 
+    private refreshMutationIndicator(generation: number): void {
+        if (generation !== this.sessionGeneration) return;
+        this.mutating.set(
+            this.taskMutationQueues.size > 0 || this.inFlightRecurringSeries.size > 0,
+        );
+    }
+
     private async runMutation<T>(
         taskId: string,
         fn: (isCurrentSession: () => boolean) => Promise<T>,
@@ -196,7 +203,7 @@ export class TasksStore {
 
         this.taskMutationQueues.set(taskId, settled);
         this.pendingTaskIds.add(taskId);
-        this.mutating.set(true);
+        this.refreshMutationIndicator(generationAtStart);
 
         try {
             return await operation;
@@ -223,9 +230,7 @@ export class TasksStore {
             }
 
             if (isCurrentSession()) {
-                this.mutating.set(
-                    this.taskMutationQueues.size > 0 || this.inFlightRecurringSeries.size > 0,
-                );
+                this.refreshMutationIndicator(generationAtStart);
                 this.wakeSync?.();
             }
         }
@@ -1704,7 +1709,7 @@ export class TasksStore {
                 throw new Error('Another recurring operation for this series is in progress.');
             }
             this.inFlightRecurringSeries.add(seriesGuard);
-            this.mutating.set(true);
+            this.refreshMutationIndicator(generationAtStart);
 
             const snapshot = await this.requireRecurringMutationSnapshot(
                 ownerId,
@@ -1768,11 +1773,7 @@ export class TasksStore {
             );
         } finally {
             if (seriesGuard) this.inFlightRecurringSeries.delete(seriesGuard);
-            if (isOwnerCurrent()) {
-                this.mutating.set(
-                    this.taskMutationQueues.size > 0 || this.inFlightRecurringSeries.size > 0,
-                );
-            }
+            this.refreshMutationIndicator(generationAtStart);
         }
     }
 
@@ -1956,6 +1957,7 @@ export class TasksStore {
                     }
                     seriesGuard = currentSeriesGuard;
                     this.inFlightRecurringSeries.add(seriesGuard);
+                    this.refreshMutationIndicator(generationAtStart);
                 }
 
                 rpcAttempted = true;
@@ -1978,6 +1980,7 @@ export class TasksStore {
                         if (!this.inFlightRecurringSeries.has(responseSeriesGuard)) {
                             seriesGuard = responseSeriesGuard;
                             this.inFlightRecurringSeries.add(seriesGuard);
+                            this.refreshMutationIndicator(generationAtStart);
                         }
                     }
                     this.markRecurringReceiptTasks([response.taskId]);
@@ -2019,6 +2022,7 @@ export class TasksStore {
             );
         } finally {
             if (seriesGuard) this.inFlightRecurringSeries.delete(seriesGuard);
+            this.refreshMutationIndicator(generationAtStart);
         }
     }
 
@@ -2206,6 +2210,7 @@ export class TasksStore {
                 }
                 seriesGuard = requestedSeriesGuard;
                 this.inFlightRecurringSeries.add(seriesGuard);
+                this.refreshMutationIndicator(generationAtStart);
 
                 request = this.registerRecurringRequest(key, request, () => {
                     if (!context) throw new Error('A persisted recurring occurrence is required.');
@@ -2274,6 +2279,7 @@ export class TasksStore {
             );
         } finally {
             if (seriesGuard) this.inFlightRecurringSeries.delete(seriesGuard);
+            this.refreshMutationIndicator(generationAtStart);
         }
     }
 
@@ -2411,6 +2417,7 @@ export class TasksStore {
                 }
                 seriesGuard = requestedSeriesGuard;
                 this.inFlightRecurringSeries.add(seriesGuard);
+                this.refreshMutationIndicator(generationAtStart);
 
                 request = this.registerRecurringRequest(key, request, () => {
                     if (!newRequestContext) {
@@ -2482,6 +2489,7 @@ export class TasksStore {
             );
         } finally {
             if (seriesGuard) this.inFlightRecurringSeries.delete(seriesGuard);
+            this.refreshMutationIndicator(generationAtStart);
         }
     }
 

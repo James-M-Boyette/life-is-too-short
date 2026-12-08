@@ -26,7 +26,7 @@ The database remains authoritative for transitions: Active can become Paused or 
 - New [series-state models](../../src/app/features/tasks/recurrence/recurrence-series-state.model.ts), [RPC adapter](../../src/app/features/tasks/recurrence/recurrence-series-state.queries.ts), and [adapter tests](../../src/app/features/tasks/recurrence/recurrence-series-state.queries.spec.ts)
 - [Current status](../project-context/Current_status.md), [product roadmap](../project-context/product_roadmap.md), and [implementation plan](../features/recurring-tasks-implementation-plan.md)
 
-TasksStore is **2,526 lines** after this integration, compared with **2,316 lines** on the `c0e3278` base. The increase is **210 lines**. No second store, generic command framework, or broad store rewrite was added.
+TasksStore is **2,797 lines** after Phase 7C.3B.1, compared with **2,566 lines** in the `c0e3278` base. The increase is **231 lines**. Counts were rechecked from the current file and `git show c0e3278:src/app/features/tasks/state/tasks.store.ts`; the earlier figures in this report were incorrect. No second store, generic command framework, or broad store rewrite was added.
 
 ## Verification
 
@@ -54,3 +54,11 @@ The existing Pause/End database evidence is reused from the [series-state verifi
 - No UI controls, user confirmation flow, Resume, rule revision, projection, exact-slot materialization, hosted access, worker installation or Broadcast activation is included.
 - Existing server timeout effectiveness, response/resource budgets, authenticated performance measurements, management transfer costs, hosted compatibility, and independent database/security review remain release gates.
 - No hosted, staging, browser, or production acceptance was performed.
+
+## Phase 7C.3B.1 mutation-state correction
+
+The mutation indicator is recalculated through one generation-guarded helper from the active per-task queues and recurring-series guards. Queue and guard acquisition and release all use the helper. This lets outcome, rescheduling, conversion, Pause, and End release their contribution after their outer series guard settles, while preserving `mutating=true` for unrelated active work. Cleanup from a prior session generation cannot update the current session's indicator. Guard ownership remains with the operation that acquired it.
+
+Added regression coverage for successful outcomes, retries and conversion/rescheduling cleanup; uncertain outcome retries with preserved request identity; overlapping ordinary-task and series operations; rejected cross-operation guards; and a late prior-session operation settling while a same-account reauthentication session has a new series operation in flight. The focused TasksStore suite passes **189 tests**.
+
+Verification for this correction passed: focused TasksStore suite **189/189**; full Angular suite **677 passed, 2 skipped** across 37 files (the skipped tests remain the opt-in local synchronization tests); pinned Prettier check for all source files and the four changed documents; and production build. The build retains the existing AppSidebar (4.31 kB) and TaskRow (7.25 kB) stylesheet warnings against the unchanged 4 kB warning budget. `git diff --check` also passed. Node 24.22.3 was invoked directly because the local NVM shim has no active Node selection.
