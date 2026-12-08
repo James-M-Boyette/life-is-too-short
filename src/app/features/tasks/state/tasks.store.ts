@@ -5,6 +5,7 @@ import type { RealtimeChannel } from '@supabase/supabase-js';
 
 import type { TaskContent } from '../models/task-content.model';
 import type { TaskPlanningPlacement } from '@/features/tasks/models/task-schedule-drop.model';
+import type { TaskDateField } from '@/features/tasks/models/task-schedule.model';
 import type { Task } from '@/features/tasks/models/tasks.model';
 import type { RecurrenceAwareWorkingSet } from '@/features/tasks/recurrence/recurrence-read.model';
 import { readRecurrenceAwareSnapshot } from '@/features/tasks/recurrence/recurrence-read.queries';
@@ -18,6 +19,11 @@ import {
     type RecurringOutcomeRequest,
 } from '@/features/tasks/recurrence/recurrence-outcome.model';
 import { applyRecurringOutcome } from '@/features/tasks/recurrence/recurrence-outcome.queries';
+import {
+    RecurringRescheduleRpcError,
+    type RecurringRescheduleRequest,
+} from '@/features/tasks/recurrence/recurrence-reschedule.model';
+import { rescheduleRecurringOccurrence } from '@/features/tasks/recurrence/recurrence-reschedule.queries';
 import {
     calculateTaskPosition,
     getFirstTaskPosition,
@@ -54,14 +60,30 @@ interface PendingRecurringOutcomeRequest extends RecurringOutcomeRequest {
     readonly acknowledgedAfterRefreshId: number | null;
 }
 
-interface InFlightRecurringOutcome {
-    readonly intent: RecurringOutcomeIntent;
+interface PendingRecurringRescheduleRequest extends RecurringRescheduleRequest {
+    readonly ownerId: string;
+    readonly seriesId: string;
+    readonly operation: 'reschedule';
+    readonly status: RecurringOutcomeRequestStatus;
+    readonly acknowledgedAfterRefreshId: number | null;
+}
+
+type PendingRecurringTaskRequest =
+    | PendingRecurringOutcomeRequest
+    | PendingRecurringRescheduleRequest;
+
+interface InFlightRecurringTaskOperation {
+    readonly intent: string;
     readonly promise: Promise<void>;
 }
 
 interface RecurringOutcomeContext {
     readonly task: RecurringTask;
     readonly series: RecurringSeries;
+}
+
+interface RecurringRescheduleContext extends RecurringOutcomeContext {
+    readonly rule: RecurrenceAwareWorkingSet['rules'][number];
 }
 
 @Injectable({ providedIn: 'root' })
@@ -77,11 +99,11 @@ export class TasksStore {
     private readonly pendingTaskIds = new Set<string>();
     private readonly pendingCreations = new Map<string, Promise<void>>();
     private readonly taskMutationQueues = new Map<string, Promise<void>>();
-    private readonly pendingRecurringOutcomeRequests = new Map<
+    private readonly pendingRecurringTaskRequests = new Map<string, PendingRecurringTaskRequest>();
+    private readonly inFlightRecurringTaskOperations = new Map<
         string,
-        PendingRecurringOutcomeRequest
+        InFlightRecurringTaskOperation
     >();
-    private readonly inFlightRecurringOutcomes = new Map<string, InFlightRecurringOutcome>();
     private readonly inFlightRecurringSeries = new Set<string>();
     private readonly tasksNeedingReconciliation = new Set<string>();
     private readonly taskRevisions = new Map<string, number>();
@@ -188,8 +210,8 @@ export class TasksStore {
             this.taskMutationQueues.clear();
             this.pendingTaskIds.clear();
             this.pendingCreations.clear();
-            this.pendingRecurringOutcomeRequests.clear();
-            this.inFlightRecurringOutcomes.clear();
+            this.pendingRecurringTaskRequests.clear();
+            this.inFlightRecurringTaskOperations.clear();
             this.inFlightRecurringSeries.clear();
             this.tasksNeedingReconciliation.clear();
             this.taskRevisions.clear();
@@ -663,7 +685,7 @@ export class TasksStore {
             });
             this.recurrenceServerSnapshotState.set(recurrenceSnapshot);
             if (recurrenceSnapshot) {
-                this.clearReconciledOutcomeRetries(recurrenceSnapshot, requestId);
+                this.clearReconciledRecurringRequests(recurrenceSnapshot, requestId);
             }
             this.syncError.set(
                 this.syncConnectionFailed
@@ -1014,57 +1036,50 @@ export class TasksStore {
         }
 
         await this.runMutation(task.id, async (isCurrentSession) => {
-            const currentTask = this.tasks().find((current) => current.id === task.id);
-
-            if (!currentTask) {
-                throw new Error('Task no longer exists');
-            }
-
-            // Compare against the latest state, not the original argument.
-            if (currentTask[field] === position) {
-                return;
-            }
-
-            const previousPosition = currentTask[field];
-
-            this.tasks.update((tasks) =>
-                tasks.map((current) =>
-                    current.id === task.id ? { ...current, [field]: position } : current,
-                ),
-            );
-
-            try {
-                const { data, error } = await this.supabase
-                    .from('tasks')
-                    .update({ [field]: position })
-                    .eq('id', task.id)
-                    .eq('user_id', task.user_id)
-                    .select('*')
-                    .single();
-
-                if (error) throw error;
-
-                if (!isCurrentSession()) {
-                    return;
-                }
-
-                this.tasks.update((tasks) =>
-                    tasks.map((current) => (current.id === task.id ? (data as Task) : current)),
-                );
-            } catch (error) {
-                if (isCurrentSession()) {
-                    this.tasks.update((tasks) =>
-                        tasks.map((current) =>
-                            current.id === task.id
-                                ? { ...current, [field]: previousPosition }
-                                : current,
-                        ),
-                    );
-                }
-
-                throw error;
-            }
+            await this.updateTaskPositionInMutation(task, field, position, isCurrentSession);
         });
+    }
+
+    private async updateTaskPositionInMutation(
+        suppliedTask: Task,
+        field: TaskOrderField,
+        position: number,
+        isCurrentSession: () => boolean,
+    ): Promise<void> {
+        const task = this.tasks().find((current) => current.id === suppliedTask.id);
+        if (!task) throw new Error('Task no longer exists');
+        if (task[field] === position) return;
+        const previousPosition = task[field];
+        this.tasks.update((tasks) =>
+            tasks.map((current) =>
+                current.id === task.id ? { ...current, [field]: position } : current,
+            ),
+        );
+        try {
+            const { data, error } = await this.supabase
+                .from('tasks')
+                .update({ [field]: position })
+                .eq('id', task.id)
+                .eq('user_id', task.user_id)
+                .select('*')
+                .single();
+            if (error) throw error;
+            if (!isCurrentSession()) return;
+            this.tasks.update((tasks) =>
+                tasks.map((current) => (current.id === task.id ? (data as Task) : current)),
+            );
+        } catch (error) {
+            if (isCurrentSession()) {
+                this.tasks.update((tasks) =>
+                    tasks.map((current) =>
+                        current.id === task.id
+                            ? { ...current, [field]: previousPosition }
+                            : current,
+                    ),
+                );
+            }
+            throw error;
+        }
     }
 
     async updateProject(task: Task, projectId: string | null): Promise<void> {
@@ -1154,101 +1169,25 @@ export class TasksStore {
         plannedDate: string | null,
         placement?: TaskPlanningPlacement,
     ): Promise<void> {
-        await this.runMutation(task.id, async (isCurrentSession) => {
-            const currentTask = this.tasks().find((current) => current.id === task.id);
-
-            if (!currentTask) {
-                throw new Error('Task no longer exists');
-            }
-
-            this.assertTaskSupportsOrdinaryLifecycle(currentTask, task, 'rescheduling');
-
-            if (currentTask.planned_date === plannedDate && !placement) {
-                return;
-            }
-
-            const previousDate = currentTask.planned_date;
-            const previousPosition = currentTask.planned_position;
-
-            const destinationTask: Task = {
-                ...currentTask,
-                planned_date: plannedDate,
-            };
-
-            const currentContext = getTaskPlanningContext(currentTask);
-            const destinationContext = getTaskPlanningContext(destinationTask);
-
-            const position = placement
-                ? this.plannedInsertionPosition(currentTask, plannedDate, placement)
-                : destinationContext === currentContext && previousPosition !== null
-                  ? previousPosition
-                  : getNextTaskPosition(
-                        this.tasks().filter(
-                            (current) =>
-                                current.id !== currentTask.id &&
-                                current.user_id === currentTask.user_id &&
-                                getTaskPlanningContext(current) === destinationContext,
-                        ),
-                        'planned_position',
-                    );
-
-            if (!Number.isFinite(position)) throw new Error('Task positions require rebalancing');
-            if (currentTask.planned_date === plannedDate && previousPosition === position) return;
-
-            // Optimistically update both fields.
-            this.tasks.update((tasks) =>
-                tasks.map((current) =>
-                    current.id === task.id
-                        ? {
-                              ...current,
-                              planned_date: plannedDate,
-                              planned_position: position,
-                          }
-                        : current,
-                ),
+        if (this.syncConfig.recurrenceReadEnabled) {
+            await this.runRecurringRescheduleIntent(
+                task.id,
+                'planned_date',
+                plannedDate,
+                false,
+                placement,
             );
+            return;
+        }
 
-            try {
-                // Persist the scheduling change atomically.
-                const { data, error } = await this.supabase
-                    .from('tasks')
-                    .update({
-                        planned_date: plannedDate,
-                        planned_position: position,
-                    })
-                    .eq('id', task.id)
-                    .eq('user_id', task.user_id)
-                    .select('*')
-                    .single();
-
-                if (error) throw error;
-
-                if (!isCurrentSession()) {
-                    return;
-                }
-
-                // Reconcile with the saved row.
-                this.tasks.update((tasks) =>
-                    tasks.map((current) => (current.id === task.id ? (data as Task) : current)),
-                );
-            } catch (error) {
-                if (isCurrentSession()) {
-                    // Restore both properties on failure.
-                    this.tasks.update((tasks) =>
-                        tasks.map((current) =>
-                            current.id === task.id
-                                ? {
-                                      ...current,
-                                      planned_date: previousDate,
-                                      planned_position: previousPosition,
-                                  }
-                                : current,
-                        ),
-                    );
-                }
-
-                throw error;
-            }
+        await this.runMutation(task.id, async (isCurrentSession) => {
+            await this.updateOrdinaryScheduleInMutation(
+                task,
+                'planned_date',
+                plannedDate,
+                isCurrentSession,
+                placement,
+            );
         });
     }
 
@@ -1291,97 +1230,102 @@ export class TasksStore {
     }
 
     async updateDueDate(task: Task, dueDate: string | null): Promise<void> {
+        if (this.syncConfig.recurrenceReadEnabled) {
+            await this.runRecurringRescheduleIntent(task.id, 'due_date', dueDate, false);
+            return;
+        }
+
         await this.runMutation(task.id, async (isCurrentSession) => {
-            const currentTask = this.tasks().find((current) => current.id === task.id);
-
-            if (!currentTask) {
-                throw new Error('Task no longer exists');
-            }
-
-            this.assertTaskSupportsOrdinaryLifecycle(currentTask, task, 'rescheduling');
-
-            if (currentTask.due_date === dueDate) {
-                return;
-            }
-
-            const previousDate = currentTask.due_date;
-            const previousPosition = currentTask.planned_position;
-
-            const destinationTask: Task = {
-                ...currentTask,
-                due_date: dueDate,
-            };
-
-            const currentContext = getTaskPlanningContext(currentTask);
-            const destinationContext = getTaskPlanningContext(destinationTask);
-
-            const position =
-                currentContext === destinationContext && previousPosition !== null
-                    ? previousPosition
-                    : getNextTaskPosition(
-                          this.tasks().filter(
-                              (current) =>
-                                  current.id !== currentTask.id &&
-                                  current.user_id === currentTask.user_id &&
-                                  getTaskPlanningContext(current) === destinationContext,
-                          ),
-                          'planned_position',
-                      );
-
-            // Optimistically update both related properties.
-            this.tasks.update((tasks) =>
-                tasks.map((current) =>
-                    current.id === task.id
-                        ? {
-                              ...current,
-                              due_date: dueDate,
-                              planned_position: position,
-                          }
-                        : current,
-                ),
+            await this.updateOrdinaryScheduleInMutation(
+                task,
+                'due_date',
+                dueDate,
+                isCurrentSession,
             );
-
-            try {
-                // Save both properties in one database request.
-                const { data, error } = await this.supabase
-                    .from('tasks')
-                    .update({
-                        due_date: dueDate,
-                        planned_position: position,
-                    })
-                    .eq('id', task.id)
-                    .eq('user_id', task.user_id)
-                    .select('*')
-                    .single();
-
-                if (error) throw error;
-
-                if (!isCurrentSession()) {
-                    return;
-                }
-
-                this.tasks.update((tasks) =>
-                    tasks.map((current) => (current.id === task.id ? (data as Task) : current)),
-                );
-            } catch (error) {
-                if (isCurrentSession()) {
-                    // Restore the scheduling properties if saving fails.
-                    this.tasks.update((tasks) =>
-                        tasks.map((current) =>
-                            current.id === task.id
-                                ? {
-                                      ...current,
-                                      due_date: previousDate,
-                                      planned_position: previousPosition,
-                                  }
-                                : current,
-                        ),
-                    );
-                }
-
-                throw error;
-            }
         });
+    }
+
+    private async updateOrdinaryScheduleInMutation(
+        suppliedTask: Task,
+        field: TaskDateField,
+        date: string | null,
+        isCurrentSession: () => boolean,
+        placement?: TaskPlanningPlacement,
+        authoritativeTask?: Task,
+    ): Promise<void> {
+        const visibleTask = this.tasks().find((current) => current.id === suppliedTask.id);
+        if (!visibleTask) throw new Error('Task no longer exists');
+        const task = authoritativeTask ?? visibleTask;
+        this.assertTaskSupportsOrdinaryLifecycle(task, suppliedTask, 'rescheduling');
+
+        const previousDate = task[field];
+        if (previousDate === date && (field === 'due_date' || !placement)) {
+            if (authoritativeTask) {
+                this.tasks.update((tasks) =>
+                    tasks.map((current) =>
+                        current.id === task.id ? { ...current, ...authoritativeTask } : current,
+                    ),
+                );
+            }
+            return;
+        }
+        const previousPosition = task.planned_position;
+        const destinationTask = { ...task, [field]: date } as Task;
+        const currentContext = getTaskPlanningContext(task);
+        const destinationContext = getTaskPlanningContext(destinationTask);
+        const position =
+            field === 'planned_date' && placement
+                ? this.plannedInsertionPosition(task, date, placement)
+                : destinationContext === currentContext && previousPosition !== null
+                  ? previousPosition
+                  : getNextTaskPosition(
+                        this.tasks().filter(
+                            (current) =>
+                                current.id !== task.id &&
+                                current.user_id === task.user_id &&
+                                getTaskPlanningContext(current) === destinationContext,
+                        ),
+                        'planned_position',
+                    );
+        if (!Number.isFinite(position)) throw new Error('Task positions require rebalancing');
+        if (previousDate === date && previousPosition === position) return;
+
+        this.tasks.update((tasks) =>
+            tasks.map((current) =>
+                current.id === task.id
+                    ? { ...current, ...task, [field]: date, planned_position: position }
+                    : current,
+            ),
+        );
+        try {
+            const { data, error } = await this.supabase
+                .from('tasks')
+                .update({ [field]: date, planned_position: position })
+                .eq('id', task.id)
+                .eq('user_id', task.user_id)
+                .select('*')
+                .single();
+            if (error) throw error;
+            if (!isCurrentSession()) return;
+            this.tasks.update((tasks) =>
+                tasks.map((current) => (current.id === task.id ? (data as Task) : current)),
+            );
+        } catch (error) {
+            if (isCurrentSession()) {
+                this.tasks.update((tasks) =>
+                    tasks.map((current) =>
+                        current.id === task.id
+                            ? {
+                                  ...current,
+                                  [field]: previousDate,
+                                  planned_position: previousPosition,
+                              }
+                            : current,
+                    ),
+                );
+            }
+            throw error;
+        }
     }
 
     async toggleDone(task: Task): Promise<void> {
@@ -1467,11 +1411,315 @@ export class TasksStore {
     async retryRecurringOccurrenceOutcome(taskId: string): Promise<void> {
         const ownerId = this.auth.userId();
         if (!ownerId) throw new Error('User not authenticated');
-        const request = this.pendingRecurringOutcomeRequests.get(
+        const request = this.pendingRecurringTaskRequests.get(
             this.outcomeRequestKey(ownerId, taskId),
         );
-        if (!request) throw new Error('There is no unresolved recurring outcome to retry.');
+        if (!request || request.operation === 'reschedule') {
+            throw new Error('There is no unresolved recurring outcome to retry.');
+        }
         await this.runRecurringOutcomeIntent(taskId, request.operation, request);
+    }
+
+    async retryRecurringOccurrenceReschedule(taskId: string): Promise<void> {
+        const ownerId = this.auth.userId();
+        if (!ownerId) throw new Error('User not authenticated');
+        const request = this.pendingRecurringTaskRequests.get(
+            this.outcomeRequestKey(ownerId, taskId),
+        );
+        if (!request || request.operation !== 'reschedule') {
+            throw new Error('There is no unresolved recurring reschedule to retry.');
+        }
+        await this.runRecurringRescheduleIntent(
+            taskId,
+            request.field,
+            request.date,
+            request.keepOutstanding,
+            undefined,
+            request,
+        );
+    }
+
+    async confirmRecurringOccurrenceKeep(
+        taskId: string,
+        field: TaskDateField,
+        date: string | null,
+    ): Promise<void> {
+        await this.runRecurringRescheduleIntent(taskId, field, date, true);
+    }
+
+    private runRecurringRescheduleIntent(
+        taskId: string,
+        field: TaskDateField,
+        date: string | null,
+        keepOutstanding: boolean,
+        placement?: TaskPlanningPlacement,
+        retryRequest?: PendingRecurringRescheduleRequest,
+    ): Promise<void> {
+        const ownerId = this.auth.userId();
+        if (!ownerId) return Promise.reject(new Error('User not authenticated'));
+        if (!this.syncConfig.recurrenceReadEnabled) {
+            return Promise.reject(new Error('Recurring occurrence actions are disabled.'));
+        }
+        if (this.syncConfig.mode !== 'api-only') {
+            return Promise.reject(
+                new Error('Recurring occurrence actions require API-only synchronization.'),
+            );
+        }
+
+        const key = this.outcomeRequestKey(ownerId, taskId);
+        const pending = this.pendingRecurringTaskRequests.get(key);
+        const intent = JSON.stringify({
+            operation: 'reschedule',
+            field,
+            date,
+            keepOutstanding,
+            placement: placement ? [placement.previousTaskId, placement.nextTaskId] : null,
+        });
+        const active = this.inFlightRecurringTaskOperations.get(key);
+        if (active) {
+            if (active.intent !== intent) {
+                return Promise.reject(
+                    new Error('A different recurring operation is already in progress.'),
+                );
+            }
+            return active.promise;
+        }
+        if (retryRequest && pending !== retryRequest) {
+            return Promise.reject(
+                new Error('The recurring reschedule is no longer available to retry.'),
+            );
+        }
+        if (!retryRequest && pending) {
+            return Promise.reject(
+                new Error('An unresolved recurring operation exists; retry it explicitly first.'),
+            );
+        }
+
+        const execution = this.executeRecurringReschedule(
+            taskId,
+            ownerId,
+            field,
+            date,
+            keepOutstanding,
+            placement,
+            retryRequest,
+        );
+        this.inFlightRecurringTaskOperations.set(key, { intent, promise: execution });
+        const clearInFlight = () => {
+            if (this.inFlightRecurringTaskOperations.get(key)?.promise === execution) {
+                this.inFlightRecurringTaskOperations.delete(key);
+            }
+        };
+        void execution.then(clearInFlight, clearInFlight);
+        return execution;
+    }
+
+    private async executeRecurringReschedule(
+        taskId: string,
+        ownerId: string,
+        field: TaskDateField,
+        date: string | null,
+        keepOutstanding: boolean,
+        placement?: TaskPlanningPlacement,
+        retryRequest?: PendingRecurringRescheduleRequest,
+    ): Promise<void> {
+        const generationAtStart = this.sessionGeneration;
+        const isOwnerCurrent = () =>
+            generationAtStart === this.sessionGeneration && this.auth.userId() === ownerId;
+        const key = this.outcomeRequestKey(ownerId, taskId);
+        let request = retryRequest;
+        let rpcAttempted = false;
+        let rpcAcknowledged = false;
+        let seriesGuard: string | null = null;
+
+        try {
+            const result = await this.runMutation(taskId, async (isCurrentSession) => {
+                if (!isOwnerCurrent()) throw new Error('Mutation cancelled: session changed');
+                if (!this.syncConfig.recurrenceReadEnabled || this.syncConfig.mode !== 'api-only') {
+                    throw new Error(
+                        'Recurring occurrence actions require the API-only recurrence read path.',
+                    );
+                }
+
+                const preflightPublished = await this.refreshTasks();
+                if (!preflightPublished) {
+                    throw new Error('The recurrence snapshot was superseded; refresh and retry.');
+                }
+                if (!isCurrentSession() || !isOwnerCurrent()) {
+                    throw new Error('Mutation cancelled: session changed');
+                }
+                const snapshot = this.recurrenceServerSnapshot();
+                if (!snapshot || snapshot.ownerId !== ownerId) {
+                    throw new Error('A current owner-scoped recurrence snapshot is required.');
+                }
+
+                const context = this.recurringRescheduleContext(snapshot, taskId);
+                if (!request && !context) {
+                    if (keepOutstanding) {
+                        throw new Error(
+                            'Keep confirmation requires a persisted recurring occurrence.',
+                        );
+                    }
+                    const currentTask = this.tasks().find((task) => task.id === taskId);
+                    if (this.hasRecurringTaskHint(taskId, currentTask)) {
+                        throw new Error(
+                            'Recurring task metadata is missing from the coherent snapshot.',
+                        );
+                    }
+                    const authoritativeTask = snapshot.tasks.find((task) => task.id === taskId);
+                    if (!currentTask || !authoritativeTask) {
+                        throw new Error('Task is missing from the complete task snapshot.');
+                    }
+                    await this.updateOrdinaryScheduleInMutation(
+                        currentTask,
+                        field,
+                        date,
+                        isCurrentSession,
+                        placement,
+                        authoritativeTask,
+                    );
+                    return { response: null };
+                }
+
+                if (context && !request && context.task.recurrence_outcome !== 'pending') {
+                    throw new Error('Only pending recurring occurrences can be rescheduled.');
+                }
+
+                if (context && placement) {
+                    if (field !== 'planned_date' || date !== context.task.planned_date) {
+                        throw new Error(
+                            'Recurring drag-to-reschedule with ordering placement is unsupported. Reschedule the date separately.',
+                        );
+                    }
+                    const position = this.plannedInsertionPosition(context.task, date, placement);
+                    await this.updateTaskPositionInMutation(
+                        context.task,
+                        'planned_position',
+                        position,
+                        isCurrentSession,
+                    );
+                    return { response: null };
+                }
+                if (
+                    context &&
+                    context.task[field] === date &&
+                    !request &&
+                    (!keepOutstanding || context.task.keep_outstanding_override)
+                ) {
+                    this.tasks.update((tasks) =>
+                        tasks.map((task) =>
+                            task.id === taskId ? { ...task, ...context.task } : task,
+                        ),
+                    );
+                    return { response: null };
+                }
+
+                const seriesId = request?.seriesId ?? context?.series.id;
+                const ruleId = request?.ruleId ?? context?.task.recurrence_rule_id;
+                if (!seriesId || !ruleId) {
+                    throw new Error('The occurrence series and originating rule are required.');
+                }
+                if (context && context.series.id !== seriesId) {
+                    throw new Error('The occurrence series changed before rescheduling.');
+                }
+                if (context && context.task.recurrence_rule_id !== ruleId) {
+                    throw new Error('The occurrence rule changed before rescheduling.');
+                }
+
+                const requestedSeriesGuard = this.seriesOutcomeGuardKey(
+                    generationAtStart,
+                    ownerId,
+                    seriesId,
+                );
+                if (this.inFlightRecurringSeries.has(requestedSeriesGuard)) {
+                    throw new Error('Another recurring operation for this series is in progress.');
+                }
+                seriesGuard = requestedSeriesGuard;
+                this.inFlightRecurringSeries.add(seriesGuard);
+
+                if (!request) {
+                    if (!context) throw new Error('A persisted recurring occurrence is required.');
+                    request = {
+                        taskId,
+                        requestId: crypto.randomUUID(),
+                        expectedTaskRevision: context.task.recurrence_revision,
+                        expectedSeriesRevision: context.series.generation_revision,
+                        field,
+                        date,
+                        keepOutstanding,
+                        ruleId,
+                        ownerId,
+                        seriesId,
+                        operation: 'reschedule',
+                        status: 'unresolved',
+                        acknowledgedAfterRefreshId: null,
+                    };
+                    this.pendingRecurringTaskRequests.set(key, request);
+                }
+
+                rpcAttempted = true;
+                try {
+                    const response = await rescheduleRecurringOccurrence(
+                        this.supabase,
+                        request,
+                        request.seriesId,
+                    );
+                    rpcAcknowledged = true;
+                    if (!isCurrentSession() || !isOwnerCurrent()) {
+                        throw new Error('Mutation cancelled: session changed');
+                    }
+                    request = {
+                        ...request,
+                        status: 'acknowledged',
+                        acknowledgedAfterRefreshId: this.latestRefreshRequest,
+                    };
+                    this.pendingRecurringTaskRequests.set(key, request);
+                    for (const affectedTaskId of response.affectedTaskIds) {
+                        this.markTaskChanged(affectedTaskId);
+                    }
+                    return { response };
+                } catch (error: unknown) {
+                    if (error instanceof RecurringRescheduleRpcError && !error.outcomeUncertain) {
+                        if (this.pendingRecurringTaskRequests.get(key) === request) {
+                            this.pendingRecurringTaskRequests.delete(key);
+                        }
+                        request = undefined;
+                    }
+                    throw error;
+                }
+            });
+
+            if (!isOwnerCurrent() || !result.response) return;
+            for (const affectedTaskId of result.response.affectedTaskIds) {
+                this.markTaskChanged(affectedTaskId);
+            }
+            if (!(await this.refreshTasks())) {
+                throw new Error(
+                    'The reschedule was acknowledged, but its coherent refresh was superseded. Refresh and retry.',
+                );
+            }
+        } catch (error: unknown) {
+            if (!isOwnerCurrent()) throw error;
+            if (!rpcAttempted) throw error;
+            let readPublished = false;
+            try {
+                readPublished = await this.refreshTasks();
+            } catch {
+                // Preserve the RPC error and the original retry parameters.
+            }
+            if (!isOwnerCurrent()) throw error;
+            if (rpcAcknowledged && readPublished) return;
+            this.error.set(
+                rpcAcknowledged && !readPublished
+                    ? 'The reschedule was acknowledged, but no coherent refresh was published. Refresh and retry.'
+                    : error instanceof Error
+                      ? error.message
+                      : 'Recurring reschedule failed',
+            );
+            throw error;
+        } finally {
+            if (seriesGuard) this.inFlightRecurringSeries.delete(seriesGuard);
+        }
     }
 
     private runRecurringOutcomeIntent(
@@ -1491,13 +1739,13 @@ export class TasksStore {
         }
 
         const key = this.outcomeRequestKey(ownerId, taskId);
-        const pending = this.pendingRecurringOutcomeRequests.get(key);
+        const pending = this.pendingRecurringTaskRequests.get(key);
         const requestedOperation = retryRequest?.operation ?? intent;
-        const active = this.inFlightRecurringOutcomes.get(key);
+        const active = this.inFlightRecurringTaskOperations.get(key);
         if (active) {
             if (active.intent !== requestedOperation) {
                 return Promise.reject(
-                    new Error('A different recurring outcome is already in progress.'),
+                    new Error('A different recurring operation is already in progress.'),
                 );
             }
             return active.promise;
@@ -1509,15 +1757,18 @@ export class TasksStore {
         }
         if (!retryRequest && pending) {
             return Promise.reject(
-                new Error('An unresolved recurring outcome exists; retry it explicitly first.'),
+                new Error('An unresolved recurring operation exists; retry it explicitly first.'),
             );
         }
 
         const execution = this.executeRecurringOutcome(taskId, ownerId, intent, retryRequest);
-        this.inFlightRecurringOutcomes.set(key, { intent: requestedOperation, promise: execution });
+        this.inFlightRecurringTaskOperations.set(key, {
+            intent: requestedOperation,
+            promise: execution,
+        });
         const clearInFlight = () => {
-            if (this.inFlightRecurringOutcomes.get(key)?.promise === execution) {
-                this.inFlightRecurringOutcomes.delete(key);
+            if (this.inFlightRecurringTaskOperations.get(key)?.promise === execution) {
+                this.inFlightRecurringTaskOperations.delete(key);
             }
         };
         void execution.then(clearInFlight, clearInFlight);
@@ -1635,7 +1886,7 @@ export class TasksStore {
                         status: 'unresolved',
                         acknowledgedAfterRefreshId: null,
                     };
-                    this.pendingRecurringOutcomeRequests.set(key, request);
+                    this.pendingRecurringTaskRequests.set(key, request);
                 }
 
                 rpcAttempted = true;
@@ -1655,15 +1906,15 @@ export class TasksStore {
                         status: 'acknowledged',
                         acknowledgedAfterRefreshId: this.latestRefreshRequest,
                     };
-                    this.pendingRecurringOutcomeRequests.set(key, request);
+                    this.pendingRecurringTaskRequests.set(key, request);
                     for (const affectedTaskId of response.affectedTaskIds) {
                         this.markTaskChanged(affectedTaskId);
                     }
                     return { response, request, alreadySatisfied: false };
                 } catch (error: unknown) {
                     if (error instanceof RecurringOutcomeRpcError && !error.outcomeUncertain) {
-                        if (this.pendingRecurringOutcomeRequests.get(key) === request) {
-                            this.pendingRecurringOutcomeRequests.delete(key);
+                        if (this.pendingRecurringTaskRequests.get(key) === request) {
+                            this.pendingRecurringTaskRequests.delete(key);
                         }
                         request = undefined;
                     }
@@ -1811,18 +2062,36 @@ export class TasksStore {
         return { task: recurringTask, series };
     }
 
-    private clearReconciledOutcomeRetries(
+    private recurringRescheduleContext(
+        snapshot: RecurrenceAwareWorkingSet,
+        taskId: string,
+    ): RecurringRescheduleContext | null {
+        const context = this.recurringOutcomeContext(snapshot, taskId);
+        if (!context) return null;
+        const rule = snapshot.rules.find(
+            (row) =>
+                row.id === context.task.recurrence_rule_id &&
+                row.series_id === context.series.id &&
+                row.user_id === snapshot.ownerId,
+        );
+        if (!rule) {
+            throw new Error('The occurrence originating rule is missing from the coherent read.');
+        }
+        return { ...context, rule };
+    }
+
+    private clearReconciledRecurringRequests(
         snapshot: RecurrenceAwareWorkingSet,
         refreshRequestId: number,
     ): void {
-        for (const [key, request] of this.pendingRecurringOutcomeRequests) {
+        for (const [key, request] of this.pendingRecurringTaskRequests) {
             if (
                 request.ownerId === snapshot.ownerId &&
                 request.status === 'acknowledged' &&
                 request.acknowledgedAfterRefreshId !== null &&
                 refreshRequestId > request.acknowledgedAfterRefreshId
             ) {
-                this.pendingRecurringOutcomeRequests.delete(key);
+                this.pendingRecurringTaskRequests.delete(key);
             }
         }
     }

@@ -47,4 +47,4 @@ The existing [outcome database verification](recurring-tasks-outcomes.md) remain
 
 ## Review and document synchronization
 
-This branch is unmerged and stopped for independent review. The [current status](../project-context/Current_status.md), [product roadmap](../project-context/product_roadmap.md), and [implementation plan](../features/recurring-tasks-implementation-plan.md) have been synchronized to show Phase 7B.2 merged and Phase 7C.1 implemented on this review branch. The [outcome verification report](recurring-tasks-outcomes.md) remains the database evidence and is not superseded by client integration.
+The outcome integration and its Phase 7C.1B retry correction merged in PR #129. The [current status](../project-context/Current_status.md), [product roadmap](../project-context/product_roadmap.md), and [implementation plan](../features/recurring-tasks-implementation-plan.md) now record that merge; Phase 7C.2 rescheduling integration is in progress on a separate review branch. The [outcome verification report](recurring-tasks-outcomes.md) remains the database evidence and is not superseded by client integration.

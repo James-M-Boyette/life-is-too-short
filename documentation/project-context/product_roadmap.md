@@ -1,6 +1,6 @@
 # Product Roadmap — Life Is Too Short
 
-*Reviewed December 8, 2026 against updated main `efb3a50`, with unmerged Phase 7C.1 source status noted below. This is intended sequencing, not a fixed schedule or list of missing features.*
+*Reviewed December 8, 2026 against updated main `a5a187e` (Phase 7C.1B merged in PR #129), with Phase 7C.2 rescheduling integration in progress on a review branch. This is intended sequencing, not a fixed schedule or list of missing features.*
 
 ## Completed code foundation (merged, acceptance still ongoing)
 
@@ -48,7 +48,7 @@ Continue project/task affordances, navigation, quick capture, useful keyboard in
 
 The date engine, additive schema, conversion/outcomes/rescheduling, bounded reconciliation, pause/end, rule revisions, and fixed/completion-based Resume are implemented on main through Phase 6B4B.1. Disposable PostgreSQL 17.11/17.6 and native local Supabase verification is recorded; this does not establish hosted installation, activation, or UI acceptance. [Backend acceptance and integration readiness](../verification/recurring-tasks-backend-acceptance.md)
 
-Phase 7A defines the recurrence read models and query contracts; Phase 7B.1's coherent owner-authorized read migration and Phase 7B.2 TasksStore integration are on main. Phase 7C.1 is implemented on the unmerged review branch: persisted occurrence Complete, Skip and Restore use existing RPCs and reconcile from coherent reads behind the default-off, non-production/API-only gate. It does not grant RPC execution, activate production recurrence, or integrate projections, rescheduling/conversion, series lifecycle operations or UI. Keep RPC grants closed and production activation gated on timeout/resource/performance and security review. [Phase 7A report](../verification/recurring-tasks-read-contracts.md), [Phase 7B.1 report](../verification/recurring-tasks-coherent-read.md), [Phase 7B.2 report](../verification/recurring-tasks-store-snapshot.md), [Phase 7C.1 report](../verification/recurring-tasks-outcome-integration.md). The second UI/UX assessment, Habit Tracker, and later planning evaluation remain sequenced after recurrence.
+Phase 7A defines the recurrence read models and query contracts; Phase 7B.1's coherent owner-authorized read migration and Phase 7B.2 TasksStore integration are on main. Phase 7C.1/7C.1B merged in PR #129: persisted occurrence Complete, Skip and Restore use existing RPCs and reconcile from coherent reads behind the default-off, non-production/API-only gate. Phase 7C.2 rescheduling integration is in progress on its review branch. Neither grants RPC execution or activates production recurrence. Projections, exact-slot materialization, conversion, series lifecycle operations and UI remain open. Keep RPC grants closed and production activation gated on timeout/resource/performance and security review. [Phase 7A report](../verification/recurring-tasks-read-contracts.md), [Phase 7B.1 report](../verification/recurring-tasks-coherent-read.md), [Phase 7B.2 report](../verification/recurring-tasks-store-snapshot.md), [Phase 7C.1 report](../verification/recurring-tasks-outcome-integration.md). The second UI/UX assessment, Habit Tracker, and later planning evaluation remain sequenced after recurrence.
 
 ## Planned: Dedicated second UI/UX assessment
 
