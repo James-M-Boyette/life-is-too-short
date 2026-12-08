@@ -411,7 +411,7 @@ describe('TasksStore', () => {
             rules: [recurringRule],
             slots: [
                 {
-                    task_id: recurringTaskId,
+                    task_id: task.id,
                     series_id: recurringSeriesId,
                     rule_id: recurringRuleId,
                     recurrence_index: 0,
@@ -459,6 +459,46 @@ describe('TasksStore', () => {
             error: null,
         });
     }
+
+    function mockConversionReceipt(overrides: Record<string, unknown> = {}) {
+        rpc.mockResolvedValueOnce({
+            data: {
+                task_id: conversionTaskId,
+                series_id: recurringSeriesId,
+                rule_id: recurringRuleId,
+                applied_revision: 1,
+                current_series_revision: 1,
+                current_task_revision: 1,
+                current_task_updated_at: '2026-12-08T12:00:01.123456+00:00',
+                refresh_required: true,
+                ...overrides,
+            },
+            error: null,
+        });
+    }
+
+    const conversionTaskId = '66666666-6666-4666-8666-666666666666';
+
+    const fixedConversionRule = {
+        mode: 'fixed' as const,
+        frequency: 'week' as const,
+        interval: 2,
+        weekdays: [1, 5] as const,
+        anchorDate: '2026-12-07',
+        endDate: null,
+        dateField: 'planned_date' as const,
+        timeZone: 'America/New_York',
+        unfinishedPolicy: 'replace' as const,
+    };
+
+    const completionConversionRule = {
+        mode: 'after_completion' as const,
+        frequency: 'month' as const,
+        interval: 1,
+        anchorDate: '2026-12-08',
+        dateField: 'due_date' as const,
+        timeZone: 'UTC',
+    };
 
     it.each([
         ['planned_date', '2026-12-12'],
@@ -624,6 +664,515 @@ describe('TasksStore', () => {
 
         expect(store.tasks()[0]).toMatchObject(authoritative);
         expect(update).not.toHaveBeenCalled();
+    });
+
+    it('converts a fixed rule without replacing task identity or optimistically changing task state', async () => {
+        await authenticateApiOnly();
+        const original = createTask({
+            id: conversionTaskId,
+            title: 'Keep this title',
+            description: '**Keep this description**',
+            project_id: 'project-1',
+            planned_date: '2026-12-06',
+            due_date: '2026-12-20',
+            due_at: '2026-12-20T17:00:00Z',
+            planned_position: 3500,
+            updated_at: '2026-12-08T12:00:00.123456+00:00',
+        });
+        const converted = {
+            ...recurringTask('pending', 1),
+            id: original.id,
+            title: original.title,
+            description: original.description,
+            project_id: original.project_id,
+            planned_date: fixedConversionRule.anchorDate,
+            due_date: original.due_date,
+            due_at: original.due_at,
+            planned_position: original.planned_position,
+            created_at: original.created_at,
+            updated_at: '2026-12-08T12:00:01.123456+00:00',
+            original_scheduled_date: fixedConversionRule.anchorDate,
+            original_available_at: '2026-12-07T05:00:00Z',
+            original_expires_on: '2026-12-11',
+            original_expires_at: '2026-12-12T05:00:00Z',
+            recurrence_policy: 'replace',
+            recurrence_calendar_anchor_date: fixedConversionRule.anchorDate,
+        } as Task;
+        store.tasks.set([original]);
+        mockCoherentReadOnce([original]);
+        const conversionRpc = pendingRpc();
+        const converting = store.convertTaskToRecurring(original.id, fixedConversionRule);
+        await conversionRpc.started;
+
+        expect(store.tasks()[0]).toEqual(original);
+        mockCoherentReadOnce([converted], 'user-1', {
+            ...recurringMetadata(converted),
+            rules: [{ ...recurringRule, anchor_date: fixedConversionRule.anchorDate }],
+        });
+        conversionRpc.request.resolve({ data: {
+            task_id: original.id,
+            series_id: recurringSeriesId,
+            rule_id: recurringRuleId,
+            applied_revision: 1,
+            current_series_revision: 1,
+            current_task_revision: 1,
+            current_task_updated_at: '2026-12-08T12:00:01.123456+00:00',
+            refresh_required: true,
+        }, error: null });
+        await converting;
+
+        expect(rpc.mock.calls[1]).toEqual([
+            'convert_task_to_recurring',
+            expect.objectContaining({
+                p_task_id: original.id,
+                p_expected_updated_at: '2026-12-08T12:00:00.123456+00:00',
+                p_rule: expect.objectContaining({
+                    mode: 'fixed',
+                    date_field: 'planned_date',
+                    anchor_date: '2026-12-07',
+                }),
+            }),
+        ]);
+        expect(store.tasks()[0]).toMatchObject({
+            id: original.id,
+            title: original.title,
+            description: original.description,
+            project_id: original.project_id,
+            planned_date: fixedConversionRule.anchorDate,
+            due_date: original.due_date,
+            due_at: original.due_at,
+            planned_position: original.planned_position,
+            recurring_series_id: recurringSeriesId,
+            recurrence_rule_id: recurringRuleId,
+        });
+        expect(update).not.toHaveBeenCalled();
+    });
+
+    it('converts a completion-based task through the same task-level operation contract', async () => {
+        await authenticateApiOnly();
+        const original = createTask({
+            id: conversionTaskId,
+            due_date: '2026-12-08',
+            planned_date: '2026-12-10',
+        });
+        const converted = {
+            ...completionBasedTask(
+                original.id,
+                'pending',
+                0,
+                completionConversionRule.anchorDate,
+                1,
+                null,
+                null,
+            ),
+            due_date: completionConversionRule.anchorDate,
+            planned_date: original.planned_date,
+            created_at: original.created_at,
+            updated_at: '2026-12-08T12:00:01.123456+00:00',
+        } as Task;
+        mockCoherentReadOnce([original]);
+        mockConversionReceipt();
+        mockCoherentReadOnce(
+            [converted],
+            'user-1',
+            completionBasedMetadata([converted], 1, original.id),
+        );
+
+        await store.convertTaskToRecurring(original.id, completionConversionRule);
+
+        expect(rpc.mock.calls.find(([name]) => name === 'convert_task_to_recurring')?.[1]).toMatchObject({
+            p_rule: {
+                mode: 'after_completion',
+                date_field: 'due_date',
+                unfinished_policy: null,
+                weekdays: null,
+            },
+        });
+        expect(store.tasks()[0]).toMatchObject({
+            id: original.id,
+            due_date: '2026-12-08',
+            planned_date: '2026-12-10',
+            recurring_series_id: recurringSeriesId,
+        });
+    });
+
+    it('coalesces duplicate conversions and blocks a concurrent lifecycle action on the same task', async () => {
+        await authenticateApiOnly();
+        const original = createTask({ id: conversionTaskId });
+        const converted = {
+            ...recurringTask('pending', 1),
+            id: original.id,
+            original_scheduled_date: fixedConversionRule.anchorDate,
+            original_available_at: '2026-12-07T05:00:00Z',
+            recurrence_calendar_anchor_date: fixedConversionRule.anchorDate,
+        } as Task;
+        mockCoherentReadOnce([original]);
+        const conversionRpc = pendingRpc();
+        const first = store.convertTaskToRecurring(original.id, fixedConversionRule);
+        const duplicate = store.convertTaskToRecurring(original.id, fixedConversionRule);
+        const conflicting = store.toggleDone(original);
+        await conversionRpc.started;
+
+        await expect(conflicting).rejects.toThrow(
+            'A different recurring operation is already in progress.',
+        );
+        await expect(store.updatePlannedDate(original, '2026-12-12')).rejects.toThrow(
+            'A different recurring operation is already in progress.',
+        );
+        expect(rpc.mock.calls.filter(([name]) => name === 'convert_task_to_recurring')).toHaveLength(1);
+
+        mockCoherentReadOnce([converted], 'user-1', {
+            ...recurringMetadata(converted),
+            rules: [{ ...recurringRule, anchor_date: fixedConversionRule.anchorDate }],
+        });
+        conversionRpc.request.resolve({ data: {
+            task_id: original.id,
+            series_id: recurringSeriesId,
+            rule_id: recurringRuleId,
+            applied_revision: 1,
+            current_series_revision: 1,
+            current_task_revision: 1,
+            current_task_updated_at: '2026-12-08T12:00:01.123456+00:00',
+            refresh_required: true,
+        }, error: null });
+        await Promise.all([first, duplicate]);
+        expect(store.tasks()[0].id).toBe(original.id);
+    });
+
+    it('replays an uncertain conversion with its original timestamp and immutable rule after another device converts', async () => {
+        await authenticateApiOnly();
+        const original = createTask({
+            id: conversionTaskId,
+            updated_at: '2026-12-08T12:00:00.123456+00:00',
+        });
+        const converted = {
+            ...recurringTask('pending', 2),
+            id: original.id,
+            recurrence_revision: 2,
+            original_scheduled_date: fixedConversionRule.anchorDate,
+            original_available_at: '2026-12-07T05:00:00Z',
+            recurrence_calendar_anchor_date: fixedConversionRule.anchorDate,
+        } as Task;
+        const suppliedWeekdays = [1, 5] as (1 | 5)[];
+        const suppliedRule = { ...fixedConversionRule, weekdays: suppliedWeekdays };
+        mockCoherentReadOnce([original]);
+        rpc.mockRejectedValueOnce(new Error('conversion response lost'));
+        mockCoherentReadOnce([converted], 'user-1', {
+            ...recurringMetadata(converted),
+            rules: [{ ...recurringRule, anchor_date: fixedConversionRule.anchorDate }],
+        });
+
+        await expect(store.convertTaskToRecurring(original.id, suppliedRule)).rejects.toThrow(
+            'conversion response lost',
+        );
+        const originalRequest = rpc.mock.calls.find(([name]) => name === 'convert_task_to_recurring')?.[1];
+        expect(originalRequest).toMatchObject({
+            p_task_id: original.id,
+            p_expected_updated_at: original.updated_at,
+            p_rule: { weekdays: [1, 5] },
+        });
+        await expect(
+            store.convertTaskToRecurring(original.id, {
+                ...fixedConversionRule,
+                dateField: 'due_date',
+            }),
+        ).rejects.toThrow('An unresolved recurring operation exists; retry it explicitly first.');
+        suppliedWeekdays.reverse();
+
+        mockCoherentReadOnce([converted], 'user-1', {
+            ...recurringMetadata(converted),
+            rules: [{ ...recurringRule, anchor_date: fixedConversionRule.anchorDate }],
+        });
+        mockConversionReceipt({ current_series_revision: 2, current_task_revision: 2 });
+        mockCoherentReadOnce([converted], 'user-1', {
+            ...recurringMetadata(converted),
+            rules: [{ ...recurringRule, anchor_date: fixedConversionRule.anchorDate }],
+        });
+        await store.retryRecurringTaskConversion(original.id);
+
+        const retriedRequest = rpc.mock.calls.filter(([name]) => name === 'convert_task_to_recurring')[1]?.[1];
+        expect(retriedRequest).toEqual(originalRequest);
+        expect(store.tasks()[0].id).toBe(original.id);
+    });
+
+    it('accepts bounded metadata absence but retains a receipt across contradictory identities and independent refreshes', async () => {
+        await authenticateApiOnly();
+        const original = createTask({ id: conversionTaskId });
+        const converted = {
+            ...recurringTask('pending', 1),
+            id: original.id,
+            original_scheduled_date: fixedConversionRule.anchorDate,
+            original_available_at: '2026-12-07T05:00:00Z',
+            recurrence_calendar_anchor_date: fixedConversionRule.anchorDate,
+        } as Task;
+        const metadata = {
+            ...recurringMetadata(converted),
+            rules: [{ ...recurringRule, anchor_date: fixedConversionRule.anchorDate }],
+        };
+        mockCoherentReadOnce([original]);
+        mockConversionReceipt({
+            series_id: '77777777-7777-4777-8777-777777777777',
+            rule_id: '88888888-8888-4888-8888-888888888888',
+        });
+        mockCoherentReadOnce([converted], 'user-1', metadata);
+        mockCoherentReadOnce([converted], 'user-1', metadata);
+
+        await expect(
+            store.convertTaskToRecurring(original.id, fixedConversionRule),
+        ).rejects.toThrow('The conversion receipt did not match the coherent recurrence snapshot.');
+        const originalRequest = rpc.mock.calls.find(([name]) => name === 'convert_task_to_recurring')?.[1];
+
+        // A later unrelated working-set refresh must not retire a request whose receipt still
+        // conflicts with the relevant identities returned alongside the task.
+        mockCoherentReadOnce([converted], 'user-1', metadata);
+        await store.refreshTasks();
+
+        mockCoherentReadOnce([converted], 'user-1', metadata);
+        mockConversionReceipt();
+        mockCoherentReadOnce([converted], 'user-1', metadata);
+        await store.retryRecurringTaskConversion(original.id);
+
+        const replay = rpc.mock.calls.filter(([name]) => name === 'convert_task_to_recurring')[1]?.[1];
+        expect(replay).toEqual(originalRequest);
+        expect(store.tasks()[0].id).toBe(original.id);
+    });
+
+    it('accepts a conversion receipt when archived task and bounded recurrence metadata are absent', async () => {
+        await authenticateApiOnly();
+        const original = createTask({ id: conversionTaskId });
+        mockCoherentReadOnce([original]);
+        mockConversionReceipt();
+        mockCoherentReadOnce([]);
+
+        await expect(
+            store.convertTaskToRecurring(original.id, fixedConversionRule),
+        ).resolves.toBeUndefined();
+
+        expect(store.tasks()).toEqual([]);
+        expect(store.recurrenceServerSnapshot()).toMatchObject({
+            tasks: [],
+            series: [],
+            rules: [],
+            materializedSlots: [],
+        });
+    });
+
+    it('rejects an explicit conversion retry when another device changed the still-ordinary task token', async () => {
+        await authenticateApiOnly();
+        const original = createTask({
+            id: conversionTaskId,
+            updated_at: '2026-12-08T12:00:00.123456+00:00',
+        });
+        const changed = { ...original, title: 'Edited elsewhere', updated_at: '2026-12-08T12:01:00.654321+00:00' };
+        mockCoherentReadOnce([original]);
+        rpc.mockRejectedValueOnce(new Error('conversion response lost'));
+        mockCoherentReadOnce([changed]);
+
+        await expect(store.convertTaskToRecurring(original.id, fixedConversionRule)).rejects.toThrow(
+            'conversion response lost',
+        );
+        const originalRequest = rpc.mock.calls.find(([name]) => name === 'convert_task_to_recurring')?.[1];
+
+        mockCoherentReadOnce([changed]);
+        rpc.mockResolvedValueOnce({
+            data: null,
+            error: { code: '40001', message: 'Task changed; refresh before converting' },
+        });
+        mockCoherentReadOnce([changed]);
+        await expect(store.retryRecurringTaskConversion(original.id)).rejects.toThrow(
+            'Task changed; refresh before converting',
+        );
+
+        const replay = rpc.mock.calls.filter(([name]) => name === 'convert_task_to_recurring')[1]?.[1];
+        expect(replay).toEqual(originalRequest);
+        expect(replay).toMatchObject({ p_expected_updated_at: original.updated_at });
+    });
+
+    it('preserves an unrelated pending content edit through conversion snapshot reconciliation', async () => {
+        await authenticateApiOnly();
+        const original = createTask({ id: conversionTaskId });
+        const unrelated = createTask({ id: 'unrelated-conversion-task', title: 'Server title' });
+        const converted = {
+            ...recurringTask('pending', 1),
+            id: original.id,
+            original_scheduled_date: fixedConversionRule.anchorDate,
+            original_available_at: '2026-12-07T05:00:00Z',
+            recurrence_calendar_anchor_date: fixedConversionRule.anchorDate,
+        } as Task;
+        store.tasks.set([original, unrelated]);
+        const save = deferred<{ data: { title: string; description: null }; error: null }>();
+        single.mockReturnValueOnce(save.promise);
+        const editing = store.updateContent(unrelated, { title: 'Local edit', description: null });
+        await vi.waitFor(() => expect(store.tasks()[1].title).toBe('Local edit'));
+        mockCoherentReadOnce([original, unrelated]);
+        mockConversionReceipt();
+        mockCoherentReadOnce([converted, unrelated], 'user-1', {
+            ...recurringMetadata(converted),
+            rules: [{ ...recurringRule, anchor_date: fixedConversionRule.anchorDate }],
+        });
+
+        await store.convertTaskToRecurring(original.id, fixedConversionRule);
+
+        expect(store.tasks()[0].id).toBe(original.id);
+        expect(store.tasks()[1].title).toBe('Local edit');
+        save.resolve({ data: { title: 'Local edit', description: null }, error: null });
+        await editing;
+    });
+
+    it('recovers a conversion acknowledgement after its post-mutation snapshot is superseded', async () => {
+        await authenticateApiOnly();
+        const original = createTask({ id: conversionTaskId });
+        const converted = {
+            ...recurringTask('pending', 1),
+            id: original.id,
+            original_scheduled_date: fixedConversionRule.anchorDate,
+            original_available_at: '2026-12-07T05:00:00Z',
+            recurrence_calendar_anchor_date: fixedConversionRule.anchorDate,
+        } as Task;
+        mockCoherentReadOnce([original]);
+        mockConversionReceipt();
+        const postMutationRead = pendingRpc();
+        const conversion = store.convertTaskToRecurring(original.id, fixedConversionRule);
+        await postMutationRead.started;
+
+        const newerRead = pendingRpc();
+        const refresh = store.refreshTasks();
+        await newerRead.started;
+        const recoveryRead = pendingRpc();
+        newerRead.request.resolve({ data: null, error: new Error('newer read failed') });
+        await expect(refresh).rejects.toThrow('newer read failed');
+        postMutationRead.request.resolve({
+            data: coherentResponse([converted], 'user-1', {
+                ...recurringMetadata(converted),
+                rules: [{ ...recurringRule, anchor_date: fixedConversionRule.anchorDate }],
+            }),
+            error: null,
+        });
+        await recoveryRead.started;
+        recoveryRead.request.resolve({
+            data: coherentResponse([converted], 'user-1', {
+                ...recurringMetadata(converted),
+                rules: [{ ...recurringRule, anchor_date: fixedConversionRule.anchorDate }],
+            }),
+            error: null,
+        });
+        await conversion;
+
+        expect(store.tasks()[0].id).toBe(original.id);
+        expect(rpc.mock.calls.filter(([name]) => name === 'convert_task_to_recurring')).toHaveLength(1);
+    });
+
+    it('does not publish a late conversion receipt after logout and account switch', async () => {
+        await authenticateApiOnly();
+        const original = createTask({ id: conversionTaskId });
+        mockCoherentReadOnce([original]);
+        const conversionRpc = pendingRpc();
+        const conversion = store.convertTaskToRecurring(original.id, fixedConversionRule);
+        await conversionRpc.started;
+
+        mockCoherentReadOnce([], 'user-2');
+        userId.set('user-2');
+        TestBed.tick();
+        await vi.waitFor(() => expect(store.recurrenceServerSnapshot()?.ownerId).toBe('user-2'));
+        conversionRpc.request.resolve({
+            data: {
+                task_id: original.id,
+                series_id: recurringSeriesId,
+                rule_id: recurringRuleId,
+                applied_revision: 1,
+                current_series_revision: 1,
+                current_task_revision: 1,
+                current_task_updated_at: '2026-12-08T12:00:01.123456+00:00',
+                refresh_required: true,
+            },
+            error: null,
+        });
+        await expect(conversion).rejects.toThrow('Mutation cancelled: session changed');
+
+        expect(store.tasks()).toEqual([]);
+        expect(store.recurrenceServerSnapshot()?.ownerId).toBe('user-2');
+    });
+
+    it('does not publish an old conversion reconciliation after same-account reauthentication', async () => {
+        await authenticateApiOnly();
+        const original = createTask({ id: conversionTaskId });
+        mockCoherentReadOnce([original]);
+        mockConversionReceipt();
+        const reconciliationRead = pendingRpc();
+        const conversion = store.convertTaskToRecurring(original.id, fixedConversionRule);
+        await reconciliationRead.started;
+
+        mockCoherentReadOnce([], 'user-1');
+        userId.set(null);
+        TestBed.tick();
+        userId.set('user-1');
+        TestBed.tick();
+        await vi.waitFor(() => expect(store.recurrenceServerSnapshot()?.ownerId).toBe('user-1'));
+
+        reconciliationRead.request.resolve({
+            data: coherentResponse([], 'user-1'),
+            error: null,
+        });
+        await expect(conversion).rejects.toThrow('coherent refresh was superseded');
+        expect(store.tasks()).toEqual([]);
+    });
+
+    it('keeps conversion disabled unless the recurrence reader is enabled in API-only mode', async () => {
+        await authenticateForCreation();
+        const ordinary = createTask({ id: conversionTaskId });
+
+        await expect(
+            store.convertTaskToRecurring(ordinary.id, fixedConversionRule),
+        ).rejects.toThrow('Recurring task conversion is disabled.');
+        TestBed.inject(TASK_SYNC_CONFIG).recurrenceReadEnabled = true;
+        await expect(
+            store.convertTaskToRecurring(ordinary.id, fixedConversionRule),
+        ).rejects.toThrow('Recurring task conversion requires API-only synchronization.');
+
+        expect(rpc).not.toHaveBeenCalled();
+        expect(update).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['completed', { is_done: true, status: 'done' as const, completed_at: '2026-12-08T12:00:00Z' }],
+        ['cancelled', { is_done: false, status: 'cancelled' as const }],
+    ])('preserves database conversion eligibility for %s tasks', async (_label, overrides) => {
+        await authenticateApiOnly();
+        const ineligible = createTask({ id: conversionTaskId, ...overrides });
+        mockCoherentReadOnce([ineligible]);
+
+        await expect(
+            store.convertTaskToRecurring(ineligible.id, fixedConversionRule),
+        ).rejects.toThrow('Only active incomplete tasks can be converted.');
+
+        expect(rpc.mock.calls.some(([name]) => name === 'convert_task_to_recurring')).toBe(false);
+        expect(update).not.toHaveBeenCalled();
+    });
+
+    it('recovers an acknowledged conversion when the first post-mutation read fails', async () => {
+        await authenticateApiOnly();
+        const original = createTask({ id: conversionTaskId });
+        const converted = {
+            ...recurringTask('pending', 1),
+            id: original.id,
+            original_scheduled_date: fixedConversionRule.anchorDate,
+            original_available_at: '2026-12-07T05:00:00Z',
+            recurrence_calendar_anchor_date: fixedConversionRule.anchorDate,
+        } as Task;
+        mockCoherentReadOnce([original]);
+        mockConversionReceipt();
+        rpc.mockResolvedValueOnce({ data: null, error: new Error('first read failed') });
+        mockCoherentReadOnce([converted], 'user-1', {
+            ...recurringMetadata(converted),
+            rules: [{ ...recurringRule, anchor_date: fixedConversionRule.anchorDate }],
+        });
+
+        await store.convertTaskToRecurring(original.id, fixedConversionRule);
+
+        expect(store.tasks()[0].id).toBe(original.id);
+        expect(store.recurrenceServerSnapshot()?.tasks[0]).toMatchObject({
+            recurring_series_id: recurringSeriesId,
+        });
     });
 
     it('requires explicit Keep confirmation and sends the confirmed date with a new request identity', async () => {
