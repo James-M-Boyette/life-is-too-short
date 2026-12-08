@@ -24,6 +24,7 @@ import {
 } from '@/features/tasks/recurrence/recurrence-conversion.model';
 import {
     canonicalizeRecurringTaskConversionRule,
+    canonicalizeRecurringTaskRuleDefinition,
     convertTaskToRecurring,
 } from '@/features/tasks/recurrence/recurrence-conversion.queries';
 import {
@@ -1716,11 +1717,11 @@ export class TasksStore {
         const canonicalRule =
             retryRequest?.rule ??
             (ruleInput?.mode === 'fixed'
-                ? (canonicalizeRecurringTaskConversionRule(
+                ? (canonicalizeRecurringTaskRuleDefinition(
                       ruleInput,
                   ) as CanonicalFixedRecurringRule)
                 : ruleInput?.mode === 'after_completion'
-                  ? (canonicalizeRecurringTaskConversionRule(
+                  ? (canonicalizeRecurringTaskRuleDefinition(
                         ruleInput,
                     ) as CanonicalCompletionRecurringRule)
                   : null);
@@ -2798,7 +2799,6 @@ export class TasksStore {
             head.recurring_series_id !== series.id ||
             head.recurrence_outcome !== 'pending' ||
             head.recurrence_advanced_at !== null ||
-            head.generated_from_task_id !== null ||
             snapshot.tasks.some(
                 (candidate) =>
                     (candidate as Partial<RecurringTask>).generated_from_task_id === head.id,

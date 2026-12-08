@@ -760,10 +760,80 @@ describe('TasksStore', () => {
         expect(update).not.toHaveBeenCalled();
     });
 
-    it('revises a completion rule prospectively without changing its pending advancing head', async () => {
+    it('allows a fixed revision anchor before its selected first-occurrence weekday', async () => {
         await authenticateApiOnly();
-        const head = completionBasedTask(recurringTaskId, 'pending', 0, '2026-12-08', 5);
-        const before = completionBasedMetadata([head], 4, head.id);
+        const existingTask = recurringTask('pending');
+        const thursdayRule = {
+            ...fixedConversionRule,
+            weekdays: [4] as const,
+        };
+        const firstOccurrenceDate = '2026-12-10';
+        const afterSeries = {
+            ...recurringSeries,
+            current_rule_id: revisedRuleId,
+            generation_revision: 5,
+        };
+        const newRule = {
+            ...recurringRule,
+            id: revisedRuleId,
+            version_no: 2,
+            frequency: 'week',
+            interval: 2,
+            weekdays: [4],
+            anchor_date: thursdayRule.anchorDate,
+            generation_from: '2026-12-08T12:00:00.123456+00:00',
+        };
+        mockCoherentReadOnce([existingTask], 'user-1', recurringMetadata(existingTask));
+        mockRuleRevisionReceipt({
+            operation: 'revise_fixed',
+            expectedSeriesRevision: 4,
+            firstOccurrenceDate,
+        });
+        mockCoherentReadOnce([existingTask], 'user-1', {
+            series: [afterSeries],
+            rules: [recurringRule, newRule],
+            slots: recurringMetadata(existingTask).slots,
+        });
+
+        await store.reviseFixedRecurringRule(recurringSeriesId, firstOccurrenceDate, thursdayRule);
+
+        expect(rpc.mock.calls.find(([name]) => name === 'revise_recurring_rule')?.[1]).toMatchObject(
+            {
+                p_first_occurrence_date: firstOccurrenceDate,
+                p_rule: {
+                    frequency: 'week',
+                    interval: 2,
+                    weekdays: [4],
+                    anchor_date: '2026-12-07',
+                },
+            },
+        );
+        expect(store.tasks()[0]).toEqual(existingTask);
+    });
+
+    it('revises a completion rule with a generated pending head without changing its chain', async () => {
+        await authenticateApiOnly();
+        const predecessorId = '77777777-7777-4777-8777-777777777777';
+        const headId = '88888888-8888-4888-8888-888888888888';
+        const predecessor = completionBasedTask(
+            predecessorId,
+            'completed',
+            0,
+            '2026-12-08',
+            6,
+            '2026-12-08T12:00:00Z',
+        );
+        const head = completionBasedTask(
+            headId,
+            'pending',
+            1,
+            '2026-12-09',
+            5,
+            null,
+            predecessorId,
+        );
+        const chain = [predecessor, head];
+        const before = completionBasedMetadata(chain, 4, head.id);
         const afterSeries = {
             ...before.series[0],
             current_rule_id: revisedRuleId,
@@ -780,9 +850,9 @@ describe('TasksStore', () => {
             timezone: completionConversionRule.timeZone,
             generation_from: '2026-12-08T12:00:00.123456+00:00',
         };
-        mockCoherentReadOnce([head], 'user-1', before);
+        mockCoherentReadOnce(chain, 'user-1', before);
         mockRuleRevisionReceipt({ operation: 'revise_completion', expectedSeriesRevision: 4 });
-        mockCoherentReadOnce([head], 'user-1', {
+        mockCoherentReadOnce(chain, 'user-1', {
             series: [afterSeries],
             rules: [before.rules[0], newRule],
             slots: before.slots,
@@ -803,7 +873,21 @@ describe('TasksStore', () => {
             },
         });
         expect(call?.[1]).not.toHaveProperty('p_first_occurrence_date');
-        expect(store.tasks()[0]).toEqual(head);
+        expect(store.tasks()).toEqual(chain);
+        expect(
+            store
+                .tasks()
+                .map((task) => (task as Task & { recurrence_rule_id: string }).recurrence_rule_id),
+        ).toEqual([recurringRuleId, recurringRuleId]);
+        expect(store.tasks()[0]).toMatchObject({
+            recurrence_outcome: 'completed',
+            recurrence_advanced_at: '2026-12-08T12:00:00Z',
+        });
+        expect(store.tasks()[1]).toMatchObject({
+            recurrence_outcome: 'pending',
+            recurrence_advanced_at: null,
+            generated_from_task_id: predecessorId,
+        });
         expect(store.recurrenceServerSnapshot()?.series[0]).toMatchObject({
             advancing_task_id: head.id,
             current_rule_id: revisedRuleId,
@@ -875,6 +959,23 @@ describe('TasksStore', () => {
         await expect(
             store.reviseCompletionRecurringRule(recurringSeriesId, completionConversionRule),
         ).rejects.toThrow('A valid pending advancing head is required to revise this series.');
+
+        const completedHead = completionBasedTask(
+            recurringTaskId,
+            'completed',
+            0,
+            '2026-12-08',
+            6,
+            '2026-12-08T12:00:00Z',
+        );
+        mockCoherentReadOnce(
+            [completedHead],
+            'user-1',
+            completionBasedMetadata([completedHead], 4, completedHead.id),
+        );
+        await expect(
+            store.reviseCompletionRecurringRule(recurringSeriesId, completionConversionRule),
+        ).rejects.toThrow('Inconsistent recurrence snapshot: series');
         expect(
             rpc.mock.calls.some(([name]) => name === 'revise_completion_recurring_rule'),
         ).toBe(false);

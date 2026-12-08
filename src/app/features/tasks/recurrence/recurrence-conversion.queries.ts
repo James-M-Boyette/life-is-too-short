@@ -30,8 +30,8 @@ function isoWeekday(date: string): IsoWeekday {
     return (weekday === 0 ? 7 : weekday) as IsoWeekday;
 }
 
-/** Validates and snapshots a caller's rule into the exact canonical JSON sent to PostgreSQL. */
-export function canonicalizeRecurringTaskConversionRule(
+/** Validates shared rule structure and snapshots the exact canonical rule for a revision. */
+export function canonicalizeRecurringTaskRuleDefinition(
     input: RecurringTaskConversionRule,
 ): CanonicalRecurringTaskConversionRule {
     if (!input || typeof input !== 'object') {
@@ -95,9 +95,6 @@ export function canonicalizeRecurringTaskConversionRule(
         ) {
             throw new Error('Selected weekdays require unique fixed weekly recurrence days');
         }
-        if (!providedWeekdays.includes(isoWeekday(input.anchorDate))) {
-            throw new Error('The recurrence anchor must match a selected weekday');
-        }
         weekdays = Object.freeze([...providedWeekdays].sort((left, right) => left - right));
     }
 
@@ -120,6 +117,21 @@ export function canonicalizeRecurringTaskConversionRule(
         timeZone: input.timeZone,
         unfinishedPolicy,
     });
+}
+
+/** Conversion anchors identify the initial occurrence, so weekly anchors must be selected. */
+export function canonicalizeRecurringTaskConversionRule(
+    input: RecurringTaskConversionRule,
+): CanonicalRecurringTaskConversionRule {
+    const rule = canonicalizeRecurringTaskRuleDefinition(input);
+    if (
+        rule.mode === 'fixed' &&
+        rule.weekdays !== null &&
+        !rule.weekdays.includes(isoWeekday(rule.anchorDate))
+    ) {
+        throw new Error('The recurrence anchor must match a selected weekday');
+    }
+    return rule;
 }
 
 function uuid(value: unknown, field: string): string {
