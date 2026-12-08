@@ -1,16 +1,18 @@
 # Recurring tasks — incremental implementation plan
 
-Design-only plan, December 2, 2026, main `a230908`. Read the [product specification](recurring-tasks-spec.md) and [architecture](recurring-tasks-architecture.md) first. No phase is authorized for execution by this document; implementation and hosted deployment require their own approvals.
+Implementation plan, originally drafted December 2, 2026, main `a230908`; updated December 7 against main `2f396f0` after PR #123. Read the [product specification](recurring-tasks-spec.md) and [architecture](recurring-tasks-architecture.md) for contracts. Phases 1–6B4B.1 are implemented and locally verified as documented below and in the linked reports. Hosted deployment, client RPC activation, job scheduling, and the remaining frontend phases retain separate gates.
 
 ## Review gate and first slice
 
 **Phase 1 implementation, December 3, 2026:** the pure date evaluator and disposable PostgreSQL golden comparison are implemented for review. D1/D2 and the date portion of D3 were approved separately. See [contracts, results and remaining persistence gates](../verification/recurring-tasks-date-engine.md). No UI, persistence or deployment is enabled; the remaining phases below still require authorization.
 
-**Phase 2 implementation, December 3, 2026:** the inactive additive schema, owner/lineage constraints, direct-write guards and boundary resolver are implemented and locally tested. See [verification and limits](../verification/recurring-tasks-schema.md). No lifecycle RPC is callable. Later restoration UI must show the approved dismissible information **after success**, explaining that other occurrences and the schedule remain unchanged; do not add a pre-restoration confirmation or a preferences system in this phase.
+**Phase 2 implementation, December 3, 2026:** the additive schema, owner/lineage constraints, direct-write guards and boundary resolver are implemented and locally tested. See [verification and limits](../verification/recurring-tasks-schema.md). Lifecycle RPCs remain ungranted to API roles. Later restoration UI must show the approved dismissible information **after success**, explaining that other occurrences and the schedule remain unchanged; do not add a pre-restoration confirmation or a preferences system in this phase.
 
-Apply the accepted D1 (Planned/Due mapping), D2 (calendar clamping), D3 date and successor-preserving restoration contracts when reviewing persistence. Resolve remaining occurrence-only rescheduling override and pause/end details before locking those lifecycle contracts. Preset defaults, proposed initial mode-edit limitations and beta limits still need their appropriate review. These are narrow product decisions, not an invitation to reopen the architecture audit.
+**Phases 3–6B4B.1 implementation, December 3–7, 2026:** conversion, outcomes, rescheduling, bounded reconciliation, pause/end, prospective fixed/completion rule editing, and fixed/completion Resume are implemented in additive migrations and locally verified. The latest [completion-based Resume report](../verification/recurring-tasks-completion-resume.md) supersedes earlier phase reports for the final installed migration stack. The [backend acceptance/readiness review](../verification/recurring-tasks-backend-acceptance.md) records integration gaps and release limits. No projections, exact-slot ensure RPC, recurrence-aware client, hosted deployment, or job activation is included.
 
-**First proposed implementation:** a pure recurrence-date evaluator and deterministic golden cases, with matching disposable PostgreSQL evaluation tests. Prove anchors, interval/weekday calculation, local dates, end bounds and frozen next-slot boundaries before adding UI or a production migration. Do not begin by adding fields to Add Task.
+Apply the accepted D1 (Planned/Due mapping), D2 (calendar clamping), D3 date and successor-preserving restoration contracts when reviewing persistence. The following design notes describe the original review gates; later implementation/verification reports record the resolved occurrence-only rescheduling override and pause/end contracts. Preset defaults, mode-edit limitations and beta limits remain bounded product questions for the UI/release work. Do not reopen settled architecture decisions without evidence of a conflict.
+
+**Historical first implementation proposal:** a pure recurrence-date evaluator and deterministic golden cases, with matching disposable PostgreSQL evaluation tests. That slice is complete; see the Phase 1 report. Prove date contracts before adding UI or a production migration. Do not add recurrence fields to Add Task.
 
 ## Small implementation phases
 
@@ -106,8 +108,8 @@ Keep beta limits explicit and adjustable only through trusted configuration. Rep
 7. Separately approve job installation and RPC/UI activation after synthetic staging functional/security acceptance. Verify closed-app reconciliation and multiple devices in API-only mode. UI hiding is not server authorization.
 8. Rollback first disables new conversions/series edits and pauses the server worker through separately approved operations; retain rows/rules/receipts. A compatible read/occurrence-management client must remain available. Reverting to a pre-recurrence client cannot safely manage existing series. Do not drop columns, restore over newer writes, rewrite history or enable raw Realtime as a rollback.
 
-## Design completion criteria
+## Historical design-slice completion criteria
 
-This phase delivers only these three documents. Review source links, consistency between tables/UX/test outcomes, limits and unresolved choices; run git diff --check. No application test/build is required for prose-only work. No SQL, runtime code, credentials, hosted settings, migration ledger or feature priorities change.
+The original December 2 design assignment delivered only its three documents. Its source-link and consistency review did not authorize SQL, runtime code, credentials, hosted settings, migration-ledger changes, or feature-priority changes. This historical gate is complete and does not replace the current implementation and release gates above.
 
-Next action after review is authorization for the date-engine/golden-case slice, not immediate schema deployment or a larger architecture refactor.
+Historical December 2 design-review gate: authorize the date-engine/golden-case slice before implementation. This gate has been completed and is superseded by the phase reports above. The next planned implementation slice is Phase 7, TasksStore read/write integration, subject to the review and release gates in the current backend-readiness report; do not treat this plan as authorization for hosted installation or activation.
