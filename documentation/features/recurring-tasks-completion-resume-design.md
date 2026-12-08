@@ -4,6 +4,8 @@ December 7, 2026. Main `092d245`, after PR #121 merged. Branch `codex/recurring-
 
 **Design/source audit only:** no SQL, frontend, worker, RPC grants, hosted access or runtime configuration changes. The [product specification](recurring-tasks-spec.md#completion-based-resume--owner-approved-provisional-contract) records the owner's approved immediate-activation decision. Technical recommendations below require implementation review in Phase 6B4B. This document refines the older [architecture](recurring-tasks-architecture.md) and [implementation plan](recurring-tasks-implementation-plan.md) where noted; it does not authorize implementation.
 
+**Phase 6B4B update, December 7, 2026:** the reviewed design was merged in PR #122 (`159eaf7`). The [implementation verification](../verification/recurring-tasks-completion-resume.md) records local tests, the approved today/future restart policy, and the narrow durable-origin refinement below. Original source findings describe the pre-implementation baseline; this update does not authorize hosted deployment or client activation.
+
 ## 1. Current source findings
 
 | Source and exact object | Finding |
@@ -64,6 +66,10 @@ For B require: explicitly NULL head; non-null last-generated rule/index resolvin
 
 These are structural guarantees within the trusted database-write model, not detection of arbitrary privileged forgery. Missing legacy markers/cursors or unverifiable manual imports require separately reviewed repair. Ordinary receipt retention must not be the sole authority: pruning an acknowledgement cannot erase a handled marker or manufacture exhaustion.
 
+**Phase 6B4B.1 review correction:** the owned last-generated slot must be the greatest **materialized** `(rule.version_no, task.recurrence_index)` pair in the series, for both retained and headless Resume. Do not compare nominal/current task dates, and do not require the cursor rule to equal current_rule_id: prospective edits and retained-head Resume create newer rules without tasks. The schema makes version/slot identity unique and immutable; authorized rule creation uses max(version_no)+1 under the series lock, while advancement uses the current rule and max(index)+1. Conversion starts at version 1/slot 0; intentional restart materializes slot 0 of a new version. Thus early completion may move calendar dates backward without reversing materialization order.
+
+A headless witness must also be unconsumed by any permanent restart origin. The private origin table has a unique handled_witness_id as independent database protection. Its insert policy requires the witness to be the latest materialized task and the new root rule to follow the witness rule; historical validation checks that strict witness-to-root version ordering as well. These constraints remain valid after receipt pruning. The original 9cc98a9 validator lacked the latest/consumption checks; a trusted cursor rewind reproduced an extra restart both with receipts and after pruning. See the [follow-up verification](../verification/recurring-tasks-completion-resume.md#phase-6b4b1--historical-witness-hardening) for corrected evidence. No general graph validator or public property is added.
+
 ## 4. Dates and affinity
 
 Reuse normalize_completion_revision: explicit after_completion definition, positive daily/weekly/monthly/yearly interval, IANA zone, Planned/Due and optional inclusive end; no selected weekdays or unfinished policy.
@@ -72,7 +78,7 @@ For A, validate the supplied prospective anchor against the unchanged original n
 
 For B, require a real finite restart civil date in the new zone, within the inclusive end. Recommend a fresh anchor equal to that date; explicit compatible retained month/year affinity remains allowed (January 31 affinity with February 28 restart, for example). Root and rule anchors agree. Validate compatibility independently of whether a later successor would exhaust the range.
 
-**Date-policy recommendation requiring product review:** today or future in the new timezone, checked after locking. Approval requires an explicit date but did not expressly settle backdated restarts. No date is silently invented. This is the focused open question, not a reason to reopen immediate activation.
+**Owner-approved Phase 6B4B date policy:** newly created restarts must be today or future in the new rule's timezone, checked against the authoritative post-lock server cutoff. Reject past dates and invent no date. This deliberately provisional restriction will be reassessed during post-recurring-tasks UI/UX refinement. It does not restrict an existing overdue retained head or change occurrence rescheduling.
 
 Rule generation_from is the cutoff; root original_available_at is resolve_boundary(restart_date, zone), possibly later. Existing outcome applicability uses the post-lock cutoff, not task availability, so early completion works unchanged. completed_at still comes from statement_timestamp, not commit time, a forced activation time or the client. Preserve that distinction for a statement that began before waiting. Skip uses original nominal date, independently of current rescheduling. Existing task timezone provenance stays attached to its old rule.
 
@@ -80,11 +86,11 @@ Rule generation_from is the cutoff; root original_available_at is resolve_bounda
 
 Recommend an intentional new root in the same series: server UUID, new rule, slot 0, NULL generated_from_task_id; Pending/todo, false is_done/Keep override, revision 1, NULL completion/outcome timestamps, handled marker, expiry and policy. Preserve every older occurrence and marker.
 
-Existing nullable lineage and owned slot/head FKs represent this without a new table/column. An after_completion root at version 1 is conversion; a later-version root/slot 0 is explicitly authorized restart. A normal successor at a later version's slot 0 still has a predecessor. The new constructor must enforce the distinction. Record original classification, prior witness and created task ID in the Resume acknowledgement, not as a substitute for immutable provenance.
+Existing nullable lineage and owned slot/head FKs represent the task itself without new task/series columns. An after_completion root at version 1 is conversion; a later-version root/slot 0 is explicitly authorized restart. A normal successor at a later version's slot 0 still has a predecessor. The new constructor must enforce the distinction. Record original classification, prior witness and created task ID in the Resume acknowledgement, not as a substitute for immutable provenance.
 
-A separate restart-lineage table is unnecessary unless later analytics require independent chain metadata. Linking a consumed predecessor is rejected: it can collide with successor uniqueness and falsely describe a manual restart as ordinary advancement, even if that predecessor currently has no child.
+**Phase 6B4B integrity refinement:** the implementation adds one private append-only completion_restart_origins registry. The final requirement explicitly distinguishes authorized later roots from unexplained roots even after retry receipts are pruned; version/slot/NULL predecessor alone cannot supply that proof. Each certificate binds the new task, series, rule, owner, request, handled prior witness and activation cutoff through owned FKs, constrained insertion and immutable history. It survives receipt pruning and cascades with the account; no generic lineage framework or analytics subsystem is added. Linking the consumed predecessor remains rejected: it can collide with successor uniqueness and falsely describe an intentional restart as normal advancement.
 
-Before implementation accepts this representation, audit unexplained existing later-version completion roots and contradictory metadata; abort rather than adopt or repair them. Receipts remain bounded acknowledgements, not an event log. Future pruning must retain idempotency within its approved window and stale-revision safety afterward; permanent per-restart request auditing would be a separate requirement. No receipt pruning is implemented in the inspected recurrence migrations; the architecture's proposed seven-day retention remains later operational work. No retention job is added.
+Before implementation accepts this representation, audit unexplained existing later-version completion roots and contradictory metadata; abort rather than adopt or repair them. Receipts remain bounded acknowledgements, not an event log. Future pruning must retain idempotency within its approved window and stale-revision safety afterward; the narrow durable origin certificate is independent of those acknowledgements. No receipt pruning is implemented in the inspected recurrence migrations; the architecture's proposed seven-day retention remains later operational work. No retention job is added.
 
 ## 6. Proposed RPC and receipt contract
 
@@ -149,7 +155,7 @@ Public wrapper: SECURITY DEFINER owned by this role, empty search_path, row_secu
 
 ## 9. Required additive changes
 
-One new migration, no historical edits: role, owned policies, closed public/private functions and narrowly isolated root INSERT guard delta. No new data column/table currently appears necessary; verify existing FK/constraint/cascade behavior before finalizing that choice. Abort unexpected collisions or inconsistent legacy data instead of repairing it in installation.
+One new migration, no historical edits: role, owned policies, closed public/private functions, the narrow permanent origin registry described in section 5, and an isolated root INSERT guard delta. No task/series columns are added. Abort unexpected collisions or inconsistent legacy data instead of repairing it in installation.
 
 Reuse completion normalization/evaluation and outcome applicability unchanged. Compare the replacement guard against the final Phase 5 body and demonstrate only the authorized INSERT delta. Keep fixed Resume/completion-edit signatures, completed_at trigger, delete_project, worker budgets and API-only configuration unchanged. No extra states, activation flags, generic command framework, worker/RPC activation or frontend implementation.
 
@@ -198,18 +204,18 @@ Proposed disposable PostgreSQL 17.6/17.11 plus actual local Supabase tests, synt
 
 Extend the existing [native harness](../../scripts/test-recurring-conversion-supabase.mjs) with a completion-Resume mode installing exact full-chain bytes before all API cases. Use real GoTrue sessions, PostgREST schema reload/authoritative reads, closed-grant assertions before disposable activation, A/B/anonymous clients and owned-stack cleanup. No hosted tests/accounts, cron, Realtime or frontend activation. Backend acceptance cannot certify browser/device UX.
 
-## 12. Open question and Phase 6B4B sequence
+## 12. Resolved policy and Phase 6B4B sequence
 
-Immediate activation and the two preservation/early-completion scenarios are **owner-approved for the initial implementation**, deliberately provisional for later practical usability reassessment. Root representation, dedicated role, expected-head parameter, structural classification and Paused-only workflow are technical recommendations for this review, not implemented guarantees or separately approved product claims.
+Immediate activation and the two preservation/early-completion scenarios are **owner-approved for the initial implementation**, deliberately provisional for later practical usability reassessment. Root representation, dedicated role, expected-head parameter, structural classification and Paused-only workflow were technical recommendations in the 6B4A review. Phase 6B4B implements them with the durable-origin refinement documented above; local verification is separate from product usability and hosted deployment approval.
 
-**One product question:** may an intentional restart be backdated? Recommend today/future only in the chosen timezone initially. The latest approval requires an explicit date but does not expressly settle past-date entry. Resolve that validation policy before coding 6B4B, without reopening activation or adding scheduling infrastructure. Future scheduled reactivation, other restart UX and independent restart analytics can safely wait.
+**Resolved in the Phase 6B4B assignment:** newly created restart occurrences must be today/future in the chosen timezone at the post-lock cutoff. Immediate activation and this date restriction remain provisional for usability reassessment. Future scheduled reactivation, other restart UX and independent restart analytics can safely wait.
 
 After review:
 
-1. Resolve date validation and approve eligibility/provenance/authority; define deterministic A/B/corruption fixtures first.
+1. Apply the approved date policy and reviewed eligibility/provenance/authority; define deterministic A/B/corruption fixtures first.
 2. Add one migration with dedicated actor, strict root constructor and closed RPCs; preserve historical files and guard branches. Rehearse native non-superuser ownership transfer.
 3. Implement receipt replay, series-first A flow and affinity validation, then explicit B root/final pointers. No task rewriting or catch-up loop.
 4. Run injected failures, meaningful independent-transaction races, consolidated final-stack regressions on both PostgreSQL versions and native acceptance. Independently review effective grants, guard delta, counts and cleanup.
 5. Commit a focused implementation/report for review. Hosted installation, RPC/UI/job activation need separate authorization; production remains API-only and Broadcast deferred.
 
-Only documentation/source review and link/diff checks are performed in 6B4A. No proposed-operation tests have run because it does not exist. Independent database/security review is required before deployment. This design does not authorize the next phase.
+Phase 6B4A performed documentation/source review and link/diff checks only. Phase 6B4B implementation and actual local test results are recorded separately in its verification report. Independent database/security review is required before deployment. This design does not authorize the next phase.
