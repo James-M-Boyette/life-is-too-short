@@ -1,6 +1,6 @@
 # Product Roadmap — Life Is Too Short
 
-*Reviewed December 2, 2026 against main `5beb574` (PR #104 merged). This is intended sequencing, not a fixed schedule or list of missing features.*
+*Reviewed December 7, 2026 against updated main `d9e0d34`, with unmerged Phase 7B.2 source status noted below. This is intended sequencing, not a fixed schedule or list of missing features.*
 
 ## Completed code foundation (merged, acceptance still ongoing)
 
@@ -48,7 +48,7 @@ Continue project/task affordances, navigation, quick capture, useful keyboard in
 
 The date engine, additive schema, conversion/outcomes/rescheduling, bounded reconciliation, pause/end, rule revisions, and fixed/completion-based Resume are implemented on main through Phase 6B4B.1. Disposable PostgreSQL 17.11/17.6 and native local Supabase verification is recorded; this does not establish hosted installation, activation, or UI acceptance. [Backend acceptance and integration readiness](../verification/recurring-tasks-backend-acceptance.md)
 
-Phase 7A defines opt-in recurrence models and owner-scoped read-query contracts; the existing TasksStore read lifecycle remains unchanged. The unmerged Phase 7B.1 branch implements a closed coherent owner-authorized read RPC and local acceptance. Phase 7B.2 should integrate that contract while retaining store guarantees; projection enumeration and exact-slot materialization remain separate backend/client slices. Archive-aware Missed/Skipped presentation remains outstanding. Keep RPC grants closed and production API-only until integration and separate release gates are accepted. [Phase 7A report](../verification/recurring-tasks-read-contracts.md), [Phase 7B.1 report](../verification/recurring-tasks-coherent-read.md). The second UI/UX assessment, Habit Tracker, and later planning evaluation remain sequenced after recurrence.
+Phase 7A defines the recurrence read models and query contracts; Phase 7B.1's coherent owner-authorized read migration is on main with client execution still closed. The unmerged Phase 7B.2 branch integrates the RPC into TasksStore behind a default-off, non-production gate, validates complete responses, and preserves the current production task-only path and reconciliation guarantees. Review that branch before merge. Projection enumeration, exact-slot materialization, lifecycle RPC routing, and archive-aware presentation remain separate slices. Keep RPC grants closed and production API-only until timeout/resource/performance and security gates are accepted. [Phase 7A report](../verification/recurring-tasks-read-contracts.md), [Phase 7B.1 report](../verification/recurring-tasks-coherent-read.md), [Phase 7B.2 report](../verification/recurring-tasks-store-snapshot.md). The second UI/UX assessment, Habit Tracker, and later planning evaluation remain sequenced after recurrence.
 
 ## Planned: Dedicated second UI/UX assessment
 

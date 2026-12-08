@@ -8,7 +8,7 @@ The merged local backend contains the calendar evaluator, owned series/rule sche
 
 This is **not ready for client activation**. Phase 7A has since added opt-in typed read models and owner-scoped query primitives; see the [Phase 7A report](recurring-tasks-read-contracts.md). The new queries are not connected to the app and cannot establish a combined recurrence/task database snapshot. Projections, exact projected-slot materialization, and recurrence-aware task rendering/mutations are absent. In particular, current open-task filters classify Missed and Skipped rows as open. RPCs remain revoked from API roles by design. Keep recurrence inactive until the integration blockers and separate release gates below are met.
 
-**Status follow-up, December 7, 2026:** the unmerged Phase 7B.1 branch adds `read_recurring_task_working_set` as a coherent, closed read RPC. This supersedes the historical “no coherent snapshot” finding below, but does not change the no-client-integration/no-activation conclusion. See [Phase 7B.1 acceptance and measurements](recurring-tasks-coherent-read.md).
+**Status follow-up, December 7, 2026:** Phase 7B.1's `read_recurring_task_working_set` migration is now on updated main. The unmerged [Phase 7B.2 branch](recurring-tasks-store-snapshot.md) integrates it into TasksStore behind a default-off non-production gate and removes the superseded multi-request orchestration. Client RPC grants remain closed; the branch is pending independent review. This historical baseline still records the original source audit, while activation gates and the current implementation state are in the linked follow-up reports.
 
 ## Implemented operation inventory
 
@@ -33,7 +33,7 @@ Every new public mutation RPC explicitly revokes execution from `PUBLIC`, `anon`
 
 3. **There is no fixed-occurrence projection or exact-slot materialization operation.** The evaluator and SQL catch-up worker calculate/materialize required due work, but the final migration stack has no `ensure_recurring_occurrence` RPC and no client projection utility that merges future fixed slots with persisted tasks. Consequently, a projected card cannot yet acquire its canonical task ID atomically before an action or drag. Implement bounded projections and an owner-authorized ensure operation keyed by series/rule/index; preserve the unique slot key and do not enumerate indefinite futures. [Plan phases 7 and 9](../features/recurring-tasks-implementation-plan.md#L25), [unique slot constraint](../../supabase/migrations/20261203000000_add_recurring_task_schema.sql#L156), [spec projection contract](../features/recurring-tasks-spec.md#L171).
 
-4. **Historical baseline finding — coherent read now implemented on an unmerged branch.** At this report's baseline, `TasksStore.refreshSnapshot` keyset-paginated `tasks` only and separate table requests could not share one PostgreSQL snapshot. The Phase 7B.1 migration now provides that database contract. TasksStore still does not call it, and client atomic publication/refresh guarantees remain for Phase 7B.2. [Task snapshot](../../src/app/features/tasks/state/tasks.store.ts#L481), [Phase 7B.1 read](recurring-tasks-coherent-read.md).
+4. **Historical baseline finding — coherent read integration now exists on an unmerged branch.** At this report's baseline, `TasksStore.refreshSnapshot` keyset-paginated `tasks` only and separate table requests could not share one PostgreSQL snapshot. The Phase 7B.1 migration is now on main; the Phase 7B.2 branch integrates it while preserving store reconciliation guarantees. See the [Phase 7B.2 report](recurring-tasks-store-snapshot.md), [task snapshot source](../../src/app/features/tasks/state/tasks.store.ts#L488), and [Phase 7B.1 read](recurring-tasks-coherent-read.md).
 
 ### P2 — Required before release approval
 
@@ -52,9 +52,9 @@ No additional defect was identified in the reviewed lifecycle sources. This stat
 | Series/rule read contracts | **Phase 7A typed read queries implemented, not integrated.** Owner-scoped SELECT grants/RLS exist; the queries do not provide an atomic combined read. |
 | Materialized slot-key retrieval and projection deduplication | **Phase 7A slot-key retrieval implemented, not integrated.** It reads rescheduled and archived rows by canonical `(series, rule, index)`; no projection merge exists. |
 | Archived Missed/Skipped history filtering | **Read-query filtering implemented, UI filtering absent.** The ordinary recurrence task query excludes those bodies and a separate bounded archive query returns them; current live views still use `is_done`. |
-| Coherent paginated task + recurrence metadata snapshots | **Phase 7B.1 unmerged migration implemented and locally verified; closed and not integrated.** Existing task-only TasksStore pagination remains unchanged. |
+| Coherent complete task + recurrence metadata snapshot | **Phase 7B.1 migration is on main; Phase 7B.2 TasksStore integration is implemented on an unmerged branch.** RPC grants remain closed and production continues on the task-only path. |
 
-## Smallest integration sequence
+## Smallest integration sequence — historical baseline
 
 1. **Use the Phase 7B.1 read contract after review.** Keep the execution grant closed until the migration/security review is accepted; no additional snapshot-token protocol is currently justified by the local measurement evidence.
 2. **TasksStore snapshot integration:** extend `refreshSnapshot` to acquire the complete read model and publish it atomically. Keep the existing 30-second deadline, latest-refresh ownership, account/session generation, per-task revisions/tombstones, pending queues, and optimistic merges. Clear all recurrence state on logout/account change. Add focused tests for stale/superseded responses, account switches, and local edits/deletes during the snapshot.
@@ -64,7 +64,7 @@ No additional defect was identified in the reviewed lifecycle sources. This stat
 
 ## Remaining backend and release dependencies
 
-- Review and integrate the Phase 7B.1 coherent read capability. Then implement `ensure_recurring_occurrence` plus bounded projections; do not grant read or lifecycle RPCs to clients until corresponding client and authorization acceptance is complete.
+- Phase 7B.2 now implements the coherent read integration on an unmerged branch. After its review, implement `ensure_recurring_occurrence` plus bounded projections; do not grant read or lifecycle RPCs to clients until corresponding client and authorization acceptance is complete. See [Phase 7B.2 report](recurring-tasks-store-snapshot.md).
 - Keep RPCs closed, recurrence inactive, and production API-only. Do not install a job or change Broadcast as part of integration.
 - Before release, independently review executor privileges/guard branches and run the exact migration manifest with the real non-superuser Supabase migration role and full local API services. Then use separately approved hosted preflight, backup/recovery, and activation steps.
 - Job scheduling/authority, hosted behavior, client rollout/cached tabs, performance budgets, and rollback operations remain separate operational gates. Existing local evidence does not establish them.

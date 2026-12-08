@@ -56,7 +56,7 @@ describe('TasksStore private Broadcast synchronization', () => {
         update.mockReturnValue(query);
         TestBed.configureTestingModule({ providers: [TasksStore,
             { provide: AuthStore, useValue: { userId: user } },
-            { provide: TASK_SYNC_CONFIG, useValue: { mode: 'broadcast', safetyRefreshMs: 120_000 } },
+            { provide: TASK_SYNC_CONFIG, useValue: { mode: 'broadcast', recurrenceReadEnabled: false, safetyRefreshMs: 120_000 } },
             { provide: SUPABASE_CLIENT, useValue: {
                 from: vi.fn().mockReturnValue(query), removeChannel,
                 channel: vi.fn((topic, options) => {

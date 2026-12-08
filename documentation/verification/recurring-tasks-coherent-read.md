@@ -44,17 +44,17 @@ The system still has no arbitrary exact projected-slot `ensure_recurring_occurre
 
 ## Findings and remaining gates
 
-### P1 — blocks recurrence-aware client integration
+### P1 — activation and release gates at the Phase 7B.1 baseline
 
 1. **The single-response resource boundary needs acceptance against real account distributions.** Disposable PostgreSQL returned complete working sets of 100, 1,000, and 5,000 tasks while series, rule history, and archived-slot volume increased. A 45,000-task synthetic owner exceeded the byte cap and failed explicitly. This is useful local evidence, but synthetic task density and local hardware do not establish production percentiles. Before enabling the client path, review actual anonymized workload estimates and the chosen 90-day / 25-second / 32-MiB limits. Do not reduce the working set silently. [Measurement harness](../../scripts/test-recurring-working-set-read.py#L80)
-2. **Phase 7A REST orchestration is now redundant after RPC integration, but must not be removed yet.** `recurrence-read.queries.ts` currently orchestrates independent REST reads and cannot provide a coherent cross-table snapshot. Phase 7B.2 should route snapshot acquisition through this single RPC, reuse compatible Phase 7A models/transformations where they fit, preserve cancellation/deadline and atomic publication, then remove the superseded query orchestration only after replacement tests pass. Keep current TasksStore loading unchanged until that slice is accepted.
+2. **Phase 7A REST orchestration — resolved on the Phase 7B.2 branch.** At this report's baseline, `recurrence-read.queries.ts` could not provide a coherent cross-table snapshot. Phase 7B.2 now routes opt-in acquisition through this RPC, reuses compatible models, preserves the store's cancellation/reconciliation behavior, and removes the superseded multi-request working-set orchestration after replacement tests passed. See the [Phase 7B.2 report](recurring-tasks-store-snapshot.md). The database grant remains closed.
 3. **Deployment/security gates remain closed.** The migration grants no client execute privilege. Its five ordinary `CREATE INDEX` statements run in a transaction and should be scheduled/reviewed for production write-lock duration. Independent database/security review, reviewed production migration preflight, hosted compatibility, explicit API grant, and rollback/recovery approval are required before any production activation. This task performed no hosted access or deployment.
 
 ### P2 — subsequent feature slices
 
 - Build bounded fixed-occurrence projections and deduplicate by `(series_id, rule_id, recurrence_index)` using the returned materialized keys. A projected identity must never be treated as a persisted task UUID.
 - Specify and implement owner-authorized, idempotent exact-slot materialization as its own additive/reviewed backend capability; preserve the unique slot constraint and immutable provenance.
-- Add the Phase 7B.2 TasksStore read integration. Retain the existing complete working-set requirement, 30-second abortable refresh deadline, latest-request/session generation protection, mutation queues, optimistic reconciliation, and all-or-nothing snapshot publication. On RPC error, timeout, failed validation, or size limit, publish no partial recurrence-aware snapshot.
+- Phase 7B.2 now implements the TasksStore read integration on an unmerged branch. Retain the existing complete working-set requirement, 30-second abortable refresh deadline, latest-request/session generation protection, mutation queues, optimistic reconciliation, and all-or-nothing snapshot publication. On RPC error, timeout, failed validation, or size limit, publish no partial recurrence-aware snapshot. See the [Phase 7B.2 report](recurring-tasks-store-snapshot.md).
 - Implement archive/history access deliberately and separately from ordinary task grouping. Missed/Skipped bodies are excluded from ordinary task groups while their slot keys remain available for horizon deduplication.
 - Keep recurring mutations, UI/editor/actions, background jobs, Broadcast, and activation as later independently reviewed slices.
 
@@ -82,6 +82,10 @@ The system still has no arbitrary exact projected-slot `ensure_recurring_occurre
 4. Preserve TasksStore's latest-refresh token, account/session-generation checks, pending mutation/queue behavior, optimistic edits, tombstones, and snapshot revision merge. Recurrence state must be published/cleared atomically with tasks across refresh and account changes.
 5. Add focused store tests for overlapping reads, session switch/logout, pending optimistic edits during response, timeout/abort, RPC failure, invalid contract/count, completed task inclusion, archived slot deduplication, and paused/headless metadata.
 6. Once the replacement is integrated and tested, remove only the superseded Phase 7A multi-request orchestration; retain useful models, validation, pure transformations, and focused tests.
+
+## Phase 7B.2 status follow-up
+
+The unmerged [TasksStore snapshot integration report](recurring-tasks-store-snapshot.md) records the completed client source integration. The Phase 7A multi-request working-set orchestration has been removed; reusable models and bounded archive-history pagination remain. The RPC is still disabled by default, production remains task-only, and the database execution grant remains closed. The local measurements above remain the available evidence; authenticated production-like performance and effective statement-timeout behavior still require review before activation.
 
 ## Documentation synchronization
 
