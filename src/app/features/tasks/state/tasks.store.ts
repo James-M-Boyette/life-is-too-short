@@ -52,6 +52,16 @@ import {
 } from '@/features/tasks/recurrence/recurrence-rule-revision.model';
 import { reviseRecurringRule } from '@/features/tasks/recurrence/recurrence-rule-revision.queries';
 import {
+    RecurringSeriesResumeRpcError,
+    type CompletionRecurringSeriesResumeIntent,
+    type RecurringSeriesResumeRequest,
+    type RecurringSeriesResumeResponse,
+} from '@/features/tasks/recurrence/recurrence-series-resume.model';
+import {
+    resumeCompletionRecurringSeries,
+    resumeRecurringSeries,
+} from '@/features/tasks/recurrence/recurrence-series-resume.queries';
+import {
     calculateTaskPosition,
     getFirstTaskPosition,
     getNextTaskPosition,
@@ -115,9 +125,16 @@ type PendingRecurringRuleRevisionRequest = RecurringRuleRevisionRequest & {
     readonly acknowledgedAfterRefreshId: number | null;
 };
 
+type PendingRecurringSeriesResumeRequest = RecurringSeriesResumeRequest & {
+    readonly ownerId: string;
+    readonly status: RecurringOutcomeRequestStatus;
+    readonly acknowledgedAfterRefreshId: number | null;
+};
+
 type PendingRecurringSeriesOperationRequest =
     | PendingRecurringSeriesStateRequest
-    | PendingRecurringRuleRevisionRequest;
+    | PendingRecurringRuleRevisionRequest
+    | PendingRecurringSeriesResumeRequest;
 
 type PendingRecurringRequest =
     | PendingRecurringOutcomeRequest
@@ -1681,6 +1698,187 @@ export class TasksStore {
         await this.runRecurringSeriesRuleRevisionIntent(seriesId, undefined, undefined, request);
     }
 
+    async resumeFixedRecurringSeries(
+        seriesId: string,
+        firstOccurrenceDate: string,
+        rule: FixedRecurringTaskConversionRule,
+    ): Promise<void> {
+        const canonicalRule = canonicalizeRecurringTaskRuleDefinition(
+            rule,
+        ) as CanonicalFixedRecurringRule;
+        await this.runRecurringSeriesResumeIntent(seriesId, {
+            operation: 'resume_fixed',
+            firstOccurrenceDate,
+            rule: canonicalRule,
+        });
+    }
+
+    async resumeCompletionRecurringSeries(
+        seriesId: string,
+        intention: CompletionRecurringSeriesResumeIntent,
+    ): Promise<void> {
+        const canonicalRule = canonicalizeRecurringTaskRuleDefinition(
+            intention.rule,
+        ) as CanonicalCompletionRecurringRule;
+        if (intention.kind === 'retain_head') {
+            await this.runRecurringSeriesResumeIntent(seriesId, {
+                operation: 'resume_completion',
+                kind: 'retain_head',
+                expectedHeadId: intention.expectedHeadId,
+                restartDate: null,
+                rule: canonicalRule,
+            });
+        } else {
+            await this.runRecurringSeriesResumeIntent(seriesId, {
+                operation: 'resume_completion',
+                kind: 'restart_headless',
+                expectedHeadId: null,
+                restartDate: intention.restartDate,
+                rule: canonicalRule,
+            });
+        }
+    }
+
+    async retryRecurringSeriesResume(seriesId: string): Promise<void> {
+        const ownerId = this.auth.userId();
+        if (!ownerId) throw new Error('User not authenticated');
+        const request = this.pendingRecurringRequests.get(
+            this.recurringSeriesRequestKey(ownerId, seriesId),
+        );
+        if (
+            !request ||
+            (request.operation !== 'resume_fixed' && request.operation !== 'resume_completion')
+        ) {
+            throw new Error('There is no unresolved recurring Resume request to retry.');
+        }
+        await this.runRecurringSeriesResumeIntent(seriesId, request, request);
+    }
+
+    private runRecurringSeriesResumeIntent(
+        seriesId: string,
+        intention:
+            | {
+                  readonly operation: 'resume_fixed';
+                  readonly firstOccurrenceDate: string;
+                  readonly rule: CanonicalFixedRecurringRule;
+              }
+            | {
+                  readonly operation: 'resume_completion';
+                  readonly kind: 'retain_head';
+                  readonly expectedHeadId: string;
+                  readonly restartDate: null;
+                  readonly rule: CanonicalCompletionRecurringRule;
+              }
+            | {
+                  readonly operation: 'resume_completion';
+                  readonly kind: 'restart_headless';
+                  readonly expectedHeadId: null;
+                  readonly restartDate: string;
+                  readonly rule: CanonicalCompletionRecurringRule;
+              },
+        retryRequest?: PendingRecurringSeriesResumeRequest,
+    ): Promise<void> {
+        const intentValue = retryRequest
+            ? retryRequest.operation === 'resume_fixed'
+                ? {
+                      operation: retryRequest.operation,
+                      firstOccurrenceDate: retryRequest.firstOccurrenceDate,
+                      rule: retryRequest.rule,
+                  }
+                : {
+                      operation: retryRequest.operation,
+                      kind: retryRequest.kind,
+                      expectedHeadId: retryRequest.expectedHeadId,
+                      restartDate: retryRequest.restartDate,
+                      rule: retryRequest.rule,
+                  }
+            : intention;
+        const intent = JSON.stringify(intentValue);
+        return this.runRecurringSeriesOperationIntent(
+            seriesId,
+            intent,
+            retryRequest,
+            (snapshot, ownerId) => {
+                const series = this.recurringSeriesForAction(snapshot, ownerId, seriesId);
+                if (series.state !== 'paused') {
+                    throw new Error('Only Paused recurring series can Resume.');
+                }
+                if (intention.operation === 'resume_fixed') {
+                    if (series.mode !== 'fixed') {
+                        throw new Error('Fixed Resume requires a fixed recurring series.');
+                    }
+                    return Object.freeze({
+                        ownerId,
+                        seriesId,
+                        operation: 'resume_fixed' as const,
+                        requestId: crypto.randomUUID(),
+                        expectedSeriesRevision: series.generation_revision,
+                        firstOccurrenceDate: intention.firstOccurrenceDate,
+                        rule: intention.rule,
+                        status: 'unresolved' as const,
+                        acknowledgedAfterRefreshId: null,
+                    });
+                }
+
+                if (series.mode !== 'after_completion') {
+                    throw new Error(
+                        'Completion Resume requires a completion-based recurring series.',
+                    );
+                }
+                if (intention.kind === 'retain_head') {
+                    if (
+                        !intention.expectedHeadId ||
+                        series.advancing_task_id !== intention.expectedHeadId
+                    ) {
+                        throw new Error(
+                            'The retained completion head changed; refresh before resuming.',
+                        );
+                    }
+                    this.assertRecurringSeriesAdvancingHead(snapshot, ownerId, series);
+                    return Object.freeze({
+                        ownerId,
+                        seriesId,
+                        operation: 'resume_completion' as const,
+                        kind: 'retain_head' as const,
+                        requestId: crypto.randomUUID(),
+                        expectedSeriesRevision: series.generation_revision,
+                        expectedHeadId: intention.expectedHeadId,
+                        restartDate: null,
+                        rule: intention.rule,
+                        status: 'unresolved' as const,
+                        acknowledgedAfterRefreshId: null,
+                    });
+                }
+
+                if (series.advancing_task_id !== null) {
+                    throw new Error(
+                        'A completion head now exists; the explicit headless restart is stale.',
+                    );
+                }
+                return Object.freeze({
+                    ownerId,
+                    seriesId,
+                    operation: 'resume_completion' as const,
+                    kind: 'restart_headless' as const,
+                    requestId: crypto.randomUUID(),
+                    expectedSeriesRevision: series.generation_revision,
+                    expectedHeadId: null,
+                    restartDate: intention.restartDate,
+                    rule: intention.rule,
+                    status: 'unresolved' as const,
+                    acknowledgedAfterRefreshId: null,
+                });
+            },
+            (request): Promise<RecurringSeriesResumeResponse> =>
+                request.operation === 'resume_fixed'
+                    ? resumeRecurringSeries(this.supabase, request)
+                    : resumeCompletionRecurringSeries(this.supabase, request),
+            (error) => error instanceof RecurringSeriesResumeRpcError && !error.outcomeUncertain,
+            'series Resume',
+            (receipt) => ('affectedTaskIds' in receipt ? receipt.affectedTaskIds : []),
+        );
+    }
+
     private runRecurringSeriesStateIntent(
         seriesId: string,
         operation: RecurringSeriesStateOperation,
@@ -1803,14 +2001,16 @@ export class TasksStore {
 
     private runRecurringSeriesOperationIntent<
         TRequest extends PendingRecurringSeriesOperationRequest,
+        TReceipt = unknown,
     >(
         seriesId: string,
         intent: string,
         retryRequest: TRequest | undefined,
         createRequest: (snapshot: RecurrenceAwareWorkingSet, ownerId: string) => TRequest,
-        executeRequest: (request: TRequest) => Promise<unknown>,
+        executeRequest: (request: TRequest) => Promise<TReceipt>,
         isDefinitiveError: (error: unknown) => boolean,
         operationLabel: string,
+        affectedTaskIds?: (receipt: TReceipt) => readonly string[],
     ): Promise<void> {
         const ownerId = this.auth.userId();
         if (!ownerId) return Promise.reject(new Error('User not authenticated'));
@@ -1853,6 +2053,7 @@ export class TasksStore {
             createRequest,
             executeRequest,
             isDefinitiveError,
+            affectedTaskIds,
         );
         this.inFlightRecurringOperations.set(key, { intent, promise: execution });
         const clearInFlight = () => {
@@ -1866,14 +2067,16 @@ export class TasksStore {
 
     private async executeRecurringSeriesOperation<
         TRequest extends PendingRecurringSeriesOperationRequest,
+        TReceipt = unknown,
     >(
         seriesId: string,
         ownerId: string,
         operationLabel: string,
         retryRequest: TRequest | undefined,
         createRequest: (snapshot: RecurrenceAwareWorkingSet, ownerId: string) => TRequest,
-        executeRequest: (request: TRequest) => Promise<unknown>,
+        executeRequest: (request: TRequest) => Promise<TReceipt>,
         isDefinitiveError: (error: unknown) => boolean,
+        affectedTaskIds?: (receipt: TReceipt) => readonly string[],
     ): Promise<void> {
         const generationAtStart = this.sessionGeneration;
         const isOwnerCurrent = () =>
@@ -1907,7 +2110,7 @@ export class TasksStore {
 
             rpcAttempted = true;
             try {
-                await executeRequest(request);
+                const receipt = await executeRequest(request);
                 rpcAcknowledged = true;
                 request = this.acknowledgeRecurringRequest(
                     key,
@@ -1919,7 +2122,7 @@ export class TasksStore {
                     ownerId,
                     key,
                     isOwnerCurrent,
-                    [],
+                    affectedTaskIds?.(receipt) ?? [],
                     `The ${operationLabel} was acknowledged, but its coherent refresh was superseded. Refresh and retry.`,
                 );
             } catch (error: unknown) {
