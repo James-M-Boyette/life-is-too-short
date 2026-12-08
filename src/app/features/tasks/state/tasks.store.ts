@@ -1251,13 +1251,24 @@ export class TasksStore {
         date: string | null,
         isCurrentSession: () => boolean,
         placement?: TaskPlanningPlacement,
+        authoritativeTask?: Task,
     ): Promise<void> {
-        const task = this.tasks().find((current) => current.id === suppliedTask.id);
-        if (!task) throw new Error('Task no longer exists');
+        const visibleTask = this.tasks().find((current) => current.id === suppliedTask.id);
+        if (!visibleTask) throw new Error('Task no longer exists');
+        const task = authoritativeTask ?? visibleTask;
         this.assertTaskSupportsOrdinaryLifecycle(task, suppliedTask, 'rescheduling');
 
         const previousDate = task[field];
-        if (previousDate === date && (field === 'due_date' || !placement)) return;
+        if (previousDate === date && (field === 'due_date' || !placement)) {
+            if (authoritativeTask) {
+                this.tasks.update((tasks) =>
+                    tasks.map((current) =>
+                        current.id === task.id ? { ...current, ...authoritativeTask } : current,
+                    ),
+                );
+            }
+            return;
+        }
         const previousPosition = task.planned_position;
         const destinationTask = { ...task, [field]: date } as Task;
         const currentContext = getTaskPlanningContext(task);
@@ -1282,7 +1293,7 @@ export class TasksStore {
         this.tasks.update((tasks) =>
             tasks.map((current) =>
                 current.id === task.id
-                    ? { ...current, [field]: date, planned_position: position }
+                    ? { ...current, ...task, [field]: date, planned_position: position }
                     : current,
             ),
         );
@@ -1457,7 +1468,13 @@ export class TasksStore {
 
         const key = this.outcomeRequestKey(ownerId, taskId);
         const pending = this.pendingRecurringTaskRequests.get(key);
-        const intent = `reschedule:${field}:${date ?? 'null'}:${keepOutstanding}`;
+        const intent = JSON.stringify({
+            operation: 'reschedule',
+            field,
+            date,
+            keepOutstanding,
+            placement: placement ? [placement.previousTaskId, placement.nextTaskId] : null,
+        });
         const active = this.inFlightRecurringTaskOperations.get(key);
         if (active) {
             if (active.intent !== intent) {
@@ -1538,6 +1555,11 @@ export class TasksStore {
 
                 const context = this.recurringRescheduleContext(snapshot, taskId);
                 if (!request && !context) {
+                    if (keepOutstanding) {
+                        throw new Error(
+                            'Keep confirmation requires a persisted recurring occurrence.',
+                        );
+                    }
                     const currentTask = this.tasks().find((task) => task.id === taskId);
                     if (this.hasRecurringTaskHint(taskId, currentTask)) {
                         throw new Error(
@@ -1554,6 +1576,7 @@ export class TasksStore {
                         date,
                         isCurrentSession,
                         placement,
+                        authoritativeTask,
                     );
                     return { response: null };
                 }
@@ -1577,7 +1600,17 @@ export class TasksStore {
                     );
                     return { response: null };
                 }
-                if (context && context.task[field] === date && !request) {
+                if (
+                    context &&
+                    context.task[field] === date &&
+                    !request &&
+                    (!keepOutstanding || context.task.keep_outstanding_override)
+                ) {
+                    this.tasks.update((tasks) =>
+                        tasks.map((task) =>
+                            task.id === taskId ? { ...task, ...context.task } : task,
+                        ),
+                    );
                     return { response: null };
                 }
 

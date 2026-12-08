@@ -576,6 +576,56 @@ describe('TasksStore', () => {
         );
     });
 
+    it('reconciles a recurring no-op from the coherent snapshot without changing another visible task', async () => {
+        await authenticateApiOnly();
+        const stale = recurringTask('pending');
+        const authoritative = {
+            ...stale,
+            title: 'Server title',
+            planned_date: '2026-12-12',
+            recurrence_revision: 6,
+        } as Task;
+        const other = createTask({ id: 'unrelated-task', title: 'Server title' });
+        store.tasks.set([stale, other]);
+        const save = deferred<{ data: { title: string; description: null }; error: null }>();
+        single.mockReturnValueOnce(save.promise);
+        const editing = store.updateContent(other, { title: 'Unrelated local edit', description: null });
+        await vi.waitFor(() => expect(store.tasks()[1].title).toBe('Unrelated local edit'));
+        mockCoherentReadOnce([authoritative, other], 'user-1', recurringMetadata(authoritative));
+
+        await store.updatePlannedDate(stale, '2026-12-12');
+
+        expect(store.tasks()[0]).toMatchObject({ title: 'Server title', planned_date: '2026-12-12' });
+        expect(store.tasks()[1].title).toBe('Unrelated local edit');
+        expect(rpc.mock.calls.some(([name]) => name === 'reschedule_recurring_occurrence')).toBe(
+            false,
+        );
+        expect(update).toHaveBeenCalledExactlyOnceWith({
+            title: 'Unrelated local edit',
+            description: null,
+        });
+        save.resolve({ data: { title: 'Unrelated local edit', description: null }, error: null });
+        await editing;
+    });
+
+    it('reconciles an ordinary scheduling no-op from the coherent snapshot', async () => {
+        await authenticateApiOnly();
+        const stale = createTask({ id: 'ordinary-stale', title: 'Old title' });
+        const authoritative = {
+            ...stale,
+            title: 'Server title',
+            planned_date: '2026-12-12',
+            planned_position: 2000,
+        };
+        store.tasks.set([stale]);
+        mockCoherentReadOnce([authoritative]);
+
+        await store.updatePlannedDate(stale, '2026-12-12');
+
+        expect(store.tasks()[0]).toMatchObject(authoritative);
+        expect(update).not.toHaveBeenCalled();
+    });
+
     it('requires explicit Keep confirmation and sends the confirmed date with a new request identity', async () => {
         await authenticateApiOnly();
         const original = {
@@ -618,6 +668,85 @@ describe('TasksStore', () => {
             p_keep_outstanding: true,
         });
         expect(confirmed?.[1].p_request_id).not.toBe(firstRequestId);
+    });
+
+    it('sends explicit Keep confirmation when the date matches but the persisted override does not', async () => {
+        await authenticateApiOnly();
+        const original = {
+            ...recurringTask('pending'),
+            planned_date: '2026-12-10',
+            recurrence_policy: 'replace',
+            original_expires_on: '2026-12-09',
+            original_expires_at: '2026-12-10T00:00:00Z',
+            keep_outstanding_override: false,
+        } as Task;
+        const kept = { ...original, keep_outstanding_override: true, recurrence_revision: 6 } as Task;
+        mockCoherentReadOnce([original], 'user-1', recurringMetadata(original));
+        mockRescheduleReceipt();
+        mockCoherentReadOnce([kept], 'user-1', recurringMetadata(kept));
+
+        await store.confirmRecurringOccurrenceKeep(recurringTaskId, 'planned_date', '2026-12-10');
+
+        expect(rpc.mock.calls.find(([name]) => name === 'reschedule_recurring_occurrence')?.[1]).toMatchObject({
+            p_date: '2026-12-10',
+            p_keep_outstanding: true,
+        });
+    });
+
+    it('does not route Keep confirmation for an ordinary task to a task-table update', async () => {
+        await authenticateApiOnly();
+        const ordinary = createTask({ id: 'ordinary-keep' });
+        store.tasks.set([ordinary]);
+        mockCoherentReadOnce([ordinary]);
+
+        await expect(
+            store.confirmRecurringOccurrenceKeep(ordinary.id, 'planned_date', '2026-12-12'),
+        ).rejects.toThrow('Keep confirmation requires a persisted recurring occurrence.');
+
+        expect(update).not.toHaveBeenCalled();
+        expect(rpc.mock.calls.some(([name]) => name === 'reschedule_recurring_occurrence')).toBe(
+            false,
+        );
+    });
+
+    it('coalesces identical date-only reschedules but rejects a concurrent placement intention', async () => {
+        await authenticateApiOnly();
+        const original = recurringTask('pending');
+        store.tasks.set([original]);
+        mockCoherentReadOnce([original], 'user-1', recurringMetadata(original));
+        const rescheduleRpc = pendingRpc();
+        const first = store.updatePlannedDate(original, '2026-12-12');
+        const duplicate = store.updatePlannedDate(original, '2026-12-12');
+        const placement = store.updatePlannedDate(original, '2026-12-12', {
+            previousTaskId: null,
+            nextTaskId: null,
+        });
+        await rescheduleRpc.started;
+
+        await expect(placement).rejects.toThrow(
+            'A different recurring operation is already in progress.',
+        );
+        expect(rpc.mock.calls.filter(([name]) => name === 'reschedule_recurring_occurrence')).toHaveLength(1);
+
+        const moved = { ...original, planned_date: '2026-12-12', recurrence_revision: 6 } as Task;
+        mockCoherentReadOnce([moved], 'user-1', recurringMetadata(moved));
+        rescheduleRpc.request.resolve({
+            data: {
+                operation: 'reschedule',
+                task_id: recurringTaskId,
+                series_id: recurringSeriesId,
+                rule_id: recurringRuleId,
+                affected_task_ids: [recurringTaskId],
+                applied_revision: 4,
+                current_task_revision: 6,
+                current_series_revision: 4,
+                refresh_required: true,
+            },
+            error: null,
+        });
+        await Promise.all([first, duplicate]);
+
+        expect(store.tasks()[0].planned_date).toBe('2026-12-12');
     });
 
     it('retries an uncertain reschedule only through the explicit boundary with its original parameters', async () => {
