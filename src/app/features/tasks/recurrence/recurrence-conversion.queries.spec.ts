@@ -7,6 +7,7 @@ import {
 } from './recurrence-conversion.model';
 import {
     canonicalizeRecurringTaskConversionRule,
+    canonicalizeRecurringTaskRuleDefinition,
     convertTaskToRecurring,
 } from './recurrence-conversion.queries';
 
@@ -130,6 +131,29 @@ describe('convertTaskToRecurring', () => {
         expect(normalized.weekdays).toEqual([1, 5]);
         expect(Object.isFrozen(normalized)).toBe(true);
         expect(Object.isFrozen(normalized.weekdays)).toBe(true);
+    });
+
+    it('keeps conversion initial-weekday eligibility stricter than prospective rule structure', () => {
+        const prospectiveRule = {
+            mode: 'fixed' as const,
+            frequency: 'week' as const,
+            interval: 2,
+            weekdays: [4] as const,
+            anchorDate: '2026-12-07',
+            endDate: null,
+            dateField: 'planned_date' as const,
+            timeZone: 'America/New_York',
+            unfinishedPolicy: 'replace' as const,
+        };
+
+        expect(canonicalizeRecurringTaskRuleDefinition(prospectiveRule)).toMatchObject({
+            anchorDate: '2026-12-07',
+            weekdays: [4],
+            interval: 2,
+        });
+        expect(() => canonicalizeRecurringTaskConversionRule(prospectiveRule)).toThrow(
+            'The recurrence anchor must match a selected weekday',
+        );
     });
 
     it.each([

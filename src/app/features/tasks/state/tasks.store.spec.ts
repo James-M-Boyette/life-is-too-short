@@ -267,6 +267,14 @@ describe('TasksStore', () => {
         });
     }
 
+    function mockCoherentReadErrorOnce(error: Error) {
+        rpc.mockReturnValueOnce({
+            abortSignal: vi.fn().mockReturnThis(),
+            then: (resolve: (result: unknown) => void) =>
+                Promise.resolve({ data: null, error }).then(resolve),
+        });
+    }
+
     const recurringTaskId = '11111111-1111-4111-8111-111111111111';
     const recurringSeriesId = '22222222-2222-4222-8222-222222222222';
     const recurringRuleId = '33333333-3333-4333-8333-333333333333';
@@ -511,6 +519,37 @@ describe('TasksStore', () => {
         });
     }
 
+    const revisedRuleId = '55555555-5555-4555-8555-555555555555';
+
+    function mockRuleRevisionReceipt(
+        request: {
+            operation: 'revise_fixed' | 'revise_completion';
+            expectedSeriesRevision: number;
+            firstOccurrenceDate?: string;
+        },
+        overrides: Record<string, unknown> = {},
+    ) {
+        rpc.mockResolvedValueOnce({
+            data: {
+                operation: 'revise',
+                series_id: recurringSeriesId,
+                rule_id: revisedRuleId,
+                rule_version_no: 2,
+                cutover_at: '2026-12-08T12:00:00.123456+00:00',
+                ...(request.operation === 'revise_fixed'
+                    ? { first_occurrence_date: request.firstOccurrenceDate }
+                    : {}),
+                applied_revision: request.expectedSeriesRevision + 1,
+                current_rule_id: revisedRuleId,
+                current_series_revision: request.expectedSeriesRevision + 1,
+                current_state: 'active',
+                refresh_required: true,
+                ...overrides,
+            },
+            error: null,
+        });
+    }
+
     const conversionTaskId = '66666666-6666-4666-8666-666666666666';
 
     const fixedConversionRule = {
@@ -661,6 +700,601 @@ describe('TasksStore', () => {
             p_expected_series_revision: 5,
         });
         expect(store.recurrenceServerSnapshot()?.series[0].generation_revision).toBe(5);
+    });
+
+    it('revises a fixed rule with a future slot while retaining its earlier calendar anchor and old tasks', async () => {
+        await authenticateApiOnly();
+        const existingTask = recurringTask('pending');
+        const request = {
+            operation: 'revise_fixed' as const,
+            expectedSeriesRevision: 4,
+            firstOccurrenceDate: '2026-12-21',
+        };
+        const afterSeries = {
+            ...recurringSeries,
+            current_rule_id: revisedRuleId,
+            generation_revision: 5,
+        };
+        const newRule = {
+            ...recurringRule,
+            id: revisedRuleId,
+            version_no: 2,
+            frequency: fixedConversionRule.frequency,
+            interval: fixedConversionRule.interval,
+            weekdays: fixedConversionRule.weekdays,
+            anchor_date: fixedConversionRule.anchorDate,
+            generation_from: '2026-12-08T12:00:00.123456+00:00',
+        };
+        mockCoherentReadOnce([existingTask], 'user-1', recurringMetadata(existingTask));
+        mockRuleRevisionReceipt(request);
+        mockCoherentReadOnce([existingTask], 'user-1', {
+            series: [afterSeries],
+            rules: [recurringRule, newRule],
+            slots: recurringMetadata(existingTask).slots,
+        });
+
+        await store.reviseFixedRecurringRule(
+            recurringSeriesId,
+            request.firstOccurrenceDate,
+            fixedConversionRule,
+        );
+
+        expect(rpc.mock.calls.find(([name]) => name === 'revise_recurring_rule')?.[1]).toEqual({
+            p_series_id: recurringSeriesId,
+            p_request_id: expect.stringMatching(/^[\da-f-]{36}$/i),
+            p_expected_series_revision: 4,
+            p_first_occurrence_date: request.firstOccurrenceDate,
+            p_rule: expect.objectContaining({
+                mode: 'fixed',
+                anchor_date: '2026-12-07',
+                frequency: 'week',
+                interval: 2,
+            }),
+        });
+        expect(store.tasks()[0]).toEqual(existingTask);
+        expect(store.recurrenceServerSnapshot()?.rules.map((rule) => rule.id)).toEqual([
+            recurringRuleId,
+            revisedRuleId,
+        ]);
+        expect(store.mutating()).toBe(false);
+        expect(update).not.toHaveBeenCalled();
+    });
+
+    it('allows a fixed revision anchor before its selected first-occurrence weekday', async () => {
+        await authenticateApiOnly();
+        const existingTask = recurringTask('pending');
+        const thursdayRule = {
+            ...fixedConversionRule,
+            weekdays: [4] as const,
+        };
+        const firstOccurrenceDate = '2026-12-10';
+        const afterSeries = {
+            ...recurringSeries,
+            current_rule_id: revisedRuleId,
+            generation_revision: 5,
+        };
+        const newRule = {
+            ...recurringRule,
+            id: revisedRuleId,
+            version_no: 2,
+            frequency: 'week',
+            interval: 2,
+            weekdays: [4],
+            anchor_date: thursdayRule.anchorDate,
+            generation_from: '2026-12-08T12:00:00.123456+00:00',
+        };
+        mockCoherentReadOnce([existingTask], 'user-1', recurringMetadata(existingTask));
+        mockRuleRevisionReceipt({
+            operation: 'revise_fixed',
+            expectedSeriesRevision: 4,
+            firstOccurrenceDate,
+        });
+        mockCoherentReadOnce([existingTask], 'user-1', {
+            series: [afterSeries],
+            rules: [recurringRule, newRule],
+            slots: recurringMetadata(existingTask).slots,
+        });
+
+        await store.reviseFixedRecurringRule(recurringSeriesId, firstOccurrenceDate, thursdayRule);
+
+        expect(rpc.mock.calls.find(([name]) => name === 'revise_recurring_rule')?.[1]).toMatchObject(
+            {
+                p_first_occurrence_date: firstOccurrenceDate,
+                p_rule: {
+                    frequency: 'week',
+                    interval: 2,
+                    weekdays: [4],
+                    anchor_date: '2026-12-07',
+                },
+            },
+        );
+        expect(store.tasks()[0]).toEqual(existingTask);
+    });
+
+    it('revises a completion rule with a generated pending head without changing its chain', async () => {
+        await authenticateApiOnly();
+        const predecessorId = '77777777-7777-4777-8777-777777777777';
+        const headId = '88888888-8888-4888-8888-888888888888';
+        const predecessor = completionBasedTask(
+            predecessorId,
+            'completed',
+            0,
+            '2026-12-08',
+            6,
+            '2026-12-08T12:00:00Z',
+        );
+        const head = completionBasedTask(
+            headId,
+            'pending',
+            1,
+            '2026-12-09',
+            5,
+            null,
+            predecessorId,
+        );
+        const chain = [predecessor, head];
+        const before = completionBasedMetadata(chain, 4, head.id);
+        const afterSeries = {
+            ...before.series[0],
+            current_rule_id: revisedRuleId,
+            generation_revision: 5,
+        };
+        const newRule = {
+            ...before.rules[0],
+            id: revisedRuleId,
+            version_no: 2,
+            frequency: completionConversionRule.frequency,
+            interval: completionConversionRule.interval,
+            anchor_date: completionConversionRule.anchorDate,
+            date_field: completionConversionRule.dateField,
+            timezone: completionConversionRule.timeZone,
+            generation_from: '2026-12-08T12:00:00.123456+00:00',
+        };
+        mockCoherentReadOnce(chain, 'user-1', before);
+        mockRuleRevisionReceipt({ operation: 'revise_completion', expectedSeriesRevision: 4 });
+        mockCoherentReadOnce(chain, 'user-1', {
+            series: [afterSeries],
+            rules: [before.rules[0], newRule],
+            slots: before.slots,
+        });
+
+        await store.reviseCompletionRecurringRule(recurringSeriesId, completionConversionRule);
+
+        const call = rpc.mock.calls.find(
+            ([name]) => name === 'revise_completion_recurring_rule',
+        );
+        expect(call?.[1]).toMatchObject({
+            p_series_id: recurringSeriesId,
+            p_expected_series_revision: 4,
+            p_rule: {
+                mode: 'after_completion',
+                anchor_date: completionConversionRule.anchorDate,
+                unfinished_policy: null,
+            },
+        });
+        expect(call?.[1]).not.toHaveProperty('p_first_occurrence_date');
+        expect(store.tasks()).toEqual(chain);
+        expect(
+            store
+                .tasks()
+                .map((task) => (task as Task & { recurrence_rule_id: string }).recurrence_rule_id),
+        ).toEqual([recurringRuleId, recurringRuleId]);
+        expect(store.tasks()[0]).toMatchObject({
+            recurrence_outcome: 'completed',
+            recurrence_advanced_at: '2026-12-08T12:00:00Z',
+        });
+        expect(store.tasks()[1]).toMatchObject({
+            recurrence_outcome: 'pending',
+            recurrence_advanced_at: null,
+            generated_from_task_id: predecessorId,
+        });
+        expect(store.recurrenceServerSnapshot()?.series[0]).toMatchObject({
+            advancing_task_id: head.id,
+            current_rule_id: revisedRuleId,
+        });
+        expect(store.mutating()).toBe(false);
+        expect(update).not.toHaveBeenCalled();
+    });
+
+    it('rejects inactive or mode-changing rule edits before dispatch', async () => {
+        await authenticateApiOnly();
+        const pausedFixedSeries = { ...recurringSeries, state: 'paused' };
+        mockCoherentReadOnce([], 'user-1', seriesStateMetadata(pausedFixedSeries));
+        await expect(
+            store.reviseFixedRecurringRule(
+                recurringSeriesId,
+                '2026-12-21',
+                fixedConversionRule,
+            ),
+        ).rejects.toThrow('Only Active recurring series can have their rule revised.');
+
+        const activeCompletionSeries = { ...recurringSeries, mode: 'after_completion' };
+        mockCoherentReadOnce(
+            [],
+            'user-1',
+            seriesStateMetadata(activeCompletionSeries, false, {
+                ...recurringRule,
+                mode: 'after_completion',
+                unfinished_policy: null,
+            }),
+        );
+        await expect(
+            store.reviseFixedRecurringRule(
+                recurringSeriesId,
+                '2026-12-21',
+                fixedConversionRule,
+            ),
+        ).rejects.toThrow('A recurring rule revision cannot change the series mode.');
+        expect(rpc.mock.calls.some(([name]) => name === 'revise_recurring_rule')).toBe(false);
+    });
+
+    it('requires a visible, pending, unadvanced completion head without a successor', async () => {
+        await authenticateApiOnly();
+        const missingHeadSeries = {
+            ...recurringSeries,
+            mode: 'after_completion',
+            advancing_task_id: null,
+        };
+        mockCoherentReadOnce([], 'user-1', {
+            series: [missingHeadSeries],
+            rules: [{ ...recurringRule, mode: 'after_completion', unfinished_policy: null }],
+        });
+        await expect(
+            store.reviseCompletionRecurringRule(recurringSeriesId, completionConversionRule),
+        ).rejects.toThrow('A valid pending advancing head is required to revise this series.');
+
+        const consumedHead = completionBasedTask(
+            recurringTaskId,
+            'pending',
+            0,
+            '2026-12-08',
+            6,
+            '2026-12-08T12:00:00Z',
+        );
+        mockCoherentReadOnce(
+            [consumedHead],
+            'user-1',
+            completionBasedMetadata([consumedHead], 4, consumedHead.id),
+        );
+        await expect(
+            store.reviseCompletionRecurringRule(recurringSeriesId, completionConversionRule),
+        ).rejects.toThrow('A valid pending advancing head is required to revise this series.');
+
+        const completedHead = completionBasedTask(
+            recurringTaskId,
+            'completed',
+            0,
+            '2026-12-08',
+            6,
+            '2026-12-08T12:00:00Z',
+        );
+        mockCoherentReadOnce(
+            [completedHead],
+            'user-1',
+            completionBasedMetadata([completedHead], 4, completedHead.id),
+        );
+        await expect(
+            store.reviseCompletionRecurringRule(recurringSeriesId, completionConversionRule),
+        ).rejects.toThrow('Inconsistent recurrence snapshot: series');
+        expect(
+            rpc.mock.calls.some(([name]) => name === 'revise_completion_recurring_rule'),
+        ).toBe(false);
+    });
+
+    it('supports a series found only on the bounded management page', async () => {
+        await authenticateApiOnly();
+        const managementOnly = seriesStateMetadata(recurringSeries, true, recurringRule);
+        mockCoherentReadOnce([], 'user-1', managementOnly);
+        mockRuleRevisionReceipt({
+            operation: 'revise_fixed',
+            expectedSeriesRevision: 4,
+            firstOccurrenceDate: '2026-12-21',
+        });
+        mockCoherentReadOnce([]);
+
+        await store.reviseFixedRecurringRule(
+            recurringSeriesId,
+            '2026-12-21',
+            fixedConversionRule,
+        );
+
+        expect(rpc.mock.calls.some(([name]) => name === 'revise_recurring_rule')).toBe(true);
+        expect(store.mutating()).toBe(false);
+    });
+
+    it('coalesces identical revisions and blocks conflicting series and occurrence actions', async () => {
+        await authenticateApiOnly();
+        const task = recurringTask('pending');
+        const afterSeries = {
+            ...recurringSeries,
+            current_rule_id: revisedRuleId,
+            generation_revision: 5,
+        };
+        const afterMetadata = {
+            series: [afterSeries],
+            rules: [recurringRule, { ...recurringRule, id: revisedRuleId, version_no: 2 }],
+            slots: recurringMetadata(task).slots,
+        };
+        mockCoherentReadOnce([task], 'user-1', recurringMetadata(task));
+        const revisionRpc = pendingRpc();
+        const first = store.reviseFixedRecurringRule(
+            recurringSeriesId,
+            '2026-12-21',
+            fixedConversionRule,
+        );
+        const duplicate = store.reviseFixedRecurringRule(
+            recurringSeriesId,
+            '2026-12-21',
+            fixedConversionRule,
+        );
+        await revisionRpc.started;
+
+        await expect(store.endRecurringSeries(recurringSeriesId)).rejects.toThrow(
+            'A different recurring operation is already in progress.',
+        );
+        mockCoherentReadOnce([task], 'user-1', recurringMetadata(task));
+        await expect(store.toggleDone(task)).rejects.toThrow(
+            'Another outcome for this series is already in progress.',
+        );
+        expect(store.mutating()).toBe(true);
+
+        mockCoherentReadOnce([task], 'user-1', afterMetadata);
+        revisionRpc.request.resolve({
+            data: {
+                operation: 'revise',
+                series_id: recurringSeriesId,
+                rule_id: revisedRuleId,
+                rule_version_no: 2,
+                cutover_at: '2026-12-08T12:00:00.123456+00:00',
+                first_occurrence_date: '2026-12-21',
+                applied_revision: 5,
+                current_rule_id: revisedRuleId,
+                current_series_revision: 5,
+                current_state: 'active',
+                refresh_required: true,
+            },
+            error: null,
+        });
+        await Promise.all([first, duplicate]);
+
+        expect(store.mutating()).toBe(false);
+        expect(rpc.mock.calls.filter(([name]) => name === 'revise_recurring_rule')).toHaveLength(1);
+        expect(rpc.mock.calls.some(([name]) => name === 'end_recurring_series')).toBe(false);
+    });
+
+    it('replays uncertain fixed revisions with frozen rule parameters despite later End and rule changes', async () => {
+        await authenticateApiOnly();
+        const mutableWeekdays: (1 | 5)[] = [1, 5];
+        const suppliedRule = { ...fixedConversionRule, weekdays: mutableWeekdays };
+        const earlierMetadata = seriesStateMetadata();
+        const laterRuleId = '66666666-6666-4666-8666-666666666666';
+        const laterRule = { ...recurringRule, id: laterRuleId, version_no: 3 };
+        const laterSeries = {
+            ...recurringSeries,
+            state: 'ended',
+            current_rule_id: laterRuleId,
+            generation_revision: 6,
+        };
+        const laterMetadata = { series: [laterSeries], rules: [laterRule] };
+        mockCoherentReadOnce([], 'user-1', earlierMetadata);
+        rpc.mockRejectedValueOnce(new Error('rule revision response lost'));
+        mockCoherentReadOnce([], 'user-1', laterMetadata);
+
+        await expect(
+            store.reviseFixedRecurringRule(recurringSeriesId, '2026-12-21', suppliedRule),
+        ).rejects.toThrow('rule revision response lost');
+        expect(store.mutating()).toBe(false);
+        const originalCall = rpc.mock.calls.find(([name]) => name === 'revise_recurring_rule');
+        expect(originalCall?.[1]).toMatchObject({
+            p_expected_series_revision: 4,
+            p_first_occurrence_date: '2026-12-21',
+            p_rule: { weekdays: [1, 5], anchor_date: '2026-12-07' },
+        });
+
+        mutableWeekdays.splice(1, 1);
+        mockCoherentReadOnce([], 'user-1', laterMetadata);
+        mockRuleRevisionReceipt(
+            {
+                operation: 'revise_fixed',
+                expectedSeriesRevision: 4,
+                firstOccurrenceDate: '2026-12-21',
+            },
+            {
+                current_rule_id: laterRuleId,
+                current_series_revision: 6,
+                current_state: 'ended',
+            },
+        );
+        mockCoherentReadOnce([], 'user-1', laterMetadata);
+        await store.retryRecurringSeriesRuleRevision(recurringSeriesId);
+
+        const revisionCalls = rpc.mock.calls.filter(([name]) => name === 'revise_recurring_rule');
+        expect(revisionCalls).toHaveLength(2);
+        expect(revisionCalls[1][1]).toEqual(originalCall?.[1]);
+        expect(store.recurrenceServerSnapshot()?.rules.map((rule) => rule.id)).toEqual([
+            laterRuleId,
+        ]);
+        expect(store.mutating()).toBe(false);
+    });
+
+    it('replays the same rule receipt after a superseded refresh and failed recovery read', async () => {
+        await authenticateApiOnly();
+        const request = {
+            operation: 'revise_fixed' as const,
+            expectedSeriesRevision: 4,
+            firstOccurrenceDate: '2026-12-21',
+        };
+        mockCoherentReadOnce([], 'user-1', seriesStateMetadata());
+        mockRuleRevisionReceipt(request);
+        const postReceiptRead = pendingRpc();
+        const revision = store.reviseFixedRecurringRule(
+            recurringSeriesId,
+            request.firstOccurrenceDate,
+            fixedConversionRule,
+        );
+        await postReceiptRead.started;
+
+        mockCoherentReadOnce([]);
+        await store.refreshTasks();
+        rpc.mockRejectedValueOnce(new Error('recovery read failed'));
+        postReceiptRead.request.resolve({ data: coherentResponse([]), error: null });
+        await expect(revision).rejects.toThrow('coherent refresh');
+        expect(store.mutating()).toBe(false);
+        const originalCall = rpc.mock.calls.find(([name]) => name === 'revise_recurring_rule');
+
+        mockCoherentReadOnce([], 'user-1', seriesStateMetadata());
+        mockRuleRevisionReceipt(request);
+        mockCoherentReadOnce([]);
+        await store.retryRecurringSeriesRuleRevision(recurringSeriesId);
+
+        const revisionCalls = rpc.mock.calls.filter(([name]) => name === 'revise_recurring_rule');
+        expect(revisionCalls).toHaveLength(2);
+        expect(revisionCalls[1][1]).toEqual(originalCall?.[1]);
+        expect(store.mutating()).toBe(false);
+    });
+
+    it('keeps a rule receipt acknowledged when its first coherent read fails and recovery publishes a later state', async () => {
+        await authenticateApiOnly();
+        const laterRuleId = '66666666-6666-4666-8666-666666666666';
+        const laterSeries = {
+            ...recurringSeries,
+            state: 'paused',
+            current_rule_id: laterRuleId,
+            generation_revision: 6,
+        };
+        const laterMetadata = {
+            series: [laterSeries],
+            rules: [{ ...recurringRule, id: laterRuleId, version_no: 3 }],
+        };
+        mockCoherentReadOnce([], 'user-1', seriesStateMetadata());
+        mockRuleRevisionReceipt({
+            operation: 'revise_fixed',
+            expectedSeriesRevision: 4,
+            firstOccurrenceDate: '2026-12-21',
+        });
+        mockCoherentReadErrorOnce(new Error('temporary coherent-read failure'));
+        mockCoherentReadOnce([], 'user-1', laterMetadata);
+
+        await store.reviseFixedRecurringRule(
+            recurringSeriesId,
+            '2026-12-21',
+            fixedConversionRule,
+        );
+
+        expect(store.recurrenceServerSnapshot()?.series[0]).toMatchObject({
+            current_rule_id: laterRuleId,
+            state: 'paused',
+        });
+        expect(store.mutating()).toBe(false);
+    });
+
+    it('retains the acknowledged rule-revision identity when the post-receipt read is superseded', async () => {
+        await authenticateApiOnly();
+        const request = {
+            operation: 'revise_fixed' as const,
+            expectedSeriesRevision: 4,
+            firstOccurrenceDate: '2026-12-21',
+        };
+        mockCoherentReadOnce([], 'user-1', seriesStateMetadata());
+        mockRuleRevisionReceipt(request);
+        const postReceiptRead = pendingRpc();
+        const revision = store.reviseFixedRecurringRule(
+            recurringSeriesId,
+            request.firstOccurrenceDate,
+            fixedConversionRule,
+        );
+        await postReceiptRead.started;
+
+        mockCoherentReadOnce([]);
+        await store.refreshTasks();
+        rpc.mockRejectedValueOnce(new Error('recovery read failed'));
+        postReceiptRead.request.resolve({ data: coherentResponse([]), error: null });
+        await expect(revision).rejects.toThrow('coherent refresh');
+        expect(store.mutating()).toBe(false);
+        const originalCall = rpc.mock.calls.find(([name]) => name === 'revise_recurring_rule');
+
+        mockCoherentReadOnce([], 'user-1', seriesStateMetadata());
+        mockRuleRevisionReceipt(request);
+        mockCoherentReadOnce([]);
+        await store.retryRecurringSeriesRuleRevision(recurringSeriesId);
+
+        const revisionCalls = rpc.mock.calls.filter(([name]) => name === 'revise_recurring_rule');
+        expect(revisionCalls).toHaveLength(2);
+        expect(revisionCalls[1][1]).toEqual(originalCall?.[1]);
+        expect(store.mutating()).toBe(false);
+    });
+
+    it.each([
+        ['logout', null],
+        ['account switch', 'user-2'],
+        ['same-account reauthentication', 'user-1'],
+    ] as const)(
+        'does not publish a late rule-revision receipt after %s',
+        async (sessionChange, nextUserId) => {
+            await authenticateApiOnly();
+            mockCoherentReadOnce([], 'user-1', seriesStateMetadata());
+            const revisionRpc = pendingRpc();
+            const revision = store.reviseFixedRecurringRule(
+                recurringSeriesId,
+                '2026-12-21',
+                fixedConversionRule,
+            );
+            await revisionRpc.started;
+
+            if (sessionChange === 'same-account reauthentication') {
+                userId.set(null);
+                TestBed.tick();
+                mockCoherentReadOnce([], 'user-1');
+                userId.set(nextUserId);
+            } else {
+                if (nextUserId) mockCoherentReadOnce([], nextUserId);
+                userId.set(nextUserId);
+            }
+            TestBed.tick();
+            if (nextUserId) {
+                await vi.waitFor(() =>
+                    expect(store.recurrenceServerSnapshot()?.ownerId).toBe(nextUserId),
+                );
+            }
+
+            revisionRpc.request.resolve({
+                data: {
+                    operation: 'revise',
+                    series_id: recurringSeriesId,
+                    rule_id: revisedRuleId,
+                    rule_version_no: 2,
+                    cutover_at: '2026-12-08T12:00:00.123456+00:00',
+                    first_occurrence_date: '2026-12-21',
+                    applied_revision: 5,
+                    current_rule_id: revisedRuleId,
+                    current_series_revision: 5,
+                    current_state: 'active',
+                    refresh_required: true,
+                },
+                error: null,
+            });
+            await expect(revision).rejects.toThrow('Mutation cancelled: session changed');
+
+            expect(store.recurrenceServerSnapshot()?.ownerId ?? null).toBe(nextUserId);
+            expect(store.mutating()).toBe(false);
+        },
+    );
+
+    it('keeps rule revisions disabled by default and outside API-only mode', async () => {
+        await authenticateForCreation();
+        await expect(
+            store.reviseFixedRecurringRule(
+                recurringSeriesId,
+                '2026-12-21',
+                fixedConversionRule,
+            ),
+        ).rejects.toThrow('Recurring series actions are disabled.');
+
+        TestBed.inject(TASK_SYNC_CONFIG).recurrenceReadEnabled = true;
+        await expect(
+            store.reviseCompletionRecurringRule(recurringSeriesId, completionConversionRule),
+        ).rejects.toThrow('Recurring series actions require API-only synchronization.');
+        expect(rpc.mock.calls.some(([name]) => String(name).startsWith('revise_'))).toBe(false);
     });
 
     it('keeps mutation state active until overlapping task and series operations both settle', async () => {
