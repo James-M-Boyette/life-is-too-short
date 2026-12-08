@@ -1193,7 +1193,7 @@ describe('TasksStore', () => {
         expect(update).not.toHaveBeenCalled();
     });
 
-    it('publishes exactly the server-created completion restart root without optimistic creation', async () => {
+    it('preserves the completed witness and server-created root against an overlapping stale read', async () => {
         await authenticateApiOnly();
         const witness = completionBasedTask(
             recurringTaskId,
@@ -1255,10 +1255,14 @@ describe('TasksStore', () => {
             recurrence_advanced_at: null,
             original_scheduled_date: '2026-12-10',
         };
-        mockCoherentReadOnce([root], 'user-1', {
+        const staleRead = pendingRpc();
+        const staleRefresh = store.refreshTasks();
+        await staleRead.started;
+
+        mockCoherentReadOnce([witness, root], 'user-1', {
             series: [afterSeries],
-            rules: [resumedRule],
-            slots: [rootSlot],
+            rules: [before.rules[0], resumedRule],
+            slots: [before.slots[0], rootSlot],
         });
         resumeRpc.request.resolve({
             data: {
@@ -1283,8 +1287,27 @@ describe('TasksStore', () => {
         });
 
         await resume;
-        expect(store.tasks()).toEqual([root]);
-        expect(store.recurrenceServerSnapshot()?.tasks).toEqual([root]);
+        expect(store.tasks().map(({ id }) => id)).toEqual(expect.arrayContaining([witness.id, root.id]));
+        expect(store.tasks()).toHaveLength(2);
+        expect(store.recurrenceServerSnapshot()?.tasks.map(({ id }) => id)).toEqual([
+            witness.id,
+            root.id,
+        ]);
+        expect(store.recurrenceServerSnapshot()?.materializedSlots.map(({ taskId }) => taskId)).toEqual([
+            witness.id,
+            root.id,
+        ]);
+
+        staleRead.request.resolve({
+            data: coherentResponse([witness], 'user-1', before),
+            error: null,
+        });
+        await expect(staleRefresh).resolves.toBe(false);
+        expect(store.tasks().map(({ id }) => id)).toContain(root.id);
+        expect(store.recurrenceServerSnapshot()?.tasks.map(({ id }) => id)).toContain(root.id);
+        expect(store.recurrenceServerSnapshot()?.materializedSlots.map(({ taskId }) => taskId)).toContain(
+            root.id,
+        );
         expect(store.mutating()).toBe(false);
         expect(update).not.toHaveBeenCalled();
     });

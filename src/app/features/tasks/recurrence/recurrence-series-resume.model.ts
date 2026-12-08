@@ -65,7 +65,6 @@ interface RecurringSeriesResumeResponseBase {
     readonly seriesId: string;
     readonly appliedRuleId: string;
     readonly ruleVersionNo: number;
-    readonly activationAt: string;
     readonly appliedRevision: number;
     readonly currentRuleId: string;
     readonly currentSeriesRevision: number;
@@ -74,10 +73,12 @@ interface RecurringSeriesResumeResponseBase {
 }
 
 export interface FixedRecurringSeriesResumeResponse extends RecurringSeriesResumeResponseBase {
+    readonly cutoverAt: string;
     readonly firstOccurrenceDate: string;
 }
 
 export interface CompletionRecurringSeriesResumeResponse extends RecurringSeriesResumeResponseBase {
+    readonly activationAt: string;
     readonly mode: 'after_completion';
     readonly appliedHeadId: string;
     readonly retainedHead: boolean;

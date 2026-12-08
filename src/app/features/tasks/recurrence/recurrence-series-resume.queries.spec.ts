@@ -146,8 +146,10 @@ describe('recurring series Resume RPC adapters', () => {
             currentRuleId,
             currentState: 'ended',
             currentSeriesRevision: 7,
+            cutoverAt: '2026-12-08T12:00:00.123456+00:00',
             firstOccurrenceDate: '2026-12-10',
         });
+        expect(receipt).not.toHaveProperty('activationAt');
     });
 
     it('sends retained-head intent exactly and validates its no-task receipt', async () => {
@@ -165,6 +167,7 @@ describe('recurring series Resume RPC adapters', () => {
         });
         expect(receipt).toMatchObject({
             appliedHeadId: headId,
+            activationAt: '2026-12-08T12:00:00.123456+00:00',
             retainedHead: true,
             createdTaskId: null,
             affectedTaskIds: [],
@@ -198,7 +201,7 @@ describe('recurring series Resume RPC adapters', () => {
         ['wrong series', fixedReceipt({ series_id: currentRuleId })],
         ['wrong first date', fixedReceipt({ first_occurrence_date: '2026-12-11' })],
         ['wrong applied revision', fixedReceipt({ applied_revision: 6 })],
-        ['invalid activation time', fixedReceipt({ cutover_at: 'not-a-time' })],
+        ['invalid cutover time', fixedReceipt({ cutover_at: 'not-a-time' })],
     ])('preserves uncertain retry identity for a malformed fixed %s receipt', async (_label, data) => {
         const { client } = clientFor(data);
         await expect(resumeRecurringSeries(client, fixedRequest)).rejects.toMatchObject({
