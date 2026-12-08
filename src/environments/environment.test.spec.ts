@@ -1,0 +1,12 @@
+import { describe, expect, it } from 'vitest';
+
+import { environment } from './environment';
+
+describe('Angular unit-test environment', () => {
+    it('uses a synthetic loopback Supabase client configuration', () => {
+        expect(new URL(environment.supabaseUrl).hostname).toBe('127.0.0.1');
+        expect(environment.supabaseAnonKey).toBe('test-anon-key');
+        expect(environment.taskSyncMode).toBe('api-only');
+        expect(environment.production).toBe(false);
+    });
+});
