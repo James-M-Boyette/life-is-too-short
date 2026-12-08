@@ -42,14 +42,14 @@ function validDate(value: unknown): value is string {
     return Number.isFinite(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === value;
 }
 
-function activationTimestamp(value: unknown): string {
+function receiptTimestamp(value: unknown, field: string): string {
     if (
         typeof value !== 'string' ||
         !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ||
         !validDate(value.slice(0, 10)) ||
         !Number.isFinite(Date.parse(value))
     ) {
-        throw malformed('activation_at');
+        throw malformed(field);
     }
     return value;
 }
@@ -71,9 +71,6 @@ function commonReceipt(value: Row, request: RecurringSeriesResumeRequest) {
         value['current_series_revision'],
         'current_series_revision',
     );
-    const activationAt = activationTimestamp(
-        request.operation === 'resume_fixed' ? value['cutover_at'] : value['activation_at'],
-    );
     const currentState = value['current_state'];
     if (
         ruleVersionNo < 2 ||
@@ -89,7 +86,6 @@ function commonReceipt(value: Row, request: RecurringSeriesResumeRequest) {
         seriesId,
         appliedRuleId,
         ruleVersionNo,
-        activationAt,
         appliedRevision,
         currentRuleId,
         currentSeriesRevision,
@@ -103,13 +99,14 @@ function validateFixedReceipt(
     request: FixedRecurringSeriesResumeRequest,
 ): FixedRecurringSeriesResumeResponse {
     const common = commonReceipt(value, request);
+    const cutoverAt = receiptTimestamp(value['cutover_at'], 'cutover_at');
     if (
         !validDate(value['first_occurrence_date']) ||
         value['first_occurrence_date'] !== request.firstOccurrenceDate
     ) {
         throw malformed('first_occurrence_date');
     }
-    return { ...common, firstOccurrenceDate: value['first_occurrence_date'] };
+    return { ...common, cutoverAt, firstOccurrenceDate: value['first_occurrence_date'] };
 }
 
 function validateAffectedTaskIds(value: unknown): readonly string[] {
@@ -124,6 +121,7 @@ function validateCompletionReceipt(
     request: CompletionRecurringSeriesResumeRequest,
 ): CompletionRecurringSeriesResumeResponse {
     const common = commonReceipt(value, request);
+    const activationAt = receiptTimestamp(value['activation_at'], 'activation_at');
     const mode = value['mode'];
     const appliedHeadId = uuid(value['applied_head_id'], 'applied_head_id');
     const retainedHead = value['retained_head'];
@@ -157,6 +155,7 @@ function validateCompletionReceipt(
 
     return {
         ...common,
+        activationAt,
         mode,
         appliedHeadId,
         retainedHead,
