@@ -1,6 +1,6 @@
 import type { Task } from '@/features/tasks/models/tasks.model';
 import type { TaskDateField } from '@/features/tasks/models/task-schedule.model';
-import type { RecurrenceDateSlot, RecurrenceFrequency } from './recurrence-date.model';
+import type { IsoWeekday, RecurrenceDateSlot, RecurrenceFrequency } from './recurrence-date.model';
 
 export type RecurrenceOutcome = 'pending' | 'completed' | 'missed' | 'skipped';
 export type RecurrenceMode = 'fixed' | 'after_completion';
@@ -21,6 +21,8 @@ export interface PersistedRecurringTaskMetadata {
     readonly outcome_effective_at: string | null;
     readonly outcome_recorded_at: string | null;
     readonly recurrence_revision: number;
+    /** Nonnull when a completion-based occurrence has already advanced its series. */
+    readonly recurrence_advanced_at: string | null;
     readonly recurrence_calendar_anchor_date: string;
     readonly generated_from_task_id: string | null;
 }
@@ -55,7 +57,7 @@ export interface RecurringRuleVersion {
     readonly definition_version: number;
     readonly frequency: RecurrenceFrequency;
     readonly interval: number;
-    readonly weekdays: readonly number[] | null;
+    readonly weekdays: readonly IsoWeekday[] | null;
     readonly anchor_date: string;
     readonly end_date: string | null;
     readonly date_field: TaskDateField;
@@ -75,7 +77,13 @@ export interface MaterializedOccurrenceSlot {
     readonly slotKey: string;
     readonly taskId: string;
     readonly outcome: RecurrenceOutcome;
+    readonly recurrenceAdvancedAt: string | null;
     readonly originalScheduledDate: string;
+}
+
+export interface RecurrenceProjectionHorizon {
+    readonly fromDate: string;
+    readonly throughDate: string;
 }
 
 /** A virtual future slot, intentionally not assignable to Task or RecurringTask. */
@@ -88,6 +96,7 @@ export interface ProjectedOccurrence extends RecurrenceDateSlot {
 
 export interface ArchivedHistoryPage {
     readonly tasks: readonly RecurringTask[];
+    /** True means another page may exist; only an empty page confirms end-of-history. */
     readonly nextCursor: string | null;
     readonly hasMore: boolean;
 }
@@ -103,5 +112,7 @@ export interface RecurrenceAwareWorkingSet {
     readonly series: readonly RecurringSeries[];
     readonly rules: readonly RecurringRuleVersion[];
     readonly materializedSlots: readonly MaterializedOccurrenceSlot[];
+    /** Null means this read did not request projection/archive deduplication metadata. */
+    readonly projectionHorizon: RecurrenceProjectionHorizon | null;
     readonly consistency: RecurrenceReadConsistency;
 }
