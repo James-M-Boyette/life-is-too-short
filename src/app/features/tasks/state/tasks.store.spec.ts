@@ -2149,7 +2149,7 @@ describe('TasksStore', () => {
         expect(rpc.mock.calls.filter(([name]) => name === 'end_recurring_series')).toHaveLength(1);
     });
 
-    it('rejects opposite in-flight intentions and leaves the series guard available for later occurrence actions', async () => {
+    it('shares one series guard between Pause, occurrence outcomes, rescheduling, and End', async () => {
         await authenticateApiOnly();
         const pendingTask = recurringTask('pending');
         const pausedSeries = { ...recurringSeries, state: 'paused', generation_revision: 5 };
