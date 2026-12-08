@@ -3,6 +3,7 @@ import {
     readArchivedRecurrenceHistoryPage,
     readRecurrenceAwareSnapshot,
 } from './recurrence-read.queries';
+import { evaluateFixedOccurrenceProjections } from './recurrence-projection.util';
 
 const owner = 'owner-a';
 const horizon = { fromDate: '2026-01-01', throughDate: '2026-03-31' };
@@ -206,8 +207,8 @@ describe('coherent recurrence working-set RPC reader', () => {
         expect(result.tasks.map(({ id }) => id)).toEqual(['ordinary-task', 'completed-task']);
         expect(result.tasks[1]).toMatchObject({ is_done: true, recurrence_outcome: 'completed' });
         expect(result.materializedSlots.map(({ slotKey, outcome }) => [slotKey, outcome])).toEqual([
-            ['series-fixed:rule-fixed:0', 'completed'],
-            ['series-fixed:rule-fixed:1', 'skipped'],
+            ['["series-fixed","rule-fixed",0]', 'completed'],
+            ['["series-fixed","rule-fixed",1]', 'skipped'],
         ]);
         expect(result.managementPage).toMatchObject({
             series: [expect.objectContaining({ id: 'series-paused-headless', state: 'paused' })],
@@ -216,6 +217,46 @@ describe('coherent recurrence working-set RPC reader', () => {
             nextCursor: null,
         });
         expect(result.resourceLimits.workingSetTaskLimit).toBeNull();
+    });
+
+    it('passes adapter-produced canonical slot identities into projection deduplication', async () => {
+        const value = response({
+            materialized_slots: [
+                {
+                    task_id: 'completed-task',
+                    series_id: 'series-fixed',
+                    rule_id: 'rule-fixed',
+                    recurrence_index: 0,
+                    outcome: 'completed',
+                    recurrence_advanced_at: null,
+                    original_scheduled_date: '2026-01-01',
+                },
+                {
+                    task_id: 'archived-task',
+                    series_id: 'series-fixed',
+                    rule_id: 'rule-fixed',
+                    recurrence_index: 1,
+                    outcome: 'skipped',
+                    recurrence_advanced_at: null,
+                    original_scheduled_date: '2026-01-02',
+                },
+            ],
+        });
+        const snapshot = await readRecurrenceAwareSnapshot(
+            rpcClient(value).client,
+            owner,
+            { projectionHorizon: horizon },
+        );
+
+        const result = evaluateFixedOccurrenceProjections(snapshot, '2026-01-01T12:00:00Z');
+
+        expect(result.status).toBe('complete');
+        if (result.status !== 'complete') return;
+        expect(result.projections.some(({ slotIndex }) => slotIndex === 0 || slotIndex === 1)).toBe(false);
+        expect(result.projections[0]).toMatchObject({
+            slotIndex: 2,
+            originalScheduledDate: '2026-01-03',
+        });
     });
 
     it.each([

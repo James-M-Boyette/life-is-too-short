@@ -1,6 +1,6 @@
 # TasksStore architecture assessment — Phase 7C.4
 
-December 8, 2026. Source baseline: updated `main` at `34dc6ad`, after Phase 7C.3D merged in PR #134. The assessment proposed a narrow extraction; Phase 7C.4A implementation is in progress on `codex/tasks-store-recurrence-coordination` from updated `main` at `052c6fc` (PR #135). See the [Phase 7C.4A verification report](../verification/tasks-store-recurrence-coordination.md). This document remains the architecture rationale; its original assessment findings and recommendations are retained below.
+December 8, 2026. Source baseline: updated `main` at `34dc6ad`, after Phase 7C.3D merged in PR #134. The assessment proposed a narrow extraction; Phase 7C.4A merged in PR #136. Phase 7D.1 implemented the pure fixed-occurrence evaluator, and Phase 7D.2 is integrating its computed read-only view with accepted TasksStore snapshots; see the [Phase 7D.1 report](../verification/recurring-tasks-projection-evaluator.md) and [Phase 7D.2 report](../verification/recurring-tasks-reactive-projection-integration.md). This document remains the architecture rationale; its original assessment findings and recommendations are retained below.
 
 The review follows the [development architecture walkthrough](../development/architecture-walkthrough.md), [readability standards](../development/readability-standards.md), existing [recurrence architecture](../features/recurring-tasks-architecture.md), [product specification](../features/recurring-tasks-spec.md), and [implementation plan](../features/recurring-tasks-implementation-plan.md), plus the merged [outcome](../verification/recurring-tasks-outcome-integration.md), [rescheduling](../verification/recurring-tasks-rescheduling-integration.md), [conversion](../verification/recurring-tasks-conversion-integration.md), [series-state](../verification/recurring-tasks-series-state-integration.md), [rule-revision](../verification/recurring-tasks-rule-revision-integration.md), and [Resume](../verification/recurring-tasks-resume-integration.md) reports.
 
@@ -158,13 +158,14 @@ Current tests that protect the eventual move include [queue and snapshot cases](
 
 ### Stage 3 — projections and exact-slot materialization
 
-- Implement the pure bounded projection evaluator and its slot-identity/date tests without changing TasksStore's persisted task collection.
+- **Phase 7D.1:** implemented the pure bounded projection evaluator and slot-identity/date tests without changing TasksStore's persisted task collection; see the [verification report](../verification/recurring-tasks-projection-evaluator.md).
+- **Phase 7D.2:** integrate a computed projection view over the accepted coherent snapshot, preserving the separate persisted task collection and clearing unavailable/current projections during pending or failed reads; see the [verification report](../verification/recurring-tasks-reactive-projection-integration.md).
 - Integrate a separate computed projection view into Today/Upcoming using a persisted/projected discriminated union.
 - Add the approved exact-slot RPC adapter and route materialization through the coordinator. Verify canonical task UUIDs, stable retry receipts, slot deduplication, complete snapshot publication and stale-response behavior before exposing actions.
 - Keep management targeted lookup and archived-history presentation as explicit bounded read/UI slices.
 
 ## Verification scope and conclusion
 
-The original Phase 7C.4 assessment was documentation and source inspection only. Phase 7C.4A implemented Stage 1 and its verification is recorded in the linked report. Current measured sizes are 2,876 lines for TasksStore, 451 lines for the coordinator, 6,764 lines for the TasksStore spec, and 285 lines for the coordinator spec. The implementation retains the assessment's ownership boundaries and stopped at coordination; projection evaluation and materialization remain future work.
+The original Phase 7C.4 assessment was documentation and source inspection only. Phase 7C.4A implemented Stage 1 and its verification is recorded in the linked report. Current measured sizes are 2,876 lines for TasksStore, 451 lines for the coordinator, 6,764 lines for the TasksStore spec, and 285 lines for the coordinator spec. Phase 7D.1 is a separately authorized pure evaluator slice; it does not change TasksStore state or integrate projections into the UI. Snapshot integration, exact-slot materialization, and UI remain future work.
 
-The assessment and Phase 7C.4A do not authorize projection implementation, materialization, UI, hosted schema/grant work, activation, deployment, or job scheduling. Those require their own implementation and review gates.
+The assessment and Phase 7C.4A did not authorize materialization, UI, hosted schema/grant work, activation, deployment, or job scheduling. Phase 7D.1 authorizes only the pure evaluator described in its verification report; later integration and persistence operations require their own implementation and review gates.

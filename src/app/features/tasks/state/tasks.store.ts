@@ -1,5 +1,5 @@
 import { DOCUMENT } from '@angular/common';
-import { Injectable, effect, inject, signal } from '@angular/core';
+import { Injectable, computed, effect, inject, signal } from '@angular/core';
 
 import type { RealtimeChannel } from '@supabase/supabase-js';
 
@@ -9,6 +9,10 @@ import type { TaskDateField } from '@/features/tasks/models/task-schedule.model'
 import type { Task } from '@/features/tasks/models/tasks.model';
 import type { RecurrenceAwareWorkingSet } from '@/features/tasks/recurrence/recurrence-read.model';
 import { readRecurrenceAwareSnapshot } from '@/features/tasks/recurrence/recurrence-read.queries';
+import {
+    evaluateFixedOccurrenceProjections,
+    type FixedProjectionEvaluation,
+} from '@/features/tasks/recurrence/recurrence-projection.util';
 import type {
     RecurringSeries,
     RecurringTask,
@@ -108,6 +112,7 @@ export class TasksStore {
     private readonly recurrenceServerSnapshotState = signal<RecurrenceAwareWorkingSet | null>(null);
     /** Immutable server response; `tasks` may additionally contain newer local optimistic overlays. */
     readonly recurrenceServerSnapshot = this.recurrenceServerSnapshotState.asReadonly();
+    private readonly recurrenceProjectionReferenceInstantState = signal<string | null>(null);
     private readonly supabase = inject(SUPABASE_CLIENT);
     readonly loading = signal(false); // Are we fetching them?
     readonly creating = signal(false); // Are we in the process of creating a new task (showing the form)?
@@ -130,6 +135,21 @@ export class TasksStore {
     readonly lastInvalidationAt = signal<number | null>(null);
     private readonly syncConfig = inject(TASK_SYNC_CONFIG);
     private readonly document = inject(DOCUMENT);
+    /** Null means recurrence reads are disabled or no current coherent read is available. */
+    readonly fixedOccurrenceProjections = computed<FixedProjectionEvaluation | null>(() => {
+        const snapshot = this.recurrenceServerSnapshotState();
+        const referenceInstant = this.recurrenceProjectionReferenceInstantState();
+        if (
+            !snapshot ||
+            !referenceInstant ||
+            !this.syncConfig.recurrenceReadEnabled ||
+            this.syncConfig.mode !== 'api-only' ||
+            snapshot.ownerId !== this.auth.userId()
+        ) {
+            return null;
+        }
+        return evaluateFixedOccurrenceProjections(snapshot, referenceInstant);
+    });
     private wakeSync: (() => void) | null = null;
     private syncConnectionFailed = false;
     private backgroundAbort: AbortController | null = null;
@@ -283,6 +303,7 @@ export class TasksStore {
             // Clear account-owned rows on logout and direct account switches.
             this.tasks.set([]);
             this.recurrenceServerSnapshotState.set(null);
+            this.recurrenceProjectionReferenceInstantState.set(null);
             this.latestPublishedSnapshot = null;
             // If no user, mark realtime as disconnected
             if (!userId) {
@@ -632,6 +653,7 @@ export class TasksStore {
         try {
             const fetchedTasks: Task[] = [];
             let recurrenceSnapshot: RecurrenceAwareWorkingSet | null = null;
+            let projectionReferenceInstant: string | null = null;
             if (this.syncConfig.recurrenceReadEnabled) {
                 if (this.syncConfig.mode !== 'api-only') {
                     throw new Error(
@@ -639,7 +661,12 @@ export class TasksStore {
                     );
                 }
                 if (!userIdAtStart) throw new Error('An authenticated owner ID is required');
-                const fromDate = getLocalDateString();
+                const projectionReference = new Date();
+                projectionReferenceInstant = projectionReference.toISOString();
+                const fromDate = getLocalDateString(projectionReference);
+                // Never keep an old projection set actionable while a new
+                // coherent snapshot is pending, fails, or gets superseded.
+                this.recurrenceProjectionReferenceInstantState.set(null);
                 recurrenceSnapshot = await readRecurrenceAwareSnapshot(
                     this.supabase,
                     userIdAtStart,
@@ -736,6 +763,9 @@ export class TasksStore {
                 return this.sortDesc([...merged.values()]);
             });
             this.recurrenceServerSnapshotState.set(recurrenceSnapshot);
+            this.recurrenceProjectionReferenceInstantState.set(
+                recurrenceSnapshot ? projectionReferenceInstant : null,
+            );
             this.latestPublishedSnapshot = userIdAtStart
                 ? {
                       ownerId: userIdAtStart,
