@@ -510,6 +510,24 @@ describe('TasksStore', () => {
         expect(store.tasks()[0]).toMatchObject({ is_done: true, status: 'done' });
     });
 
+    it('does not restore an ordinary task when a stale completion intention meets a remote completion', async () => {
+        await authenticateApiOnly();
+        const stalePending = createTask({ id: 'ordinary-task', is_done: false });
+        const remoteCompleted = {
+            ...stalePending,
+            is_done: true,
+            status: 'done',
+            completed_at: '2026-12-08T12:00:00Z',
+        } as Task;
+        store.tasks.set([stalePending]);
+        mockCoherentReadOnce([remoteCompleted]);
+
+        await store.toggleDone(stalePending);
+
+        expect(update).not.toHaveBeenCalled();
+        expect(store.tasks()[0]).toMatchObject({ is_done: true, status: 'done' });
+    });
+
     it('does not turn a stale requested Complete into Restore after a remote completion', async () => {
         await authenticateApiOnly();
         const stalePendingTask = recurringTask('pending');
@@ -539,11 +557,14 @@ describe('TasksStore', () => {
         const firstRequest = rpc.mock.calls[1][1].p_request_id;
         expect(store.tasks()[0]).toMatchObject({ recurrence_outcome: 'pending', is_done: false });
 
+        await expect(store.skipRecurringOccurrence(recurringTaskId)).rejects.toThrow(
+            'An unresolved recurring outcome exists; retry it explicitly first.',
+        );
         mockCoherentReadOnce([startingTask], 'user-1', recurringMetadata(startingTask));
         mockOutcomeReceipt('complete');
         const completedTask = recurringTask('completed', 6);
         mockCoherentReadOnce([completedTask], 'user-1', recurringMetadata(completedTask));
-        await store.toggleDone(createTask({ id: recurringTaskId }));
+        await store.retryRecurringOccurrenceOutcome(recurringTaskId);
 
         expect(rpc.mock.calls[4][1].p_request_id).toBe(firstRequest);
         expect(store.tasks()[0]).toMatchObject({ recurrence_outcome: 'completed', is_done: true });
@@ -565,7 +586,7 @@ describe('TasksStore', () => {
         mockCoherentReadOnce([]);
         mockOutcomeReceipt('skip');
         mockCoherentReadOnce([]);
-        await store.skipRecurringOccurrence(recurringTaskId);
+        await store.retryRecurringOccurrenceOutcome(recurringTaskId);
 
         expect(rpc.mock.calls[4]).toEqual(['skip_recurring_occurrence', originalRequest]);
     });
@@ -586,15 +607,18 @@ describe('TasksStore', () => {
         );
         const originalRequest = rpc.mock.calls[1][1];
 
+        await expect(
+            store.toggleDone({ ...remoteCompleted, is_done: true }),
+        ).rejects.toThrow('An unresolved recurring outcome exists; retry it explicitly first.');
         mockCoherentReadOnce([remoteCompleted], 'user-1', remoteMetadata);
         rpc.mockResolvedValueOnce({
             data: null,
             error: { code: '40001', message: 'Occurrence changed on another device' },
         });
         mockCoherentReadOnce([remoteCompleted], 'user-1', remoteMetadata);
-        await expect(
-            store.toggleDone({ ...remoteCompleted, is_done: true }),
-        ).rejects.toThrow('Occurrence changed on another device');
+        await expect(store.retryRecurringOccurrenceOutcome(recurringTaskId)).rejects.toThrow(
+            'Occurrence changed on another device',
+        );
 
         expect(rpc.mock.calls[4]).toEqual(['complete_recurring_occurrence', originalRequest]);
         expect(rpc.mock.calls.some(([name]) => name === 'restore_recurring_occurrence')).toBe(false);
@@ -616,15 +640,18 @@ describe('TasksStore', () => {
         ).rejects.toThrow('response lost');
         const originalRequest = rpc.mock.calls[1][1];
 
+        await expect(
+            store.toggleDone({ ...remotePending, is_done: false }),
+        ).rejects.toThrow('An unresolved recurring outcome exists; retry it explicitly first.');
         mockCoherentReadOnce([remotePending], 'user-1', remoteMetadata);
         rpc.mockResolvedValueOnce({
             data: null,
             error: { code: '40001', message: 'Occurrence changed on another device' },
         });
         mockCoherentReadOnce([remotePending], 'user-1', remoteMetadata);
-        await expect(
-            store.toggleDone({ ...remotePending, is_done: false }),
-        ).rejects.toThrow('Occurrence changed on another device');
+        await expect(store.retryRecurringOccurrenceOutcome(recurringTaskId)).rejects.toThrow(
+            'Occurrence changed on another device',
+        );
 
         expect(rpc.mock.calls[4]).toEqual(['restore_recurring_occurrence', originalRequest]);
         expect(rpc.mock.calls.some(([name]) => name === 'complete_recurring_occurrence')).toBe(
@@ -701,6 +728,7 @@ describe('TasksStore', () => {
         const completedFirst = recurringTask('completed', 6);
         const finalMetadata = {
             ...bothPending,
+            series: [{ ...recurringSeries, generation_revision: 5 }],
             slots: [
                 {
                     task_id: recurringTaskId,
@@ -736,6 +764,53 @@ describe('TasksStore', () => {
         await first;
         expect(rpc.mock.calls.filter(([name]) => name === 'complete_recurring_occurrence')).toHaveLength(1);
         expect(rpc.mock.calls.filter(([name]) => name === 'skip_recurring_occurrence')).toHaveLength(0);
+
+        const afterSecondSkip = {
+            ...finalMetadata,
+            series: [{ ...recurringSeries, generation_revision: 6 }],
+            slots: [
+                finalMetadata.slots[0],
+                {
+                    task_id: secondTask.id,
+                    series_id: recurringSeriesId,
+                    rule_id: recurringRuleId,
+                    recurrence_index: 1,
+                    outcome: 'skipped',
+                    recurrence_advanced_at: null,
+                    original_scheduled_date: '2026-12-09',
+                },
+            ],
+        };
+        mockCoherentReadOnce([completedFirst, secondTask], 'user-1', finalMetadata);
+        rpc.mockResolvedValueOnce({
+            data: {
+                operation: 'skip',
+                task_id: secondTask.id,
+                series_id: recurringSeriesId,
+                affected_task_ids: [secondTask.id],
+                applied_revision: 6,
+                current_task_revision: 6,
+                current_series_revision: 6,
+                refresh_required: true,
+            },
+            error: null,
+        });
+        mockCoherentReadOnce([completedFirst], 'user-1', afterSecondSkip);
+        await store.skipRecurringOccurrence(secondTask.id);
+
+        const subsequentSkip = rpc.mock.calls.find(
+            ([name]) => name === 'skip_recurring_occurrence',
+        );
+        expect(subsequentSkip?.[1]).toMatchObject({
+            p_task_id: secondTask.id,
+            p_expected_task_revision: 5,
+            p_expected_series_revision: 5,
+            p_request_id: expect.stringMatching(/^[\da-f-]{36}$/i),
+        });
+        expect(subsequentSkip?.[1].p_request_id).not.toBe(
+            rpc.mock.calls.find(([name]) => name === 'complete_recurring_occurrence')?.[1]
+                .p_request_id,
+        );
     });
 
     it('waits for the coherent read to publish a returned completion-based successor', async () => {
@@ -1032,7 +1107,7 @@ describe('TasksStore', () => {
         mockCoherentReadOnce([completedTask], 'user-1', recurringMetadata(completedTask));
         mockOutcomeReceipt('complete');
         mockCoherentReadOnce([completedTask], 'user-1', recurringMetadata(completedTask));
-        await store.toggleDone({ ...completedTask, is_done: true });
+        await store.retryRecurringOccurrenceOutcome(recurringTaskId);
 
         expect(rpc.mock.calls[6]).toEqual(['complete_recurring_occurrence', originalRequest]);
     });

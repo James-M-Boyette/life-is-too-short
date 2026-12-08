@@ -1464,9 +1464,20 @@ export class TasksStore {
         await this.runRecurringOutcomeIntent(taskId, 'skip');
     }
 
+    async retryRecurringOccurrenceOutcome(taskId: string): Promise<void> {
+        const ownerId = this.auth.userId();
+        if (!ownerId) throw new Error('User not authenticated');
+        const request = this.pendingRecurringOutcomeRequests.get(
+            this.outcomeRequestKey(ownerId, taskId),
+        );
+        if (!request) throw new Error('There is no unresolved recurring outcome to retry.');
+        await this.runRecurringOutcomeIntent(taskId, request.operation, request);
+    }
+
     private runRecurringOutcomeIntent(
         taskId: string,
         intent: RecurringOutcomeIntent,
+        retryRequest?: PendingRecurringOutcomeRequest,
     ): Promise<void> {
         const ownerId = this.auth.userId();
         if (!ownerId) return Promise.reject(new Error('User not authenticated'));
@@ -1481,7 +1492,7 @@ export class TasksStore {
 
         const key = this.outcomeRequestKey(ownerId, taskId);
         const pending = this.pendingRecurringOutcomeRequests.get(key);
-        const requestedOperation = pending?.operation ?? intent;
+        const requestedOperation = retryRequest?.operation ?? intent;
         const active = this.inFlightRecurringOutcomes.get(key);
         if (active) {
             if (active.intent !== requestedOperation) {
@@ -1491,8 +1502,18 @@ export class TasksStore {
             }
             return active.promise;
         }
+        if (retryRequest && pending !== retryRequest) {
+            return Promise.reject(
+                new Error('The recurring outcome is no longer available to retry.'),
+            );
+        }
+        if (!retryRequest && pending) {
+            return Promise.reject(
+                new Error('An unresolved recurring outcome exists; retry it explicitly first.'),
+            );
+        }
 
-        const execution = this.executeRecurringOutcome(taskId, ownerId, intent, pending);
+        const execution = this.executeRecurringOutcome(taskId, ownerId, intent, retryRequest);
         this.inFlightRecurringOutcomes.set(key, { intent: requestedOperation, promise: execution });
         const clearInFlight = () => {
             if (this.inFlightRecurringOutcomes.get(key)?.promise === execution) {
@@ -1564,45 +1585,58 @@ export class TasksStore {
                         serverTask,
                         taskId,
                         isCurrentSession,
+                        intent === 'complete',
                     );
                     return { response: null, request: null, alreadySatisfied: false };
                 }
 
+                const newRequestContext = context;
                 if (!request) {
-                    if (!context) throw new Error('A persisted recurring occurrence is required.');
-                    if (this.isRequestedOutcomeVisible(intent, context.task)) {
+                    if (!newRequestContext) {
+                        throw new Error('A persisted recurring occurrence is required.');
+                    }
+                    if (this.isRequestedOutcomeVisible(intent, newRequestContext.task)) {
+                        const satisfiedTask = newRequestContext.task;
                         this.tasks.update((tasks) =>
                             tasks.map((task) =>
-                                task.id === context.task.id ? context.task : task,
+                                task.id === satisfiedTask.id ? satisfiedTask : task,
                             ),
                         );
                         return { response: null, request: null, alreadySatisfied: true };
                     }
-                    this.assertOutcomeEligible(intent, context.task);
-                    request = {
-                        ownerId,
-                        taskId,
-                        seriesId: context.series.id,
-                        operation: intent,
-                        requestId: crypto.randomUUID(),
-                        expectedTaskRevision: context.task.recurrence_revision,
-                        expectedSeriesRevision: context.series.generation_revision,
-                        status: 'unresolved',
-                        acknowledgedAfterRefreshId: null,
-                    };
-                    this.pendingRecurringOutcomeRequests.set(key, request);
+                    this.assertOutcomeEligible(intent, newRequestContext.task);
                 }
 
+                const seriesId = request?.seriesId ?? newRequestContext?.series.id;
+                if (!seriesId) throw new Error('A recurring series is required.');
                 const requestedSeriesGuard = this.seriesOutcomeGuardKey(
                     generationAtStart,
                     ownerId,
-                    request.seriesId,
+                    seriesId,
                 );
                 if (this.inFlightRecurringSeries.has(requestedSeriesGuard)) {
                     throw new Error('Another outcome for this series is already in progress.');
                 }
                 seriesGuard = requestedSeriesGuard;
                 this.inFlightRecurringSeries.add(seriesGuard);
+
+                if (!request) {
+                    if (!newRequestContext) {
+                        throw new Error('A persisted recurring occurrence is required.');
+                    }
+                    request = {
+                        ownerId,
+                        taskId,
+                        seriesId: newRequestContext.series.id,
+                        operation: intent,
+                        requestId: crypto.randomUUID(),
+                        expectedTaskRevision: newRequestContext.task.recurrence_revision,
+                        expectedSeriesRevision: newRequestContext.series.generation_revision,
+                        status: 'unresolved',
+                        acknowledgedAfterRefreshId: null,
+                    };
+                    this.pendingRecurringOutcomeRequests.set(key, request);
+                }
 
                 rpcAttempted = true;
                 try {
@@ -1684,12 +1718,19 @@ export class TasksStore {
         authoritativeTask: Task,
         taskId: string,
         isCurrentSession: () => boolean,
+        desiredIsDone: boolean,
     ): Promise<void> {
         this.assertTaskSupportsOrdinaryLifecycle(currentTask, undefined, 'completion');
+        if (authoritativeTask.is_done === desiredIsDone) {
+            this.tasks.update((tasks) =>
+                tasks.map((current) => (current.id === taskId ? authoritativeTask : current)),
+            );
+            return;
+        }
         const previousIsDone = authoritativeTask.is_done;
         const previousStatus = authoritativeTask.status;
         const previousCompletedAt = authoritativeTask.completed_at;
-        const isDone = !authoritativeTask.is_done;
+        const isDone = desiredIsDone;
         const status = isDone ? 'done' : 'todo';
         const completedAt = isDone ? new Date().toISOString() : null;
 
