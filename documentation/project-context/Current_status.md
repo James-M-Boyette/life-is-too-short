@@ -1,6 +1,6 @@
 # Current Status — Life Is Too Short
 
-*Reviewed December 2, 2026 against main `5beb574` (PR #104 merged). Source status was checked locally. Hosted status below is attributed to existing reports or operator confirmation; this review performed no hosted operations.*
+*Reviewed December 7, 2026 against main `2f396f0` (PR #123 merged). Source status was checked locally. Hosted status below is attributed to existing reports or operator confirmation; this review performed no hosted operations.*
 
 ## Implemented and merged
 
@@ -11,6 +11,11 @@
 - Project-page More actions is complete in PR #63. TasksPage requests the same shell-owned dialogs through ProjectDialogService. [Project-page verification](../verification/project-page-actions.md)
 - Title and Markdown description share one editor and one atomic save. Drafts survive failed saves; project-editor drafts survive option refreshes.
 - Planned dates express intention and due dates express obligations. Today includes planned-today and unplanned due-today tasks. Focus/Planning layouts, bulk planning, overdue indicators, and date-specific Upcoming columns are implemented. A later planned date does not erase an overdue obligation.
+
+### Recurring tasks
+
+- The backend lifecycle through completion-based Resume (Phase 6B4B.1) is merged on main and has disposable PostgreSQL 17.11/17.6 plus native local Supabase verification. This is local source/test evidence only; no hosted installation, client RPC grants, worker/job activation, or recurrence UI is established. [Backend acceptance and integration readiness](../verification/recurring-tasks-backend-acceptance.md), [latest lifecycle verification](../verification/recurring-tasks-completion-resume.md)
+- Fixed projections, exact projected-slot materialization, recurrence-aware TasksStore snapshots/actions, and Missed/Skipped archive filtering are not implemented. The current task views would treat those not-done outcomes as open if recurrence rows were exposed. Phase 7 store integration is the next planned slice; RPCs remain closed pending integration and release gates.
 
 ### Responsive navigation and accessibility
 
@@ -51,4 +56,4 @@ The [deployment-readiness report](../verification/hosted-deployment-readiness.md
 
 ## Next steps
 
-Finish this bounded Pass 2C documentation reconciliation, then perform a tightly limited Pass 3 of useful explanations for non-obvious behavior. Resume feature development with the next approved feature-design work. Preserve the later sequence of recurring tasks, a dedicated second UI/UX assessment/polish, Habit Tracker, and later planning evaluation. Exploratory features remain uncommitted, and wider beta expansion remains gated.
+Continue only the approved quality work that remains, then advance recurring tasks through the Phase 7 TasksStore read/write integration described in the [backend readiness report](../verification/recurring-tasks-backend-acceptance.md). The dedicated second UI/UX assessment/polish, Habit Tracker, and later planning evaluation remain after recurring tasks. Exploratory features remain uncommitted, and wider beta expansion remains gated.

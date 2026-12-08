@@ -44,9 +44,11 @@ These are **not** tasks to defer behind visual polish when they block safe beta 
 
 Continue project/task affordances, navigation, quick capture, useful keyboard interactions, reliable status/error feedback and styling/accessibility consistency. Do not expand scope with speculative tags, general collaboration, or large infrastructure.
 
-## Planned: Recurring tasks
+## In progress: Recurring tasks
 
-Distinguish calendar-anchored recurrence from completion-relative recurrence. Define skip/overdue/exception/history behavior before building.
+The date engine, additive schema, conversion/outcomes/rescheduling, bounded reconciliation, pause/end, rule revisions, and fixed/completion-based Resume are implemented on main through Phase 6B4B.1. Disposable PostgreSQL 17.11/17.6 and native local Supabase verification is recorded; this does not establish hosted installation, activation, or UI acceptance. [Backend acceptance and integration readiness](../verification/recurring-tasks-backend-acceptance.md)
+
+The next planned slice is Phase 7, TasksStore read/write integration. Fixed projections, exact-slot materialization, combined task/series/rule snapshots, and archive-aware Missed/Skipped handling remain outstanding. Keep RPC grants closed and production API-only until the implementation and separate release gates are accepted. The second UI/UX assessment, Habit Tracker, and later planning evaluation remain sequenced after recurrence.
 
 ## Planned: Dedicated second UI/UX assessment
 
