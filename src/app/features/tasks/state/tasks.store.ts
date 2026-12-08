@@ -14,6 +14,17 @@ import type {
     RecurringTask,
 } from '@/features/tasks/recurrence/recurrence-read.model';
 import {
+    RecurringTaskConversionRpcError,
+    type CanonicalRecurringTaskConversionRule,
+    type RecurringTaskConversionRequest,
+    type RecurringTaskConversionResponse,
+    type RecurringTaskConversionRule,
+} from '@/features/tasks/recurrence/recurrence-conversion.model';
+import {
+    canonicalizeRecurringTaskConversionRule,
+    convertTaskToRecurring,
+} from '@/features/tasks/recurrence/recurrence-conversion.queries';
+import {
     RecurringOutcomeRpcError,
     type RecurringOutcomeOperation,
     type RecurringOutcomeRequest,
@@ -68,9 +79,18 @@ interface PendingRecurringRescheduleRequest extends RecurringRescheduleRequest {
     readonly acknowledgedAfterRefreshId: number | null;
 }
 
+interface PendingRecurringConversionRequest extends RecurringTaskConversionRequest {
+    readonly ownerId: string;
+    readonly operation: 'convert';
+    readonly rule: CanonicalRecurringTaskConversionRule;
+    readonly status: RecurringOutcomeRequestStatus;
+    readonly acknowledgedAfterRefreshId: number | null;
+}
+
 type PendingRecurringTaskRequest =
     | PendingRecurringOutcomeRequest
-    | PendingRecurringRescheduleRequest;
+    | PendingRecurringRescheduleRequest
+    | PendingRecurringConversionRequest;
 
 interface InFlightRecurringTaskOperation {
     readonly intent: string;
@@ -1390,9 +1410,11 @@ export class TasksStore {
     private async reconcileRecurringReceipt(
         affectedTaskIds: readonly string[],
         refreshErrorMessage: string,
+        validatePublication?: () => void,
     ): Promise<void> {
         this.markRecurringReceiptTasks(affectedTaskIds);
         if (!(await this.refreshTasks())) throw new Error(refreshErrorMessage);
+        validatePublication?.();
     }
 
     private async recoverRecurringMutationError(
@@ -1402,6 +1424,7 @@ export class TasksStore {
         rpcAcknowledged: boolean,
         acknowledgedRefreshMessage: string,
         fallbackMessage: string,
+        validateRecoveredPublication?: () => void,
     ): Promise<void> {
         if (!isOwnerCurrent()) throw error;
         if (!rpcAttempted) throw error;
@@ -1413,16 +1436,24 @@ export class TasksStore {
             // Preserve the operation error and original retry identity.
         }
         if (!isOwnerCurrent()) throw error;
-        if (rpcAcknowledged && readPublished) return;
+        let failure = error;
+        if (rpcAcknowledged && readPublished) {
+            try {
+                validateRecoveredPublication?.();
+                return;
+            } catch (validationError) {
+                failure = validationError;
+            }
+        }
 
         const message =
             rpcAcknowledged && !readPublished
                 ? acknowledgedRefreshMessage
-                : error instanceof Error
-                  ? error.message
+                : failure instanceof Error
+                  ? failure.message
                   : fallbackMessage;
         this.error.set(message);
-        throw error;
+        throw failure;
     }
 
     async toggleDone(task: Task): Promise<void> {
@@ -1505,13 +1536,29 @@ export class TasksStore {
         await this.runRecurringOutcomeIntent(taskId, 'skip');
     }
 
+    async convertTaskToRecurring(taskId: string, rule: RecurringTaskConversionRule): Promise<void> {
+        await this.runRecurringConversionIntent(taskId, rule);
+    }
+
+    async retryRecurringTaskConversion(taskId: string): Promise<void> {
+        const ownerId = this.auth.userId();
+        if (!ownerId) throw new Error('User not authenticated');
+        const request = this.pendingRecurringTaskRequests.get(
+            this.outcomeRequestKey(ownerId, taskId),
+        );
+        if (!request || request.operation !== 'convert') {
+            throw new Error('There is no unresolved recurring task conversion to retry.');
+        }
+        await this.runRecurringConversionIntent(taskId, undefined, request);
+    }
+
     async retryRecurringOccurrenceOutcome(taskId: string): Promise<void> {
         const ownerId = this.auth.userId();
         if (!ownerId) throw new Error('User not authenticated');
         const request = this.pendingRecurringTaskRequests.get(
             this.outcomeRequestKey(ownerId, taskId),
         );
-        if (!request || request.operation === 'reschedule') {
+        if (!request || request.operation === 'reschedule' || request.operation === 'convert') {
             throw new Error('There is no unresolved recurring outcome to retry.');
         }
         await this.runRecurringOutcomeIntent(taskId, request.operation, request);
@@ -1534,6 +1581,261 @@ export class TasksStore {
             undefined,
             request,
         );
+    }
+
+    private runRecurringConversionIntent(
+        taskId: string,
+        rule: RecurringTaskConversionRule | undefined,
+        retryRequest?: PendingRecurringConversionRequest,
+    ): Promise<void> {
+        const ownerId = this.auth.userId();
+        if (!ownerId) return Promise.reject(new Error('User not authenticated'));
+        if (!this.syncConfig.recurrenceReadEnabled) {
+            return Promise.reject(new Error('Recurring task conversion is disabled.'));
+        }
+        if (this.syncConfig.mode !== 'api-only') {
+            return Promise.reject(
+                new Error('Recurring task conversion requires API-only synchronization.'),
+            );
+        }
+
+        const canonicalRule =
+            retryRequest?.rule ?? (rule ? canonicalizeRecurringTaskConversionRule(rule) : null);
+        if (!canonicalRule) {
+            return Promise.reject(new Error('A recurrence rule is required for conversion.'));
+        }
+        const key = this.outcomeRequestKey(ownerId, taskId);
+        const pending = this.pendingRecurringTaskRequests.get(key);
+        const intent = JSON.stringify({ operation: 'convert', rule: canonicalRule });
+        const active = this.inFlightRecurringTaskOperations.get(key);
+        if (active) {
+            if (active.intent !== intent) {
+                return Promise.reject(
+                    new Error('A different recurring operation is already in progress.'),
+                );
+            }
+            return active.promise;
+        }
+        if (retryRequest && pending !== retryRequest) {
+            return Promise.reject(
+                new Error('The recurring task conversion is no longer available to retry.'),
+            );
+        }
+        if (!retryRequest && pending) {
+            return Promise.reject(
+                new Error('An unresolved recurring operation exists; retry it explicitly first.'),
+            );
+        }
+
+        const execution = this.executeRecurringConversion(
+            taskId,
+            ownerId,
+            canonicalRule,
+            retryRequest,
+        );
+        this.inFlightRecurringTaskOperations.set(key, { intent, promise: execution });
+        const clearInFlight = () => {
+            if (this.inFlightRecurringTaskOperations.get(key)?.promise === execution) {
+                this.inFlightRecurringTaskOperations.delete(key);
+            }
+        };
+        void execution.then(clearInFlight, clearInFlight);
+        return execution;
+    }
+
+    private assertConversionMatchesSnapshot(
+        ownerId: string,
+        response: RecurringTaskConversionResponse,
+    ): void {
+        const snapshot = this.recurrenceServerSnapshot();
+        const series = snapshot?.series.find(
+            (row) => row.id === response.seriesId && row.user_id === ownerId,
+        );
+        const rule = snapshot?.rules.find(
+            (row) =>
+                row.id === response.ruleId &&
+                row.series_id === response.seriesId &&
+                row.user_id === ownerId,
+        );
+        const task = snapshot?.tasks.find((row) => row.id === response.taskId);
+        const slotRows =
+            snapshot?.materializedSlots.filter((row) => row.taskId === response.taskId) ?? [];
+        const matchingSlot = slotRows.some(
+            (row) => row.seriesId === response.seriesId && row.ruleVersionId === response.ruleId,
+        );
+        const taskMatches = task
+            ? (
+                  task as Task & {
+                      recurring_series_id?: string | null;
+                      recurrence_rule_id?: string | null;
+                  }
+              ).recurring_series_id === response.seriesId &&
+              (task as Task & { recurrence_rule_id?: string | null }).recurrence_rule_id ===
+                  response.ruleId
+            : true;
+
+        if (
+            !snapshot ||
+            snapshot.ownerId !== ownerId ||
+            !series ||
+            !rule ||
+            !taskMatches ||
+            (task !== undefined && !matchingSlot) ||
+            (slotRows.length > 0 && !matchingSlot)
+        ) {
+            throw new Error(
+                'The conversion receipt did not match the coherent recurrence snapshot.',
+            );
+        }
+    }
+
+    private async executeRecurringConversion(
+        taskId: string,
+        ownerId: string,
+        rule: CanonicalRecurringTaskConversionRule,
+        retryRequest?: PendingRecurringConversionRequest,
+    ): Promise<void> {
+        const generationAtStart = this.sessionGeneration;
+        const isOwnerCurrent = () =>
+            generationAtStart === this.sessionGeneration && this.auth.userId() === ownerId;
+        const key = this.outcomeRequestKey(ownerId, taskId);
+        let request = retryRequest;
+        let rpcAttempted = false;
+        let rpcAcknowledged = false;
+        let seriesGuard: string | null = null;
+        let receipt: RecurringTaskConversionResponse | undefined;
+
+        const validatePublication = () => {
+            if (!receipt) {
+                throw new Error('The conversion receipt is unavailable for snapshot validation.');
+            }
+            try {
+                this.assertConversionMatchesSnapshot(ownerId, receipt);
+            } catch (error) {
+                if (request?.status === 'acknowledged') {
+                    request = {
+                        ...request,
+                        acknowledgedAfterRefreshId: this.latestRefreshRequest,
+                    };
+                    this.pendingRecurringTaskRequests.set(key, request);
+                }
+                throw error;
+            }
+        };
+
+        try {
+            const result = await this.runMutation(taskId, async (isCurrentSession) => {
+                const snapshot = await this.requireRecurringMutationSnapshot(
+                    ownerId,
+                    isCurrentSession,
+                    isOwnerCurrent,
+                );
+                const authoritativeTask = snapshot.tasks.find((task) => task.id === taskId);
+                if (!request) {
+                    if (!authoritativeTask) {
+                        throw new Error('Task is missing from the complete task snapshot.');
+                    }
+                    if (this.hasRecurringTaskHint(taskId, authoritativeTask)) {
+                        throw new Error('Only ordinary tasks can be converted to recurring tasks.');
+                    }
+                    if (
+                        authoritativeTask.is_done ||
+                        authoritativeTask.completed_at !== null ||
+                        !['todo', 'in_progress', 'waiting', 'deferred'].includes(
+                            authoritativeTask.status,
+                        )
+                    ) {
+                        throw new Error('Only active incomplete tasks can be converted.');
+                    }
+
+                    request = this.registerRecurringRequest(key, request, () => ({
+                        ownerId,
+                        taskId,
+                        requestId: crypto.randomUUID(),
+                        expectedUpdatedAt: authoritativeTask.updated_at,
+                        rule,
+                        operation: 'convert',
+                        status: 'unresolved',
+                        acknowledgedAfterRefreshId: null,
+                    }));
+                }
+
+                // A receipt retry is still replayed after eligibility or recurrence metadata changes.
+                const currentTask = authoritativeTask as
+                    | (Task & { recurring_series_id?: string | null })
+                    | undefined;
+                if (currentTask?.recurring_series_id) {
+                    const currentSeriesGuard = this.seriesOutcomeGuardKey(
+                        generationAtStart,
+                        ownerId,
+                        currentTask.recurring_series_id,
+                    );
+                    if (this.inFlightRecurringSeries.has(currentSeriesGuard)) {
+                        throw new Error(
+                            'Another recurring operation for this series is in progress.',
+                        );
+                    }
+                    seriesGuard = currentSeriesGuard;
+                    this.inFlightRecurringSeries.add(seriesGuard);
+                }
+
+                rpcAttempted = true;
+                try {
+                    const response = await convertTaskToRecurring(this.supabase, request);
+                    receipt = response;
+                    rpcAcknowledged = true;
+                    request = this.acknowledgeRecurringRequest(
+                        key,
+                        request,
+                        isCurrentSession,
+                        isOwnerCurrent,
+                    );
+                    if (!seriesGuard) {
+                        const responseSeriesGuard = this.seriesOutcomeGuardKey(
+                            generationAtStart,
+                            ownerId,
+                            response.seriesId,
+                        );
+                        if (!this.inFlightRecurringSeries.has(responseSeriesGuard)) {
+                            seriesGuard = responseSeriesGuard;
+                            this.inFlightRecurringSeries.add(seriesGuard);
+                        }
+                    }
+                    this.markRecurringReceiptTasks([response.taskId]);
+                    return { response };
+                } catch (error: unknown) {
+                    if (
+                        error instanceof RecurringTaskConversionRpcError &&
+                        !error.outcomeUncertain
+                    ) {
+                        if (this.pendingRecurringTaskRequests.get(key) === request) {
+                            this.pendingRecurringTaskRequests.delete(key);
+                        }
+                        request = undefined;
+                    }
+                    throw error;
+                }
+            });
+
+            if (!isOwnerCurrent()) return;
+            await this.reconcileRecurringReceipt(
+                [result.response.taskId],
+                'The conversion was acknowledged, but its coherent refresh was superseded. Refresh and retry.',
+                validatePublication,
+            );
+        } catch (error: unknown) {
+            await this.recoverRecurringMutationError(
+                error,
+                isOwnerCurrent,
+                rpcAttempted,
+                rpcAcknowledged,
+                'The conversion was acknowledged, but no coherent refresh was published. Refresh and retry.',
+                'Recurring task conversion failed',
+                validatePublication,
+            );
+        } finally {
+            if (seriesGuard) this.inFlightRecurringSeries.delete(seriesGuard);
+        }
     }
 
     async confirmRecurringOccurrenceKeep(
