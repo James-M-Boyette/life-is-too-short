@@ -15,7 +15,7 @@
 ### Recurring tasks
 
 - The backend lifecycle through completion-based Resume (Phase 6B4B.1) is merged on main and has disposable PostgreSQL 17.11/17.6 plus native local Supabase verification. This is local source/test evidence only; no hosted installation, client RPC grants, worker/job activation, or recurrence UI is established. [Backend acceptance and integration readiness](../verification/recurring-tasks-backend-acceptance.md), [latest lifecycle verification](../verification/recurring-tasks-completion-resume.md)
-- Fixed projections, exact projected-slot materialization, recurrence-aware TasksStore snapshots/actions, and Missed/Skipped archive filtering are not implemented. The current task views would treat those not-done outcomes as open if recurrence rows were exposed. Phase 7 store integration is the next planned slice; RPCs remain closed pending integration and release gates.
+- Phase 7A adds recurrence TypeScript read models and opt-in owner-scoped read queries. They are not connected to TasksStore. Fixed projections, exact projected-slot materialization, coherent cross-table snapshots, recurrence-aware store integration/actions, and Missed/Skipped view filtering remain outstanding. RPCs remain closed pending integration and release gates. [Phase 7A read-contract report](../verification/recurring-tasks-read-contracts.md)
 
 ### Responsive navigation and accessibility
 
@@ -56,4 +56,4 @@ The [deployment-readiness report](../verification/hosted-deployment-readiness.md
 
 ## Next steps
 
-Continue only the approved quality work that remains, then advance recurring tasks through the Phase 7 TasksStore read/write integration described in the [backend readiness report](../verification/recurring-tasks-backend-acceptance.md). The dedicated second UI/UX assessment/polish, Habit Tracker, and later planning evaluation remain after recurring tasks. Exploratory features remain uncommitted, and wider beta expansion remains gated.
+Continue recurring tasks with Phase 7B: review and establish a coherent owner-authorized snapshot read capability, then integrate the accepted contracts into TasksStore. The [backend readiness report](../verification/recurring-tasks-backend-acceptance.md) and [Phase 7A report](../verification/recurring-tasks-read-contracts.md) record the remaining boundaries. The dedicated second UI/UX assessment/polish, Habit Tracker, and later planning evaluation remain after recurring tasks. Exploratory features remain uncommitted, and wider beta expansion remains gated.
