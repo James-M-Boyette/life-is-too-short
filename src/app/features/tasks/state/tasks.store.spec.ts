@@ -57,6 +57,7 @@ describe('TasksStore', () => {
     let update: ReturnType<typeof vi.fn>;
     let eq: ReturnType<typeof vi.fn>;
     let select: ReturnType<typeof vi.fn>;
+    let rpc: ReturnType<typeof vi.fn>;
     let realtimeEvent: (payload: { eventType: string; new?: Task; old?: Task }) => void;
 
     beforeEach(() => {
@@ -64,6 +65,7 @@ describe('TasksStore', () => {
         update = vi.fn();
         eq = vi.fn();
         select = vi.fn();
+        rpc = vi.fn();
         single = vi.fn();
         userId = signal<string | null>(null);
 
@@ -96,7 +98,7 @@ describe('TasksStore', () => {
             providers: [
                 TasksStore,
                 // Keep raw-event regressions independent of the production rollout mode.
-                { provide: TASK_SYNC_CONFIG, useValue: { mode: 'postgres-changes', safetyRefreshMs: 120_000 } },
+                { provide: TASK_SYNC_CONFIG, useValue: { mode: 'postgres-changes', recurrenceReadEnabled: false, safetyRefreshMs: 120_000 } },
                 {
                     provide: AuthStore,
                     useValue: { userId },
@@ -105,6 +107,7 @@ describe('TasksStore', () => {
                     provide: SUPABASE_CLIENT,
                     useValue: {
                         from,
+                        rpc,
                         channel: vi.fn().mockReturnValue(channel),
                         removeChannel: vi.fn().mockResolvedValue(undefined),
                     },
@@ -157,6 +160,265 @@ describe('TasksStore', () => {
         await store.remove(store.tasks()[0].id);
         expect(store.tasks()).toEqual([]);
         expect(TestBed.inject(SUPABASE_CLIENT).channel).not.toHaveBeenCalled();
+    });
+
+    function coherentResponse(tasks: Task[], owner = 'user-1') {
+        const rpcArguments = rpc.mock.calls.at(-1)?.[1] as
+            | { p_projection_from?: string; p_projection_through?: string }
+            | undefined;
+        const rows = tasks.map((task) => ({
+            ...task,
+            recurring_series_id: null,
+            recurrence_rule_id: null,
+            recurrence_index: null,
+            original_scheduled_date: null,
+            original_available_at: null,
+            original_expires_on: null,
+            original_expires_at: null,
+            recurrence_policy: null,
+            keep_outstanding_override: null,
+            recurrence_outcome: null,
+            outcome_effective_at: null,
+            outcome_recorded_at: null,
+            recurrence_revision: null,
+            recurrence_advanced_at: null,
+            recurrence_calendar_anchor_date: null,
+            generated_from_task_id: null,
+        }));
+        return {
+            contract_version: 1,
+            owner_id: owner,
+            complete: true,
+            tasks: rows,
+            task_count: rows.length,
+            series: [],
+            series_count: 0,
+            rule_versions: [],
+            rule_version_count: 0,
+            materialized_slots: [],
+            materialized_slot_count: 0,
+            projection_horizon: {
+                from_date: rpcArguments?.p_projection_from,
+                through_date: rpcArguments?.p_projection_through,
+                inclusive: true,
+            },
+            management_page: {
+                series: [],
+                current_rule_versions: [],
+                page_size: 50,
+                has_more: false,
+                next_cursor: null,
+            },
+            resource_limits: {
+                max_projection_horizon_days: 90,
+                management_page_size_max: 100,
+                max_response_bytes: 33_554_432,
+                statement_timeout_ms: 25_000,
+                working_set_task_limit: null,
+            },
+        };
+    }
+
+    function pendingRpc() {
+        const request = deferred<{ data: unknown; error: Error | null }>();
+        const started = deferred<void>();
+        let signal: AbortSignal | undefined;
+        const query = {
+            abortSignal: vi.fn((value: AbortSignal) => { signal = value; return query; }),
+            then: request.promise.then.bind(request.promise),
+        };
+        rpc.mockImplementationOnce(() => { started.resolve(); return query; });
+        return { request, started: started.promise, query, signal: () => signal };
+    }
+
+    it('publishes a validated coherent server snapshot while keeping production task-only reads disabled by default', async () => {
+        await authenticateForCreation();
+        expect(TestBed.inject(TASK_SYNC_CONFIG).recurrenceReadEnabled).toBe(false);
+        expect(rpc).not.toHaveBeenCalled();
+        const fromCallsBeforeRpc = from.mock.calls.length;
+
+        const syncConfig = TestBed.inject(TASK_SYNC_CONFIG);
+        syncConfig.recurrenceReadEnabled = true;
+        const row = createTask({ id: 'server-task' });
+        rpc.mockReturnValueOnce({
+            abortSignal: vi.fn().mockReturnThis(),
+            then: (resolve: (result: unknown) => void) => Promise.resolve({ data: coherentResponse([row]), error: null }).then(resolve),
+        });
+        await store.refreshTasks();
+
+        expect(rpc).toHaveBeenCalledExactlyOnceWith('read_recurring_task_working_set', expect.objectContaining({
+            p_management_after: null,
+            p_management_limit: 50,
+            p_projection_through: expect.any(String),
+            p_projection_from: expect.any(String),
+        }));
+        expect(from).toHaveBeenCalledTimes(fromCallsBeforeRpc);
+        expect(store.tasks().map(({ id }) => id)).toEqual([row.id]);
+        expect(store.recurrenceServerSnapshot()?.tasks).toHaveLength(1);
+        expect(store.recurrenceServerSnapshot()?.contractVersion).toBe(1);
+    });
+
+    it('does not fall back or replace the last valid snapshot after an RPC error', async () => {
+        await authenticateForCreation();
+        const syncConfig = TestBed.inject(TASK_SYNC_CONFIG);
+        syncConfig.recurrenceReadEnabled = true;
+        const fromCallsBeforeRpc = from.mock.calls.length;
+        const previous = createTask({ id: 'last-valid' });
+        rpc.mockReturnValueOnce({
+            abortSignal: vi.fn().mockReturnThis(),
+            then: (resolve: (result: unknown) => void) => Promise.resolve({ data: coherentResponse([previous]), error: null }).then(resolve),
+        });
+        await store.refreshTasks();
+        const accepted = store.recurrenceServerSnapshot();
+
+        rpc.mockReturnValueOnce({
+            abortSignal: vi.fn().mockReturnThis(),
+            then: (resolve: (result: unknown) => void) => Promise.resolve({
+                data: null,
+                error: new Error('Response exceeds 32 MiB'),
+            }).then(resolve),
+        });
+        await expect(store.refreshTasks()).rejects.toThrow('Response exceeds 32 MiB');
+        expect(store.tasks().map(({ id }) => id)).toEqual([previous.id]);
+        expect(store.recurrenceServerSnapshot()).toBe(accepted);
+        expect(from).toHaveBeenCalledTimes(fromCallsBeforeRpc);
+        expect(store.error()).toBe('Unable to read recurring working set: Response exceeds 32 MiB');
+    });
+
+    it('lets only the latest overlapping recurrence refresh publish its response', async () => {
+        await authenticateForCreation();
+        TestBed.inject(TASK_SYNC_CONFIG).recurrenceReadEnabled = true;
+        const older = pendingRpc();
+        const olderRefresh = store.refreshTasks();
+        await older.started;
+        const newer = pendingRpc();
+        const newerRefresh = store.refreshTasks();
+        await newer.started;
+
+        older.request.resolve({ data: coherentResponse([createTask({ id: 'older' })]), error: null });
+        await olderRefresh;
+        expect(store.recurrenceServerSnapshot()).toBeNull();
+
+        newer.request.resolve({ data: coherentResponse([createTask({ id: 'newer' })]), error: null });
+        await newerRefresh;
+        expect(store.recurrenceServerSnapshot()?.tasks.map(({ id }) => id)).toEqual(['newer']);
+    });
+
+    it('preserves a local edit overlay while retaining the unchanged coherent server response', async () => {
+        await authenticateForCreation();
+        TestBed.inject(TASK_SYNC_CONFIG).recurrenceReadEnabled = true;
+        const original = createTask({ id: 'edited-during-read', title: 'Server title' });
+        store.tasks.set([original]);
+        const read = pendingRpc();
+        const refreshing = store.refreshTasks();
+        await read.started;
+
+        single.mockResolvedValueOnce({ data: { title: 'Local title', description: null }, error: null });
+        const saving = store.updateContent(original, { title: 'Local title', description: null });
+        await saving;
+        read.request.resolve({ data: coherentResponse([original]), error: null });
+        await refreshing;
+
+        expect(store.tasks()[0].title).toBe('Local title');
+        expect(store.recurrenceServerSnapshot()?.tasks[0].title).toBe('Server title');
+    });
+
+    it('protects a pending local creation from a coherent refresh and keeps it out of the server snapshot', async () => {
+        await authenticateForCreation();
+        TestBed.inject(TASK_SYNC_CONFIG).recurrenceReadEnabled = true;
+        const read = pendingRpc();
+        const refreshing = store.refreshTasks();
+        await read.started;
+        const inserted = deferred<{ data: Task; error: null }>();
+        const insert = vi.fn(() => ({ select: () => ({ single: () => inserted.promise }) }));
+        from.mockReturnValueOnce({ insert });
+        const creating = store.addTask({ title: 'Local creation', description: null, projectId: null });
+        const optimistic = store.tasks()[0];
+
+        read.request.resolve({ data: coherentResponse([]), error: null });
+        await refreshing;
+        expect(store.tasks()).toEqual([optimistic]);
+        expect(store.recurrenceServerSnapshot()?.tasks).toEqual([]);
+
+        inserted.resolve({ data: createTask({ ...optimistic }), error: null });
+        await creating;
+        expect(store.tasks()[0].id).toBe(optimistic.id);
+    });
+
+    it('preserves a local deletion tombstone when a coherent refresh returns the deleted task', async () => {
+        await authenticateForCreation();
+        TestBed.inject(TASK_SYNC_CONFIG).recurrenceReadEnabled = true;
+        const deletedTask = createTask({ id: 'deleted-during-read' });
+        store.tasks.set([deletedTask]);
+        const read = pendingRpc();
+        const refreshing = store.refreshTasks();
+        await read.started;
+
+        from.mockReturnValueOnce({
+            delete: vi.fn().mockReturnValue({
+                eq: vi.fn().mockReturnThis(),
+                then: (resolve: (result: unknown) => void) => Promise.resolve({ error: null }).then(resolve),
+            }),
+        });
+        const deleting = store.remove(deletedTask.id);
+        await vi.waitFor(() => expect(store.tasks()).toEqual([]));
+
+        read.request.resolve({ data: coherentResponse([deletedTask]), error: null });
+        await refreshing;
+        await deleting;
+        expect(store.tasks()).toEqual([]);
+        expect(store.recurrenceServerSnapshot()?.tasks.map(({ id }) => id)).toEqual([deletedTask.id]);
+    });
+
+    it('clears recurrence snapshot state on account switch and logout, ignoring an older account response', async () => {
+        TestBed.inject(TASK_SYNC_CONFIG).recurrenceReadEnabled = true;
+        const first = pendingRpc();
+        userId.set('A');
+        TestBed.tick();
+        await first.started;
+        first.request.resolve({ data: coherentResponse([createTask({ user_id: 'A' })], 'A'), error: null });
+        await vi.waitFor(() => expect(store.recurrenceServerSnapshot()?.ownerId).toBe('A'));
+
+        const oldAccount = pendingRpc();
+        const oldRefresh = store.refreshTasks();
+        await oldAccount.started;
+        const current = pendingRpc();
+        userId.set('B');
+        TestBed.tick();
+        expect(store.tasks()).toEqual([]);
+        expect(store.recurrenceServerSnapshot()).toBeNull();
+        oldAccount.request.resolve({ data: coherentResponse([createTask({ user_id: 'A' })], 'A'), error: null });
+        await oldRefresh;
+        expect(store.recurrenceServerSnapshot()).toBeNull();
+
+        await current.started;
+        current.request.resolve({ data: coherentResponse([createTask({ user_id: 'B' })], 'B'), error: null });
+        await vi.waitFor(() => expect(store.recurrenceServerSnapshot()?.ownerId).toBe('B'));
+        userId.set(null);
+        TestBed.tick();
+        expect(store.tasks()).toEqual([]);
+        expect(store.recurrenceServerSnapshot()).toBeNull();
+    });
+
+    it('aborts the recurrence RPC at the existing 30-second whole-snapshot deadline', async () => {
+        await authenticateForCreation();
+        TestBed.inject(TASK_SYNC_CONFIG).recurrenceReadEnabled = true;
+        const fromCallsBeforeRpc = from.mock.calls.length;
+        vi.useFakeTimers();
+        try {
+            const read = pendingRpc();
+            const refresh = store.refreshTasks();
+            await read.started;
+            const rejected = expect(refresh).rejects.toThrow('Task refresh timed out. Check your connection and try again.');
+            await vi.advanceTimersByTimeAsync(30_000);
+            await rejected;
+            expect(read.signal()?.aborted).toBe(true);
+            expect(store.tasks()).toEqual([]);
+            expect(store.recurrenceServerSnapshot()).toBeNull();
+            expect(from).toHaveBeenCalledTimes(fromCallsBeforeRpc);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('keeps one task identity when Realtime INSERT arrives before the HTTP creation response', async () => {

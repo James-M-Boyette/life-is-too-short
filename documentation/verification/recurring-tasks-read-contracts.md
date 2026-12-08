@@ -40,4 +40,4 @@ No database behavior was changed, so no disposable SQL test was required. Hosted
 
 ## Phase 7B.1 follow-up
 
-The unmerged [coherent working-set read](recurring-tasks-coherent-read.md) now supplies the previously outstanding single-snapshot database capability. This report's independent REST query orchestration cannot establish that property and becomes redundant only after Phase 7B.2 integrates the RPC. Preserve the Phase 7A models and reusable validation/transformations where compatible; defer deleting the orchestration until replacement integration and tests pass. No live TasksStore path has changed.
+The [coherent working-set read](recurring-tasks-coherent-read.md) is on updated main. The unmerged [Phase 7B.2 branch](recurring-tasks-store-snapshot.md) integrates it into TasksStore and removes this report's superseded independent REST query orchestration after replacement tests passed. The reusable models and archive-history pagination remain. RPC execution is still disabled by default and closed at the database grant boundary; production loading remains task-only.

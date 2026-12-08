@@ -7,6 +7,7 @@ describe('Angular unit-test environment', () => {
         expect(new URL(environment.supabaseUrl).hostname).toBe('127.0.0.1');
         expect(environment.supabaseAnonKey).toBe('test-anon-key');
         expect(environment.taskSyncMode).toBe('api-only');
+        expect(environment.recurrenceReadEnabled).toBe(false);
         expect(environment.production).toBe(false);
     });
 });

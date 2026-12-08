@@ -60,7 +60,7 @@ describe.runIf(local)('Stage 3 actual multi-device task synchronization', () => 
             const injector = createEnvironmentInjector([TasksStore,
                 { provide: AuthStore, useValue: { userId: user } },
                 { provide: SUPABASE_CLIENT, useValue: source.client },
-                { provide: TASK_SYNC_CONFIG, useValue: { mode: 'broadcast', safetyRefreshMs: 120_000 } },
+                { provide: TASK_SYNC_CONFIG, useValue: { mode: 'broadcast', recurrenceReadEnabled: false, safetyRefreshMs: 120_000 } },
             ], TestBed.inject(EnvironmentInjector));
             injectors.push(injector); const store = injector.get(TasksStore); TestBed.tick(); return { store, user };
         };

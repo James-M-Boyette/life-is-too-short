@@ -6,6 +6,8 @@ import type { RealtimeChannel } from '@supabase/supabase-js';
 import type { TaskContent } from '../models/task-content.model';
 import type { TaskPlanningPlacement } from '@/features/tasks/models/task-schedule-drop.model';
 import type { Task } from '@/features/tasks/models/tasks.model';
+import type { RecurrenceAwareWorkingSet } from '@/features/tasks/recurrence/recurrence-read.model';
+import { readRecurrenceAwareSnapshot } from '@/features/tasks/recurrence/recurrence-read.queries';
 import {
     calculateTaskPosition,
     getFirstTaskPosition,
@@ -15,6 +17,7 @@ import {
 } from '@/features/tasks/utils/task-ordering.util';
 import { AuthStore } from '@/shared/supabase/auth.store';
 import { SUPABASE_CLIENT } from '@/shared/supabase/supabase.client';
+import { addLocalDays, getLocalDateString } from '@/shared/utils/date.util';
 
 import { TASK_SYNC_CONFIG } from './task-sync.config';
 
@@ -32,6 +35,9 @@ type AddTaskInput = {
 @Injectable({ providedIn: 'root' })
 export class TasksStore {
     readonly tasks = signal<Task[]>([]); // What Tasks are currently available?
+    private readonly recurrenceServerSnapshotState = signal<RecurrenceAwareWorkingSet | null>(null);
+    /** Immutable server response; `tasks` may additionally contain newer local optimistic overlays. */
+    readonly recurrenceServerSnapshot = this.recurrenceServerSnapshotState.asReadonly();
     private readonly supabase = inject(SUPABASE_CLIENT);
     readonly loading = signal(false); // Are we fetching them?
     readonly creating = signal(false); // Are we in the process of creating a new task (showing the form)?
@@ -162,6 +168,7 @@ export class TasksStore {
 
             // Clear account-owned rows on logout and direct account switches.
             this.tasks.set([]);
+            this.recurrenceServerSnapshotState.set(null);
             // If no user, mark realtime as disconnected
             if (!userId) {
                 this.realtimeConnected.set(false);
@@ -503,34 +510,53 @@ export class TasksStore {
 
         try {
             const fetchedTasks: Task[] = [];
-            let cursor: string | undefined;
-            // ID is unique and is not changed by normal task mutations. Offset
-            // pagination can skip rows when an earlier row is deleted mid-fetch.
-            // Keep presentation ordering in sortDesc(), separate from retrieval.
-            while (ownsRefresh()) {
-                let query = this.supabase
-                    .from('tasks')
-                    .select('*')
-                    .order('id', { ascending: true });
-                if (cursor !== undefined) query = query.gt('id', cursor);
-                const { data, error } = await query.abortSignal(signal).limit(500);
-                if (error) throw error;
+            let recurrenceSnapshot: RecurrenceAwareWorkingSet | null = null;
+            if (this.syncConfig.recurrenceReadEnabled) {
+                if (!userIdAtStart) throw new Error('An authenticated owner ID is required');
+                const fromDate = getLocalDateString();
+                recurrenceSnapshot = await readRecurrenceAwareSnapshot(
+                    this.supabase,
+                    userIdAtStart,
+                    {
+                        projectionHorizon: { fromDate, throughDate: addLocalDays(fromDate, 89) },
+                        signal,
+                    },
+                );
                 if (!ownsRefresh()) return { applied: false, protected: false };
-                if (!Array.isArray(data)) throw new Error('Incomplete task snapshot: invalid page');
-                // Do not infer completion from a short page: an API cap may be
-                // lower than our requested limit. Only an empty page ends fetch.
-                if (data.length === 0) break;
-                for (const task of data as Task[]) {
-                    if (
-                        typeof task?.id !== 'string' ||
-                        !task.id ||
-                        (cursor !== undefined && task.id <= cursor) ||
-                        (userIdAtStart !== null && task.user_id !== userIdAtStart)
-                    ) {
-                        throw new Error('Incomplete task snapshot: invalid ownership or ID order');
+                fetchedTasks.push(...recurrenceSnapshot.tasks);
+            } else {
+                let cursor: string | undefined;
+                // ID is unique and is not changed by normal task mutations. Offset
+                // pagination can skip rows when an earlier row is deleted mid-fetch.
+                // Keep presentation ordering in sortDesc(), separate from retrieval.
+                while (ownsRefresh()) {
+                    let query = this.supabase
+                        .from('tasks')
+                        .select('*')
+                        .order('id', { ascending: true });
+                    if (cursor !== undefined) query = query.gt('id', cursor);
+                    const { data, error } = await query.abortSignal(signal).limit(500);
+                    if (error) throw error;
+                    if (!ownsRefresh()) return { applied: false, protected: false };
+                    if (!Array.isArray(data))
+                        throw new Error('Incomplete task snapshot: invalid page');
+                    // An API response cap can be below the requested limit. Only
+                    // an empty page establishes completion of this legacy read.
+                    if (data.length === 0) break;
+                    for (const task of data as Task[]) {
+                        if (
+                            typeof task?.id !== 'string' ||
+                            !task.id ||
+                            (cursor !== undefined && task.id <= cursor) ||
+                            (userIdAtStart !== null && task.user_id !== userIdAtStart)
+                        ) {
+                            throw new Error(
+                                'Incomplete task snapshot: invalid ownership or ID order',
+                            );
+                        }
+                        cursor = task.id;
+                        fetchedTasks.push(task);
                     }
-                    cursor = task.id;
-                    fetchedTasks.push(task);
                 }
             }
             if (!ownsRefresh()) return { applied: false, protected: false };
@@ -583,6 +609,7 @@ export class TasksStore {
 
                 return this.sortDesc([...merged.values()]);
             });
+            this.recurrenceServerSnapshotState.set(recurrenceSnapshot);
             this.syncError.set(
                 this.syncConnectionFailed
                     ? 'Live task connection unavailable. Refresh the task list to catch up.'

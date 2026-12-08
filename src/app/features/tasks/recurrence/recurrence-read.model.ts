@@ -102,8 +102,24 @@ export interface ArchivedHistoryPage {
 }
 
 export interface RecurrenceReadConsistency {
-    readonly status: 'unverified' | 'inconsistent';
+    readonly status: 'consistent' | 'unverified' | 'inconsistent';
     readonly reasons: readonly string[];
+}
+
+export interface RecurrenceManagementPage {
+    readonly series: readonly RecurringSeries[];
+    readonly currentRuleVersions: readonly RecurringRuleVersion[];
+    readonly pageSize: number;
+    readonly hasMore: boolean;
+    readonly nextCursor: string | null;
+}
+
+export interface RecurrenceReadResourceLimits {
+    readonly maxProjectionHorizonDays: number;
+    readonly managementPageSizeMax: number;
+    readonly maxResponseBytes: number;
+    readonly statementTimeoutMs: number;
+    readonly workingSetTaskLimit: null;
 }
 
 export interface RecurrenceAwareWorkingSet {
@@ -112,7 +128,9 @@ export interface RecurrenceAwareWorkingSet {
     readonly series: readonly RecurringSeries[];
     readonly rules: readonly RecurringRuleVersion[];
     readonly materializedSlots: readonly MaterializedOccurrenceSlot[];
-    /** Null means this read did not request projection/archive deduplication metadata. */
-    readonly projectionHorizon: RecurrenceProjectionHorizon | null;
+    readonly projectionHorizon: RecurrenceProjectionHorizon;
+    readonly managementPage: RecurrenceManagementPage;
+    readonly resourceLimits: RecurrenceReadResourceLimits;
+    readonly contractVersion: 1;
     readonly consistency: RecurrenceReadConsistency;
 }

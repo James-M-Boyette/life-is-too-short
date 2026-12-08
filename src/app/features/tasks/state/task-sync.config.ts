@@ -3,6 +3,8 @@ import { environment } from '@/environments/environment';
 
 export type TaskSyncConfig = {
     mode: 'postgres-changes' | 'broadcast' | 'api-only';
+    /** Opt in only for a disposable/local schema that grants the read RPC. */
+    recurrenceReadEnabled: boolean;
     /** Visible/online safety catch-up; 0 disables it explicitly. */
     safetyRefreshMs: number;
 };
@@ -14,6 +16,9 @@ export const TASK_SYNC_CONFIG = new InjectionToken<TaskSyncConfig>('TASK_SYNC_CO
         mode:
             (environment as { taskSyncMode?: TaskSyncConfig['mode'] }).taskSyncMode ??
             'postgres-changes',
+        recurrenceReadEnabled:
+            !environment.production &&
+            (environment as { recurrenceReadEnabled?: boolean }).recurrenceReadEnabled === true,
         safetyRefreshMs: 120_000,
     }),
 });

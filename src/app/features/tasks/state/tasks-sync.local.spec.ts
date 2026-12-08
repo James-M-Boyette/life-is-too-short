@@ -41,7 +41,7 @@ describe.runIf(local)('TasksStore actual disposable Supabase synchronization', (
         TestBed.configureTestingModule({ providers: [TasksStore,
             { provide: SUPABASE_CLIENT, useValue: a },
             { provide: AuthStore, useValue: { userId } },
-            { provide: TASK_SYNC_CONFIG, useValue: { mode: local.mode, safetyRefreshMs: 120_000 } },
+            { provide: TASK_SYNC_CONFIG, useValue: { mode: local.mode, recurrenceReadEnabled: false, safetyRefreshMs: 120_000 } },
         ] });
         const store = TestBed.inject(TasksStore); TestBed.tick();
         await vi.waitFor(() => expect(store.tasks()).toHaveLength(count), { timeout: 15000 });
