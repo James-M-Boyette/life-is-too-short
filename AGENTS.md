@@ -1,6 +1,15 @@
 # Agent Behavior
 When a task needs a new branch, choose a concise, descriptive branch name based on the work. Use the codex/ prefix. Create the branch when implementing the task; do not ask me to invent a name.
 
+## Shared-agent handoffs
+
+- The checkout is shared. Before work, record the current branch, base commit, and `git status`; treat every existing staged, unstaged, and untracked change as owned by its current author until they confirm otherwise.
+- Never discard, reset, stash, overwrite, stage, or commit another person's changes. Stage only files belonging to your assignment. Preserve the index and working-tree state you inherit.
+- One agent at a time may modify a shared working directory. Coordinate ownership of the branch and files before continuing a handoff; use separate worktrees for parallel work. Do not make simultaneous edits to the same checkout.
+- For a clean handoff, report the branch/base, relevant commits, changed paths and staged/unstaged state, exact verification commands and results, known failures, and the next unfinished step.
+- For an interrupted handoff, inspect recent commits and the full working-tree status before resuming. Preserve in-progress edits and their staging exactly; do not infer that incomplete work is disposable. Ask the user to clarify ownership only when the evidence does not establish who owns a change.
+- Keep commits on the task's branch. Commit only when the assignment requests it or the user otherwise authorizes it, and report the resulting commit hash. Never commit changes merely to make a handoff look clean.
+
 # Testing, Verification, and Code Quality Policy
 
 ## Primary objective

@@ -33,6 +33,7 @@ For local Supabase development, `pnpm supabaseStart` and `pnpm supabaseStop` use
 - `documentation/project-context/decisions_and_rational.md`: settled decisions.
 - `documentation/project-context/ideas_and_open_questions.md`: ideas **not authorized** for automatic implementation.
 - `documentation/verification/`: reports of particular tests and browser checks, with limitations.
+- `documentation/development/ci-and-branch-protection.md`: pull-request verification, Pages deployment gating, and the manual GitHub branch-protection setup.
 
 The checked-out source, migrations and current GitHub PR state are more authoritative than a dated document.
 
