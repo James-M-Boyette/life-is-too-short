@@ -8,6 +8,16 @@ import type { TaskPlanningPlacement } from '@/features/tasks/models/task-schedul
 import type { Task } from '@/features/tasks/models/tasks.model';
 import type { RecurrenceAwareWorkingSet } from '@/features/tasks/recurrence/recurrence-read.model';
 import { readRecurrenceAwareSnapshot } from '@/features/tasks/recurrence/recurrence-read.queries';
+import type {
+    RecurringSeries,
+    RecurringTask,
+} from '@/features/tasks/recurrence/recurrence-read.model';
+import {
+    RecurringOutcomeRpcError,
+    type RecurringOutcomeOperation,
+    type RecurringOutcomeRequest,
+} from '@/features/tasks/recurrence/recurrence-outcome.model';
+import { applyRecurringOutcome } from '@/features/tasks/recurrence/recurrence-outcome.queries';
 import {
     calculateTaskPosition,
     getFirstTaskPosition,
@@ -32,6 +42,24 @@ type AddTaskInput = {
     plannedDate?: string | null;
 };
 
+type RecurringOutcomeIntent = 'toggle' | 'skip';
+
+interface PendingRecurringOutcomeRequest extends RecurringOutcomeRequest {
+    readonly ownerId: string;
+    readonly seriesId: string;
+    readonly operation: RecurringOutcomeOperation;
+}
+
+interface InFlightRecurringOutcome {
+    readonly intent: RecurringOutcomeIntent;
+    readonly promise: Promise<void>;
+}
+
+interface RecurringOutcomeContext {
+    readonly task: RecurringTask;
+    readonly series: RecurringSeries;
+}
+
 @Injectable({ providedIn: 'root' })
 export class TasksStore {
     readonly tasks = signal<Task[]>([]); // What Tasks are currently available?
@@ -45,6 +73,12 @@ export class TasksStore {
     private readonly pendingTaskIds = new Set<string>();
     private readonly pendingCreations = new Map<string, Promise<void>>();
     private readonly taskMutationQueues = new Map<string, Promise<void>>();
+    private readonly pendingRecurringOutcomeRequests = new Map<
+        string,
+        PendingRecurringOutcomeRequest
+    >();
+    private readonly inFlightRecurringOutcomes = new Map<string, InFlightRecurringOutcome>();
+    private readonly inFlightRecurringSeries = new Set<string>();
     private readonly tasksNeedingReconciliation = new Set<string>();
     private readonly taskRevisions = new Map<string, number>();
     private sessionGeneration = 0;
@@ -150,6 +184,9 @@ export class TasksStore {
             this.taskMutationQueues.clear();
             this.pendingTaskIds.clear();
             this.pendingCreations.clear();
+            this.pendingRecurringOutcomeRequests.clear();
+            this.inFlightRecurringOutcomes.clear();
+            this.inFlightRecurringSeries.clear();
             this.tasksNeedingReconciliation.clear();
             this.taskRevisions.clear();
 
@@ -172,6 +209,11 @@ export class TasksStore {
             // If no user, mark realtime as disconnected
             if (!userId) {
                 this.realtimeConnected.set(false);
+                return;
+            }
+
+            if (this.syncConfig.recurrenceReadEnabled && this.syncConfig.mode !== 'api-only') {
+                this.error.set('Recurring task integration requires API-only synchronization.');
                 return;
             }
 
@@ -512,6 +554,11 @@ export class TasksStore {
             const fetchedTasks: Task[] = [];
             let recurrenceSnapshot: RecurrenceAwareWorkingSet | null = null;
             if (this.syncConfig.recurrenceReadEnabled) {
+                if (this.syncConfig.mode !== 'api-only') {
+                    throw new Error(
+                        'Recurring task integration requires API-only synchronization.',
+                    );
+                }
                 if (!userIdAtStart) throw new Error('An authenticated owner ID is required');
                 const fromDate = getLocalDateString();
                 recurrenceSnapshot = await readRecurrenceAwareSnapshot(
@@ -610,6 +657,7 @@ export class TasksStore {
                 return this.sortDesc([...merged.values()]);
             });
             this.recurrenceServerSnapshotState.set(recurrenceSnapshot);
+            if (recurrenceSnapshot) this.clearReconciledOutcomeRetries(recurrenceSnapshot);
             this.syncError.set(
                 this.syncConnectionFailed
                     ? 'Live task connection unavailable. Refresh the task list to catch up.'
@@ -1106,6 +1154,8 @@ export class TasksStore {
                 throw new Error('Task no longer exists');
             }
 
+            this.assertTaskSupportsOrdinaryLifecycle(currentTask, task, 'rescheduling');
+
             if (currentTask.planned_date === plannedDate && !placement) {
                 return;
             }
@@ -1241,6 +1291,8 @@ export class TasksStore {
                 throw new Error('Task no longer exists');
             }
 
+            this.assertTaskSupportsOrdinaryLifecycle(currentTask, task, 'rescheduling');
+
             if (currentTask.due_date === dueDate) {
                 return;
             }
@@ -1326,12 +1378,25 @@ export class TasksStore {
     }
 
     async toggleDone(task: Task): Promise<void> {
+        if (this.syncConfig.recurrenceReadEnabled) {
+            await this.runRecurringOutcomeIntent(task.id, 'toggle');
+            return;
+        }
+
+        if (this.hasRecurringTaskHint(task.id, task)) {
+            throw new Error(
+                'Recurring completion requires the recurrence-aware API-only read path.',
+            );
+        }
+
         await this.runMutation(task.id, async (isCurrentSession) => {
             const currentTask = this.tasks().find((current) => current.id === task.id);
 
             if (!currentTask) {
                 throw new Error('Task no longer exists');
             }
+
+            this.assertTaskSupportsOrdinaryLifecycle(currentTask, task, 'completion');
 
             const previousIsDone = currentTask.is_done;
             const previousStatus = currentTask.status;
@@ -1388,6 +1453,402 @@ export class TasksStore {
         });
     }
 
+    async skipRecurringOccurrence(taskId: string): Promise<void> {
+        await this.runRecurringOutcomeIntent(taskId, 'skip');
+    }
+
+    private runRecurringOutcomeIntent(
+        taskId: string,
+        intent: RecurringOutcomeIntent,
+    ): Promise<void> {
+        const ownerId = this.auth.userId();
+        if (!ownerId) return Promise.reject(new Error('User not authenticated'));
+        if (!this.syncConfig.recurrenceReadEnabled) {
+            return Promise.reject(new Error('Recurring occurrence actions are disabled.'));
+        }
+        if (this.syncConfig.mode !== 'api-only') {
+            return Promise.reject(
+                new Error('Recurring occurrence actions require API-only synchronization.'),
+            );
+        }
+
+        const key = this.outcomeRequestKey(ownerId, taskId);
+        const active = this.inFlightRecurringOutcomes.get(key);
+        if (active) {
+            if (active.intent !== intent) {
+                return Promise.reject(
+                    new Error('A different recurring outcome is already in progress.'),
+                );
+            }
+            return active.promise;
+        }
+
+        const pending = this.pendingRecurringOutcomeRequests.get(key);
+        if (pending && (intent === 'skip') !== (pending.operation === 'skip')) {
+            return Promise.reject(
+                new Error('Retry the uncertain recurring outcome with the same action first.'),
+            );
+        }
+
+        const execution = this.executeRecurringOutcome(taskId, ownerId, intent, pending);
+        this.inFlightRecurringOutcomes.set(key, { intent, promise: execution });
+        const clearInFlight = () => {
+            if (this.inFlightRecurringOutcomes.get(key)?.promise === execution) {
+                this.inFlightRecurringOutcomes.delete(key);
+            }
+        };
+        void execution.then(clearInFlight, clearInFlight);
+        return execution;
+    }
+
+    private async executeRecurringOutcome(
+        taskId: string,
+        ownerId: string,
+        intent: RecurringOutcomeIntent,
+        retryRequest?: PendingRecurringOutcomeRequest,
+    ): Promise<void> {
+        const generationAtStart = this.sessionGeneration;
+        const isOwnerCurrent = () =>
+            generationAtStart === this.sessionGeneration && this.auth.userId() === ownerId;
+        const key = this.outcomeRequestKey(ownerId, taskId);
+        let request = retryRequest;
+        let rpcAttempted = false;
+        let rpcAcknowledged = false;
+        let seriesGuard: string | null = null;
+
+        try {
+            const result = await this.runMutation(taskId, async (isCurrentSession) => {
+                if (!isOwnerCurrent()) throw new Error('Mutation cancelled: session changed');
+                if (!this.syncConfig.recurrenceReadEnabled || this.syncConfig.mode !== 'api-only') {
+                    throw new Error(
+                        'Recurring occurrence actions require the API-only recurrence read path.',
+                    );
+                }
+
+                // Refresh inside the task queue so expected revisions include earlier local writes.
+                await this.refreshTasks();
+                if (!isCurrentSession() || !isOwnerCurrent()) {
+                    throw new Error('Mutation cancelled: session changed');
+                }
+
+                const snapshot = this.recurrenceServerSnapshot();
+                if (!snapshot || snapshot.ownerId !== ownerId) {
+                    throw new Error('A current owner-scoped recurrence snapshot is required.');
+                }
+
+                if (request && this.isOutcomeApplied(snapshot, request)) {
+                    this.pendingRecurringOutcomeRequests.delete(key);
+                    return { response: null, request, alreadyApplied: true };
+                }
+
+                const context = this.recurringOutcomeContext(snapshot, taskId);
+                if (!context) {
+                    const visibleTask = this.tasks().find((task) => task.id === taskId);
+                    if (this.hasRecurringTaskHint(taskId, visibleTask)) {
+                        throw new Error(
+                            'Recurring task metadata is missing from the coherent snapshot.',
+                        );
+                    }
+                    if (intent === 'skip')
+                        throw new Error('Only persisted recurring occurrences can be skipped.');
+                    if (!visibleTask) throw new Error('Task no longer exists');
+                    const serverTask = snapshot.tasks.find((task) => task.id === taskId);
+                    if (!serverTask)
+                        throw new Error('Task is missing from the complete task snapshot.');
+                    const currentTask = this.tasks().find((task) => task.id === taskId);
+                    if (!currentTask) throw new Error('Task no longer exists');
+                    await this.toggleOrdinaryTask(
+                        currentTask,
+                        serverTask,
+                        taskId,
+                        isCurrentSession,
+                    );
+                    return { response: null, request: null, alreadyApplied: false };
+                }
+
+                const operation =
+                    request?.operation ?? this.resolveOutcomeOperation(intent, context.task);
+                const requestedSeriesGuard = this.seriesOutcomeGuardKey(
+                    generationAtStart,
+                    ownerId,
+                    context.series.id,
+                );
+                if (this.inFlightRecurringSeries.has(requestedSeriesGuard)) {
+                    throw new Error('Another outcome for this series is already in progress.');
+                }
+                seriesGuard = requestedSeriesGuard;
+                this.inFlightRecurringSeries.add(seriesGuard);
+
+                if (!request) {
+                    this.assertOutcomeEligible(operation, context.task);
+                    request = {
+                        ownerId,
+                        taskId,
+                        seriesId: context.series.id,
+                        operation,
+                        requestId: crypto.randomUUID(),
+                        expectedTaskRevision: context.task.recurrence_revision,
+                        expectedSeriesRevision: context.series.generation_revision,
+                    };
+                    this.pendingRecurringOutcomeRequests.set(key, request);
+                } else if (request.seriesId !== context.series.id) {
+                    throw new Error('The occurrence series changed; refresh before retrying.');
+                }
+
+                this.assertOutcomeEligibleForRetry(request.operation, context.task);
+
+                rpcAttempted = true;
+                try {
+                    const response = await applyRecurringOutcome(
+                        this.supabase,
+                        request.operation,
+                        request,
+                        context.series.id,
+                    );
+                    rpcAcknowledged = true;
+                    if (!isCurrentSession() || !isOwnerCurrent()) {
+                        throw new Error('Mutation cancelled: session changed');
+                    }
+                    for (const affectedTaskId of response.affectedTaskIds) {
+                        this.markTaskChanged(affectedTaskId);
+                    }
+                    return { response, request, alreadyApplied: false };
+                } catch (error: unknown) {
+                    if (error instanceof RecurringOutcomeRpcError && !error.outcomeUncertain) {
+                        this.pendingRecurringOutcomeRequests.delete(key);
+                        request = undefined;
+                    }
+                    throw error;
+                }
+            });
+
+            if (!isOwnerCurrent()) return;
+            if (result.alreadyApplied) return;
+            if (result.response) {
+                for (const affectedTaskId of result.response.affectedTaskIds) {
+                    this.markTaskChanged(affectedTaskId);
+                }
+                // runMutation has settled, so its pending-task protection no longer hides Skip.
+                await this.refreshTasks();
+                if (
+                    result.request &&
+                    this.pendingRecurringOutcomeRequests.get(key) === result.request
+                ) {
+                    this.pendingRecurringOutcomeRequests.delete(key);
+                }
+            }
+        } catch (error: unknown) {
+            if (!isOwnerCurrent()) throw error;
+            if (!rpcAttempted) throw error;
+
+            let readSucceeded = false;
+            try {
+                await this.refreshTasks();
+                readSucceeded = true;
+            } catch {
+                // Preserve the original outcome error and its retry identity.
+            }
+
+            if (!isOwnerCurrent()) throw error;
+            const currentRequest = this.pendingRecurringOutcomeRequests.get(key) ?? request;
+            const currentSnapshot = this.recurrenceServerSnapshot();
+            const resultIsVisible =
+                currentRequest !== undefined &&
+                currentSnapshot?.ownerId === ownerId &&
+                this.isOutcomeApplied(currentSnapshot, currentRequest);
+
+            if (currentRequest && resultIsVisible) {
+                this.pendingRecurringOutcomeRequests.delete(key);
+                return;
+            }
+            if (
+                currentRequest &&
+                error instanceof RecurringOutcomeRpcError &&
+                !error.outcomeUncertain
+            ) {
+                this.pendingRecurringOutcomeRequests.delete(key);
+            }
+            if (rpcAcknowledged && readSucceeded) {
+                this.pendingRecurringOutcomeRequests.delete(key);
+                return;
+            }
+            this.error.set(error instanceof Error ? error.message : 'Recurring outcome failed');
+            throw error;
+        } finally {
+            if (seriesGuard) this.inFlightRecurringSeries.delete(seriesGuard);
+        }
+    }
+
+    private async toggleOrdinaryTask(
+        currentTask: Task,
+        authoritativeTask: Task,
+        taskId: string,
+        isCurrentSession: () => boolean,
+    ): Promise<void> {
+        this.assertTaskSupportsOrdinaryLifecycle(currentTask, undefined, 'completion');
+        const previousIsDone = authoritativeTask.is_done;
+        const previousStatus = authoritativeTask.status;
+        const previousCompletedAt = authoritativeTask.completed_at;
+        const isDone = !authoritativeTask.is_done;
+        const status = isDone ? 'done' : 'todo';
+        const completedAt = isDone ? new Date().toISOString() : null;
+
+        this.tasks.update((tasks) =>
+            tasks.map((current) =>
+                current.id === taskId
+                    ? { ...current, is_done: isDone, status, completed_at: completedAt }
+                    : current,
+            ),
+        );
+
+        try {
+            const { data, error } = await this.supabase
+                .from('tasks')
+                .update({ is_done: isDone, status })
+                .eq('id', taskId)
+                .eq('user_id', authoritativeTask.user_id)
+                .select('*')
+                .single();
+            if (error) throw error;
+            if (!isCurrentSession()) return;
+            this.tasks.update((tasks) =>
+                tasks.map((current) => (current.id === taskId ? (data as Task) : current)),
+            );
+        } catch (error) {
+            if (isCurrentSession()) {
+                this.tasks.update((tasks) =>
+                    tasks.map((current) =>
+                        current.id === taskId
+                            ? {
+                                  ...current,
+                                  is_done: previousIsDone,
+                                  status: previousStatus,
+                                  completed_at: previousCompletedAt,
+                              }
+                            : current,
+                    ),
+                );
+            }
+            throw error;
+        }
+    }
+
+    private resolveOutcomeOperation(
+        intent: RecurringOutcomeIntent,
+        task: RecurringTask,
+    ): RecurringOutcomeOperation {
+        if (intent === 'skip') return 'skip';
+        if (task.recurrence_outcome === 'pending') return 'complete';
+        if (task.recurrence_outcome === 'completed') return 'restore';
+        throw new Error('Only pending or completed recurring occurrences can be toggled.');
+    }
+
+    private assertOutcomeEligible(operation: RecurringOutcomeOperation, task: RecurringTask): void {
+        if (operation === 'complete' || operation === 'skip') {
+            if (task.recurrence_outcome !== 'pending') {
+                throw new Error('Only pending recurring occurrences can be completed or skipped.');
+            }
+            return;
+        }
+        if (task.recurrence_outcome !== 'completed' || !task.is_done) {
+            throw new Error('Only completed recurring occurrences can be restored.');
+        }
+    }
+
+    private assertOutcomeEligibleForRetry(
+        operation: RecurringOutcomeOperation,
+        task: RecurringTask,
+    ): void {
+        // The database receipt is checked before current revisions and state on retry.
+        if (operation === 'complete' || operation === 'skip') {
+            if (task.recurrence_outcome === 'pending') return;
+            if (operation === 'complete' && task.recurrence_outcome === 'completed') return;
+            if (operation === 'skip' && task.recurrence_outcome === 'skipped') return;
+        } else if (
+            task.recurrence_outcome === 'completed' ||
+            task.recurrence_outcome === 'pending'
+        ) {
+            return;
+        }
+        throw new Error('The occurrence state changed; refresh before retrying.');
+    }
+
+    private recurringOutcomeContext(
+        snapshot: RecurrenceAwareWorkingSet,
+        taskId: string,
+    ): RecurringOutcomeContext | null {
+        const task = snapshot.tasks.find((row) => row.id === taskId);
+        if (!task || typeof (task as Partial<RecurringTask>).recurring_series_id !== 'string') {
+            return null;
+        }
+        const recurringTask = task as RecurringTask;
+        const series = snapshot.series.find((row) => row.id === recurringTask.recurring_series_id);
+        if (!series || series.user_id !== snapshot.ownerId) {
+            throw new Error('The occurrence series is missing from the coherent read.');
+        }
+        return { task: recurringTask, series };
+    }
+
+    private isOutcomeApplied(
+        snapshot: RecurrenceAwareWorkingSet,
+        request: PendingRecurringOutcomeRequest,
+    ): boolean {
+        const task = snapshot.tasks.find((row) => row.id === request.taskId) as
+            | Partial<RecurringTask>
+            | undefined;
+        if (request.operation === 'complete') return task?.recurrence_outcome === 'completed';
+        if (request.operation === 'restore') return task?.recurrence_outcome === 'pending';
+        return snapshot.materializedSlots.some(
+            (slot) => slot.taskId === request.taskId && slot.outcome === 'skipped',
+        );
+    }
+
+    private clearReconciledOutcomeRetries(snapshot: RecurrenceAwareWorkingSet): void {
+        for (const [key, request] of this.pendingRecurringOutcomeRequests) {
+            if (request.ownerId === snapshot.ownerId && this.isOutcomeApplied(snapshot, request)) {
+                this.pendingRecurringOutcomeRequests.delete(key);
+            }
+        }
+    }
+
+    private outcomeRequestKey(ownerId: string, taskId: string): string {
+        return `${ownerId}:${taskId}`;
+    }
+
+    private seriesOutcomeGuardKey(generation: number, ownerId: string, seriesId: string): string {
+        return `${generation}:${ownerId}:${seriesId}`;
+    }
+
+    private hasRecurringTaskHint(taskId: string, suppliedTask?: Task): boolean {
+        const visibleTask = this.tasks().find((task) => task.id === taskId);
+        const serverTask = this.recurrenceServerSnapshot()?.tasks.find(
+            (task) => task.id === taskId,
+        );
+        return [visibleTask, serverTask, suppliedTask].some(
+            (task) =>
+                typeof (task as Partial<RecurringTask> | undefined)?.recurring_series_id ===
+                'string',
+        );
+    }
+
+    private assertTaskSupportsOrdinaryLifecycle(
+        currentTask: Task,
+        suppliedTask: Task | undefined,
+        action: 'completion' | 'rescheduling' | 'deletion',
+    ): void {
+        if (this.hasRecurringTaskHint(currentTask.id, suppliedTask)) {
+            const guidance =
+                action === 'completion'
+                    ? 'complete, skip, or restore'
+                    : action === 'rescheduling'
+                      ? 'reschedule'
+                      : 'delete';
+            throw new Error(
+                `Recurring occurrence ${guidance} requires a supported recurrence operation.`,
+            );
+        }
+    }
+
     private async reconcileTask(taskId: string): Promise<void> {
         const generationAtStart = this.sessionGeneration;
         const userIdAtStart = this.auth.userId();
@@ -1440,6 +1901,7 @@ export class TasksStore {
             }
 
             const deletedTask = tasks[originalIndex];
+            this.assertTaskSupportsOrdinaryLifecycle(deletedTask, undefined, 'deletion');
 
             // Optimistically remove only the requested task.
             this.tasks.update((current) => current.filter((task) => task.id !== taskId));

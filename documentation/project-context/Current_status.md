@@ -1,6 +1,6 @@
 # Current Status — Life Is Too Short
 
-*Reviewed December 7, 2026 against updated main `d9e0d34` and the unmerged Phase 7B.2 branch `codex/recurring-tasks-store-snapshot`. Hosted status below is attributed to existing reports or operator confirmation; this review performed no hosted operations.*
+*Reviewed December 8, 2026 against updated main `efb3a50` and the unmerged Phase 7C.1 branch `codex/recurring-tasks-outcome-integration`. Hosted status below is attributed to existing reports or operator confirmation; this review performed no hosted operations.*
 
 ## Implemented and merged
 
@@ -15,7 +15,7 @@
 ### Recurring tasks
 
 - The backend lifecycle through completion-based Resume (Phase 6B4B.1) is merged on main and has disposable PostgreSQL 17.11/17.6 plus native local Supabase verification. This is local source/test evidence only; no hosted installation, client RPC grants, worker/job activation, or recurrence UI is established. [Backend acceptance and integration readiness](../verification/recurring-tasks-backend-acceptance.md), [latest lifecycle verification](../verification/recurring-tasks-completion-resume.md)
-- Phase 7A read models and Phase 7B.1's coherent owner-authorized read migration are on updated main. The unmerged Phase 7B.2 branch integrates that RPC behind an explicit default-off, non-production configuration boundary, validates complete version-1 responses, and preserves the task-only production path. Client RPC grants remain closed. Fixed projections, exact projected-slot materialization, lifecycle mutation routing, archived-history presentation, and workload/security release approval remain open. [Phase 7A read-contract report](../verification/recurring-tasks-read-contracts.md), [Phase 7B.1 coherent-read report](../verification/recurring-tasks-coherent-read.md), [Phase 7B.2 snapshot-integration report](../verification/recurring-tasks-store-snapshot.md)
+- Phase 7B.2's coherent owner-authorized read integration merged in PR #128. The unmerged Phase 7C.1 branch routes persisted occurrence Complete, Skip and Restore through existing RPCs, retains the default-off non-production/API-only boundary, and reconciles only through the coherent snapshot. It changes no grants or database migrations. Fixed projections, exact projected-slot materialization, rescheduling/conversion and series lifecycle routing, archived-history presentation, and workload/security release approval remain open. [Phase 7A read-contract report](../verification/recurring-tasks-read-contracts.md), [Phase 7B.1 coherent-read report](../verification/recurring-tasks-coherent-read.md), [Phase 7B.2 snapshot-integration report](../verification/recurring-tasks-store-snapshot.md), [Phase 7C.1 outcome-integration report](../verification/recurring-tasks-outcome-integration.md)
 
 ### Responsive navigation and accessibility
 
@@ -56,4 +56,4 @@ The [deployment-readiness report](../verification/hosted-deployment-readiness.md
 
 ## Next steps
 
-Review the unmerged Phase 7B.2 integration before merge. After acceptance, continue with bounded fixed projections, exact-slot materialization, and lifecycle RPC routing as separately reviewed slices; keep RPC grants and production recurrence activation closed until deployment/security gates pass. The [backend readiness report](../verification/recurring-tasks-backend-acceptance.md), [Phase 7A report](../verification/recurring-tasks-read-contracts.md), and [Phase 7B.2 report](../verification/recurring-tasks-store-snapshot.md) record the boundaries. The dedicated second UI/UX assessment/polish, Habit Tracker, and later planning evaluation remain after recurring tasks. Exploratory features remain uncommitted, and wider beta expansion remains gated.
+Review the unmerged Phase 7C.1 outcome integration before merge. Next recurrence slices remain bounded projections/exact-slot materialization, occurrence rescheduling/conversion, and series lifecycle routing; keep RPC grants and production recurrence activation closed until deployment/security gates pass. The [backend readiness report](../verification/recurring-tasks-backend-acceptance.md), [Phase 7A read-contract report](../verification/recurring-tasks-read-contracts.md), and [Phase 7C.1 report](../verification/recurring-tasks-outcome-integration.md) record the boundaries. The dedicated second UI/UX assessment/polish, Habit Tracker, and later planning evaluation remain after recurring tasks. Exploratory features remain uncommitted, and wider beta expansion remains gated.
