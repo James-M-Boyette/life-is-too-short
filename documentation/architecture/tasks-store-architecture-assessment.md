@@ -1,6 +1,6 @@
 # TasksStore architecture assessment — Phase 7C.4
 
-December 8, 2026. Source baseline: updated `main` at `34dc6ad`, after Phase 7C.3D merged in PR #134. This is an assessment and migration proposal only. No application source, database object, grant, runtime configuration, or feature behavior is changed by this document.
+December 8, 2026. Source baseline: updated `main` at `34dc6ad`, after Phase 7C.3D merged in PR #134. The assessment proposed a narrow extraction; Phase 7C.4A implementation is in progress on `codex/tasks-store-recurrence-coordination` from updated `main` at `052c6fc` (PR #135). See the [Phase 7C.4A verification report](../verification/tasks-store-recurrence-coordination.md). This document remains the architecture rationale; its original assessment findings and recommendations are retained below.
 
 The review follows the [development architecture walkthrough](../development/architecture-walkthrough.md), [readability standards](../development/readability-standards.md), existing [recurrence architecture](../features/recurring-tasks-architecture.md), [product specification](../features/recurring-tasks-spec.md), and [implementation plan](../features/recurring-tasks-implementation-plan.md), plus the merged [outcome](../verification/recurring-tasks-outcome-integration.md), [rescheduling](../verification/recurring-tasks-rescheduling-integration.md), [conversion](../verification/recurring-tasks-conversion-integration.md), [series-state](../verification/recurring-tasks-series-state-integration.md), [rule-revision](../verification/recurring-tasks-rule-revision-integration.md), and [Resume](../verification/recurring-tasks-resume-integration.md) reports.
 
@@ -165,6 +165,6 @@ Current tests that protect the eventual move include [queue and snapshot cases](
 
 ## Verification scope and conclusion
 
-This was a documentation and source-inspection assignment. No Angular tests, database tests, formatter, or production build were run; there is no application-source change to validate. Documentation link checking and `git diff --check` are the appropriate verification and are recorded in the completion report.
+The original Phase 7C.4 assessment was documentation and source inspection only. Phase 7C.4A implemented Stage 1 and its verification is recorded in the linked report. Current measured sizes are 2,876 lines for TasksStore, 451 lines for the coordinator, 6,764 lines for the TasksStore spec, and 285 lines for the coordinator spec. The implementation retains the assessment's ownership boundaries and stopped at coordination; projection evaluation and materialization remain future work.
 
-The assessment does not authorize source refactoring, projection implementation, materialization, UI, hosted schema/grant work, activation, deployment, or job scheduling. Those require their own implementation and review gates.
+The assessment and Phase 7C.4A do not authorize projection implementation, materialization, UI, hosted schema/grant work, activation, deployment, or job scheduling. Those require their own implementation and review gates.
