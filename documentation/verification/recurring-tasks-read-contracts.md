@@ -37,3 +37,7 @@ The ordinary task read can remain backward compatible because the live store doe
 - Prettier check over `src/**/*.{ts,html,scss,css}` and `git diff --check`: passed.
 
 No database behavior was changed, so no disposable SQL test was required. Hosted schema compatibility was not tested; the new reads remain opt-in and the current production task-loading lifecycle is unchanged.
+
+## Phase 7B.1 follow-up
+
+The unmerged [coherent working-set read](recurring-tasks-coherent-read.md) now supplies the previously outstanding single-snapshot database capability. This report's independent REST query orchestration cannot establish that property and becomes redundant only after Phase 7B.2 integrates the RPC. Preserve the Phase 7A models and reusable validation/transformations where compatible; defer deleting the orchestration until replacement integration and tests pass. No live TasksStore path has changed.
