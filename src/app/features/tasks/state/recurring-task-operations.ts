@@ -10,6 +10,7 @@ import type { RecurringRescheduleRequest } from '@/features/tasks/recurrence/rec
 import type { RecurringRuleRevisionRequest } from '@/features/tasks/recurrence/recurrence-rule-revision.model';
 import type { RecurringSeriesResumeRequest } from '@/features/tasks/recurrence/recurrence-series-resume.model';
 import type { RecurringSeriesStateRequest } from '@/features/tasks/recurrence/recurrence-series-state.model';
+import type { RecurringMaterializationRequest } from '@/features/tasks/recurrence/recurrence-materialization.model';
 import type { RecurrenceAwareWorkingSet } from '@/features/tasks/recurrence/recurrence-read.model';
 
 export type RecurringRequestStatus = 'unresolved' | 'acknowledged';
@@ -56,10 +57,18 @@ export type PendingRecurringSeriesResumeRequest = RecurringSeriesResumeRequest &
     readonly acknowledgedAfterRefreshId: number | null;
 };
 
+export interface PendingRecurringMaterializationRequest extends RecurringMaterializationRequest {
+    readonly ownerId: string;
+    readonly operation: 'ensure';
+    readonly status: RecurringRequestStatus;
+    readonly acknowledgedAfterRefreshId: number | null;
+}
+
 export type PendingRecurringSeriesOperationRequest =
     | PendingRecurringSeriesStateRequest
     | PendingRecurringRuleRevisionRequest
-    | PendingRecurringSeriesResumeRequest;
+    | PendingRecurringSeriesResumeRequest
+    | PendingRecurringMaterializationRequest;
 
 export type PendingRecurringRequest =
     | PendingRecurringOutcomeRequest
@@ -104,6 +113,8 @@ export interface RecurringSeriesOperationSpec<
 > {
     readonly ownerId: string;
     readonly seriesId: string;
+    /** A materialized natural slot has its own retry key while sharing the series guard. */
+    readonly requestKey?: string;
     readonly operationLabel: string;
     readonly intent: string;
     readonly retryRequest?: TRequest;
@@ -134,6 +145,10 @@ export class RecurringTaskOperations {
 
     taskRequestKey(ownerId: string, taskId: string): string {
         return `${ownerId}:task:${taskId}`;
+    }
+
+    slotRequestKey(ownerId: string, seriesId: string, ruleId: string, slotIndex: number): string {
+        return `${ownerId}:slot:${JSON.stringify([seriesId, ruleId, slotIndex])}`;
     }
 
     seriesRequestKey(ownerId: string, seriesId: string): string {
@@ -340,8 +355,8 @@ export class RecurringTaskOperations {
 
     runSeriesOperation<TRequest extends PendingRecurringSeriesOperationRequest, TReceipt>(
         spec: RecurringSeriesOperationSpec<TRequest, TReceipt>,
-    ): Promise<void> {
-        const key = this.seriesRequestKey(spec.ownerId, spec.seriesId);
+    ): Promise<TReceipt> {
+        const key = spec.requestKey ?? this.seriesRequestKey(spec.ownerId, spec.seriesId);
         return this.runIntent(
             key,
             spec.intent,
@@ -356,12 +371,13 @@ export class RecurringTaskOperations {
     private async executeSeriesOperation<
         TRequest extends PendingRecurringSeriesOperationRequest,
         TReceipt,
-    >(key: string, spec: RecurringSeriesOperationSpec<TRequest, TReceipt>): Promise<void> {
+    >(key: string, spec: RecurringSeriesOperationSpec<TRequest, TReceipt>): Promise<TReceipt> {
         const generation = this.sessionGeneration;
         let request: TRequest | undefined = spec.retryRequest;
         let rpcAttempted = false;
         let rpcAcknowledged = false;
         let releaseSeriesGuard: (() => void) | undefined;
+        let receipt: TReceipt | undefined;
 
         try {
             if (!this.host.isCurrentSession(spec.ownerId, generation)) {
@@ -377,7 +393,7 @@ export class RecurringTaskOperations {
 
             rpcAttempted = true;
             try {
-                const receipt = await spec.executeRequest(request);
+                receipt = await spec.executeRequest(request);
                 rpcAcknowledged = true;
                 request = this.acknowledgeRequest(key, request, generation);
                 await this.reconcileAndRetire(
@@ -387,6 +403,7 @@ export class RecurringTaskOperations {
                     spec.affectedTaskIds?.(receipt) ?? [],
                     `The ${spec.operationLabel} was acknowledged, but its coherent refresh was superseded. Refresh and retry.`,
                 );
+                return receipt;
             } catch (error: unknown) {
                 if (spec.isDefinitiveError(error)) {
                     this.discardRequest(key, request);
@@ -413,6 +430,8 @@ export class RecurringTaskOperations {
                 `The ${spec.operationLabel} was acknowledged, but no coherent refresh was published. Refresh and retry.`,
                 `Recurring ${spec.operationLabel} failed`,
             );
+            if (rpcAcknowledged && receipt !== undefined) return receipt;
+            throw error;
         } finally {
             releaseSeriesGuard?.();
         }

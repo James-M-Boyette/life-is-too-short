@@ -374,6 +374,27 @@ try {
         const persisted=ok(await a.from('tasks').select().eq('id',ensured.task_id).single(),'materialized task read');
         assert.equal(persisted.planned_date,sql(`SELECT ('${today}'::date+1)::text`));
         assert.equal(persisted.recurrence_index,1); assert.equal(persisted.recurrence_outcome,'pending');
+        sql(`INSERT INTO recurrence_private.reconciliation_turns(series_id,user_id,last_attempt,boundary_blocked_at)
+            VALUES('${sid}','${authA.user.id}',clock_timestamp(),clock_timestamp())`);
+        assert.equal((await a.rpc('ensure_recurring_occurrence',{...input,p_slot_index:2,p_request_id:randomUUID(),p_expected_series_revision:5})).error?.code,'55000',
+            'A quarantined series must reject fresh slot creation');
+        const existing=ok(await a.rpc('ensure_recurring_occurrence',{...input,p_request_id:randomUUID(),p_expected_series_revision:4}),
+            'existing slot lookup while quarantined');
+        assert.equal(existing.resolution,'existing_slot'); assert.equal(existing.task_id,ensured.task_id);
+        assert.equal(ok(await a.rpc('ensure_recurring_occurrence',input),'receipt replay while quarantined').receipt_replayed,true);
+
+        const dueSeries=randomUUID(),dueRule=randomUUID();
+        sql(`BEGIN;
+            INSERT INTO public.recurring_series(id,user_id,mode,template_title,current_rule_id,generation_revision)
+            VALUES('${dueSeries}','${authA.user.id}','fixed','Native Due fixture','${dueRule}',4);
+            INSERT INTO public.recurring_rule_versions(id,user_id,series_id,version_no,mode,frequency,interval,anchor_date,
+                date_field,timezone,unfinished_policy,generation_from)
+            VALUES('${dueRule}','${authA.user.id}','${dueSeries}',2,'fixed','day',1,'${today}','due_date','UTC','keep','${today}T00:00:00Z');
+            COMMIT;`);
+        const due=ok(await a.rpc('ensure_recurring_occurrence',{p_series_id:dueSeries,p_rule_id:dueRule,p_slot_index:0,
+            p_request_id:randomUUID(),p_expected_series_revision:4}),'Due-field materialization');
+        const dueTask=ok(await a.from('tasks').select('planned_date,due_date').eq('id',due.task_id).single(),'Due-field task read');
+        assert.equal(dueTask.planned_date,null); assert.equal(dueTask.due_date,today);
         assert.equal((await b.rpc('ensure_recurring_occurrence',{...input,p_request_id:randomUUID()})).error?.code,'42501');
         assert((await anon.rpc('ensure_recurring_occurrence',input)).error);
         assert.equal(sql(`SELECT count(*) FROM public.tasks WHERE recurring_series_id='${sid}' AND recurrence_rule_id='${rid}' AND recurrence_index=1`),'1');
