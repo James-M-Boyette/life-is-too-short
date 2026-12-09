@@ -45,12 +45,14 @@
             [contentFeedback]="contentFeedback()[task.id] ?? null"
             [projects]="projects()"
             [disabled]="disabled()"
+            [recurrenceEnabled]="recurrenceEnabled()"
             [draggable]="draggable()"
             (scheduleRequested)="scheduleRequested.emit($event)"
             (toggleDone)="toggleDone.emit($event)"
             (remove)="remove.emit($event)"
             (contentSaved)="contentSaved.emit($event)"
-            (projectChange)="projectChange.emit($event)" />
+            (projectChange)="projectChange.emit($event)"
+            (repeatRequested)="repeatRequested.emit($event)" />
     } @empty {
         <li class="empty-message">{{ emptyMessage() }}</li>
     }

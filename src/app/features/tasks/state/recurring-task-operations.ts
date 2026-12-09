@@ -59,6 +59,7 @@ export type PendingRecurringSeriesResumeRequest = RecurringSeriesResumeRequest &
 
 export interface PendingRecurringMaterializationRequest extends RecurringMaterializationRequest {
     readonly ownerId: string;
+    readonly originalScheduledDate: string;
     readonly operation: 'ensure';
     readonly status: RecurringRequestStatus;
     readonly acknowledgedAfterRefreshId: number | null;
@@ -122,6 +123,7 @@ export interface RecurringSeriesOperationSpec<
     readonly executeRequest: (request: TRequest) => Promise<TReceipt>;
     readonly isDefinitiveError: (error: unknown) => boolean;
     readonly affectedTaskIds?: (receipt: TReceipt) => readonly string[];
+    readonly validatePublication?: (receipt: TReceipt) => void;
 }
 
 /**
@@ -378,6 +380,9 @@ export class RecurringTaskOperations {
         let rpcAcknowledged = false;
         let releaseSeriesGuard: (() => void) | undefined;
         let receipt: TReceipt | undefined;
+        const validatePublication = () => {
+            if (receipt !== undefined) spec.validatePublication?.(receipt);
+        };
 
         try {
             if (!this.host.isCurrentSession(spec.ownerId, generation)) {
@@ -402,6 +407,7 @@ export class RecurringTaskOperations {
                     generation,
                     spec.affectedTaskIds?.(receipt) ?? [],
                     `The ${spec.operationLabel} was acknowledged, but its coherent refresh was superseded. Refresh and retry.`,
+                    validatePublication,
                 );
                 return receipt;
             } catch (error: unknown) {
@@ -429,6 +435,7 @@ export class RecurringTaskOperations {
                 rpcAcknowledged,
                 `The ${spec.operationLabel} was acknowledged, but no coherent refresh was published. Refresh and retry.`,
                 `Recurring ${spec.operationLabel} failed`,
+                validatePublication,
             );
             if (rpcAcknowledged && receipt !== undefined) return receipt;
             throw error;

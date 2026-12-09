@@ -78,6 +78,21 @@
                                     "with": "src/environments/environment.testing.ts"
                                 }
                             ]
+                        },
+                        "ui-preview": {
+                            "optimization": false,
+                            "extractLicenses": false,
+                            "sourceMap": true,
+                            "fileReplacements": [
+                                {
+                                    "replace": "src/environments/environment.ts",
+                                    "with": "src/environments/environment.ui-preview.ts"
+                                },
+                                {
+                                    "replace": "src/app/dev-preview/ui-preview.routes.ts",
+                                    "with": "src/app/dev-preview/ui-preview.routes.enabled.ts"
+                                }
+                            ]
                         }
                     },
                     "defaultConfiguration": "production"
@@ -90,6 +105,9 @@
                         },
                         "development": {
                             "buildTarget": "life-is-too-short:build:development"
+                        },
+                        "ui-preview": {
+                            "buildTarget": "life-is-too-short:build:ui-preview"
                         }
                     },
                     "defaultConfiguration": "development"

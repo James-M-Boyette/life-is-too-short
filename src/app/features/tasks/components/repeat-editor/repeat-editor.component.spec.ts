@@ -1,0 +1,314 @@
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { vi } from 'vitest';
+
+import { DatePicker } from 'primeng/datepicker';
+import { Select } from 'primeng/select';
+
+import type { Task } from '@/features/tasks/models/tasks.model';
+import { RepeatEditorComponent } from './repeat-editor.component';
+
+const task = (overrides: Partial<Task> = {}): Task => ({
+    id: 'task-1',
+    user_id: 'user-1',
+    project_id: null,
+    title: 'Water the garden',
+    is_done: false,
+    completed_at: null,
+    description: null,
+    planned_date: '2026-12-10',
+    due_date: null,
+    due_at: null,
+    project_position: 1,
+    planned_position: 1,
+    status: 'todo',
+    created_at: '',
+    updated_at: '',
+    ...overrides,
+});
+
+describe('RepeatEditorComponent', () => {
+    let fixture: ComponentFixture<RepeatEditorComponent>;
+
+    beforeEach(async () => {
+        Object.defineProperty(window, 'matchMedia', {
+            configurable: true,
+            value: vi.fn().mockReturnValue({
+                matches: false,
+                addListener: vi.fn(),
+                removeListener: vi.fn(),
+                addEventListener: vi.fn(),
+                removeEventListener: vi.fn(),
+            }),
+        });
+        await TestBed.configureTestingModule({ imports: [RepeatEditorComponent] }).compileComponents();
+    });
+
+    function dialog(): HTMLElement {
+        return Array.from(document.querySelectorAll<HTMLElement>('.p-dialog'))
+            .filter((element) => element.textContent?.includes('Water the garden'))
+            .at(-1)!;
+    }
+
+    function button(text: string): HTMLButtonElement {
+        return Array.from(dialog().querySelectorAll<HTMLButtonElement>('button')).find(
+            (item) => item.textContent?.trim() === text,
+        )!;
+    }
+
+    function selectButton(text: string): void {
+        const item = Array.from(
+            dialog().querySelectorAll<HTMLButtonElement>('.repeat-editor__segment'),
+        ).find((button) => button.textContent?.trim() === text);
+        if (!item) throw new Error('Could not find segmented option ' + text + ': ' + dialog().innerHTML);
+        item.click();
+        fixture.detectChanges();
+    }
+
+    function setDate(id: string, value: string): void {
+        const [, year, month, day] = value.match(/^(\d{4})-(\d{2})-(\d{2})$/)!;
+        const picker = fixture.debugElement
+            .queryAll((element) => element.componentInstance instanceof DatePicker)
+            .find((element) => element.nativeElement.getAttribute('inputid') === id);
+        if (!picker) throw new Error('Could not find date picker ' + id);
+        picker.triggerEventHandler(
+            'ngModelChange',
+            new Date(Number(year), Number(month) - 1, Number(day)),
+        );
+        fixture.detectChanges();
+    }
+
+    function mountTask(value: Task): void {
+        fixture = TestBed.createComponent(RepeatEditorComponent);
+        fixture.componentRef.setInput('task', value);
+        fixture.componentRef.setInput('today', '2026-12-09');
+        fixture.detectChanges();
+    }
+
+    it('requires an explicit date-field choice without presenting the instruction as an error', () => {
+        mountTask(task({ due_date: '2026-12-12' }));
+
+        expect(dialog().querySelector('.repeat-editor__instruction')?.textContent).toContain(
+            'Choose whether this recurrence uses',
+        );
+        expect(dialog().querySelector('[role="alert"]')).toBeNull();
+        const basisGroup = dialog().querySelector('[aria-labelledby="repeat-basis-label"]');
+        expect(
+            basisGroup?.querySelector('.repeat-editor__segment[aria-pressed="true"]')?.textContent,
+        ).toContain('Scheduled date');
+        const dateFieldGroup = dialog().querySelector('[aria-labelledby="repeat-date-field-label"]');
+        expect(
+            dateFieldGroup?.querySelector('.repeat-editor__segment[aria-pressed="true"]'),
+        ).toBeNull();
+        expect(dialog().querySelector('.repeat-editor__summary')?.textContent).not.toContain(
+            'Planned',
+        );
+        expect(button('Make recurring').disabled).toBe(true);
+
+        selectButton('Due');
+
+        expect(button('Make recurring').disabled).toBe(false);
+        expect(
+            dateFieldGroup?.querySelector('.repeat-editor__segment[aria-pressed="true"]')?.textContent,
+        ).toContain('Due');
+        expect(dialog().querySelector('.repeat-editor__summary')?.textContent).toContain('Due');
+    });
+
+    it('uses singular and plural frequency labels and keeps weekly weekday selection explicit', async () => {
+        mountTask(task());
+        await fixture.whenStable();
+        const interval = dialog().querySelector('#repeat-interval') as HTMLInputElement;
+        interval.value = '2';
+        interval.dispatchEvent(new Event('input', { bubbles: true }));
+        interval.dispatchEvent(new Event('change', { bubbles: true }));
+        fixture.detectChanges();
+        await fixture.whenStable();
+
+        const frequencySelect = fixture.debugElement.query(
+            (element) => element.componentInstance instanceof Select,
+        );
+        expect(frequencySelect.componentInstance.value).toBe('day');
+        expect(dialog().querySelector('p-select .p-select-label')?.textContent?.trim()).toBe(
+            'days',
+        );
+        expect(
+            (frequencySelect.componentInstance.options as { label: string }[]).map(
+                (option) => option.label,
+            ),
+        ).toContain('weeks');
+
+        (dialog().querySelector('p-select .p-select-dropdown') as HTMLElement).click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        expect(
+            Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).map((option) =>
+                option.textContent?.trim(),
+            ),
+        ).toContain('weeks');
+
+        interval.value = '1';
+        interval.dispatchEvent(new Event('input', { bubbles: true }));
+        interval.dispatchEvent(new Event('change', { bubbles: true }));
+        fixture.detectChanges();
+        await fixture.whenStable();
+        expect(dialog().querySelector('p-select .p-select-label')?.textContent?.trim()).toBe(
+            'day',
+        );
+        const weekOption = Array.from(
+            document.querySelectorAll<HTMLElement>('[role="option"]'),
+        ).find((option) => option.textContent?.trim() === 'week');
+        expect(weekOption).toBeTruthy();
+        weekOption!.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+
+        expect(dialog().querySelector('[aria-label="Thursday"]')?.getAttribute('aria-pressed')).toBe(
+            'true',
+        );
+        expect(dialog().querySelector('.repeat-editor__help')?.textContent).toBe(
+            'Select one or more weekdays.',
+        );
+
+        (dialog().querySelector('[aria-label="Thursday"]') as HTMLButtonElement).click();
+        fixture.detectChanges();
+        (dialog().querySelector('[aria-label="Monday"]') as HTMLButtonElement).click();
+        fixture.detectChanges();
+        expect(dialog().querySelector('.repeat-editor__validation')?.textContent).toContain(
+            'starting date must be one of the selected weekdays',
+        );
+        expect(button('Make recurring').disabled).toBe(true);
+    });
+
+    it('requires a deliberate end date and submits a completion rule with explicit choices', () => {
+        mountTask(task({ due_date: '2026-12-12' }));
+        const saved = vi.fn();
+        fixture.componentInstance.save.subscribe(saved);
+        selectButton('Due');
+        selectButton('Completion date');
+        selectButton('On date');
+
+        const ending = dialog().querySelector('#repeat-end-date') as HTMLInputElement;
+        if (!ending) throw new Error('End date was not rendered: ' + dialog().innerHTML);
+        expect(ending.value).toBe('');
+        expect(dialog().querySelector('.repeat-editor__instruction')?.textContent).toContain(
+            'Choose an end date',
+        );
+        expect(button('Make recurring').disabled).toBe(true);
+
+        setDate('repeat-end-date', '2026-12-31');
+        button('Make recurring').click();
+
+        expect(saved).toHaveBeenCalledWith(
+            expect.objectContaining({
+                mode: 'after_completion',
+                anchorDate: '2026-12-12',
+                endDate: '2026-12-31',
+                dateField: 'due_date',
+            }),
+        );
+        expect(saved.mock.calls[0]?.[0]).not.toHaveProperty('unfinishedPolicy');
+    });
+
+    it('uses human-readable dates in the schedule change notice', () => {
+        mountTask(task());
+        setDate('repeat-start-date', '2026-12-14');
+
+        expect(dialog().querySelector('.repeat-editor__notice')?.textContent).toContain(
+            'will move its Planned date from December 10, 2026 to December 14, 2026',
+        );
+        expect(fixture.componentInstance.task().due_date).toBeNull();
+    });
+
+    it('submits manually entered start and end dates from the date-picker model', () => {
+        mountTask(task({ due_date: '2026-12-12' }));
+        const saved = vi.fn();
+        fixture.componentInstance.save.subscribe(saved);
+        selectButton('Due');
+        selectButton('On date');
+        const pickers = fixture.debugElement.queryAll(
+            (element) => element.componentInstance instanceof DatePicker,
+        );
+        const endPicker = pickers.find(
+            (element) => element.nativeElement.getAttribute('inputid') === 'repeat-end-date',
+        )!;
+        const startPicker = pickers.find(
+            (element) => element.nativeElement.getAttribute('inputid') === 'repeat-start-date',
+        )!;
+        endPicker.triggerEventHandler('ngModelChange', new Date(2026, 11, 31));
+        startPicker.triggerEventHandler('ngModelChange', new Date(2026, 11, 14));
+        fixture.detectChanges();
+        button('Make recurring').click();
+
+        expect(saved).toHaveBeenCalledWith(
+            expect.objectContaining({
+                anchorDate: '2026-12-14',
+                endDate: '2026-12-31',
+                dateField: 'due_date',
+            }),
+        );
+    });
+
+    it('keeps calendar overlays inside dialog focus and closes the calendar before canceling', () => {
+        mountTask(task());
+        const startPicker = fixture.debugElement
+            .queryAll((element) => element.componentInstance instanceof DatePicker)
+            .find((element) => element.nativeElement.getAttribute('inputid') === 'repeat-start-date')!;
+        expect(startPicker.componentInstance.appendTo()).toBe('self');
+        expect(startPicker.componentInstance.focusTrap).toBe(true);
+
+        startPicker.componentInstance.onShow.emit(document.createElement('div'));
+        fixture.detectChanges();
+        const escapeWhileOpen = new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            cancelable: true,
+        });
+        const afterCalendarEscape = vi.fn();
+        window.addEventListener('keydown', afterCalendarEscape);
+        window.dispatchEvent(escapeWhileOpen);
+        window.removeEventListener('keydown', afterCalendarEscape);
+        expect(afterCalendarEscape).not.toHaveBeenCalled();
+        expect(
+            (fixture.componentInstance as unknown as { calendarOverlayOpen: () => boolean })
+                .calendarOverlayOpen(),
+        ).toBe(false);
+
+        startPicker.componentInstance.onClose.emit(document.createElement('div'));
+        fixture.detectChanges();
+        const cancel = vi.fn();
+        fixture.componentInstance.cancel.subscribe(cancel);
+        window.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+        );
+        expect(cancel).toHaveBeenCalledOnce();
+    });
+
+    it('offers only explicit retry and cancel while a conversion request is unresolved', () => {
+        mountTask(task());
+        fixture.componentRef.setInput('canRetry', true);
+        fixture.componentRef.setInput('retryOnly', true);
+        fixture.detectChanges();
+
+        expect(button('Retry original request')).toBeTruthy();
+        expect(dialog().querySelector('.repeat-editor__button--primary')).toBeNull();
+        expect(button('Cancel')).toBeTruthy();
+    });
+
+    it('keeps errors visible and exposes a separate retry action for the original request', () => {
+        mountTask(task());
+        fixture.componentRef.setInput('error', 'The save result is uncertain.');
+        fixture.componentRef.setInput('canRetry', true);
+        fixture.detectChanges();
+        const retry = vi.fn();
+        const save = vi.fn();
+        fixture.componentInstance.retry.subscribe(retry);
+        fixture.componentInstance.save.subscribe(save);
+
+        expect(dialog().querySelector('[role="alert"]')?.textContent).toContain(
+            'The save result is uncertain',
+        );
+        button('Retry original request').click();
+
+        expect(retry).toHaveBeenCalledOnce();
+        expect(save).not.toHaveBeenCalled();
+    });
+});

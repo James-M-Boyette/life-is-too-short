@@ -4,6 +4,7 @@ import { Component, computed, type ElementRef, input, output, viewChild } from '
 import type { ProjectNode } from '@/features/projects/models/project.model';
 import { TaskRowComponent } from '@/features/tasks/components/task-row/task-row.component';
 import type { Task } from '@/features/tasks/models/tasks.model';
+import type { TaskRepeatRequested } from '@/features/tasks/models/task-repeat-request.model';
 
 import type { TaskScheduleDrop } from '@/features/tasks/models/task-schedule-drop.model';
 import type { TaskReorder } from '@/features/tasks/models/task-reorder.model';
@@ -32,6 +33,7 @@ export class TaskListComponent {
     readonly planningTransition = input<TaskGroupPlanningTransition | null>(null);
     readonly projects = input<ProjectNode[]>([]);
     readonly disabled = input(false);
+    readonly recurrenceEnabled = input(false);
     readonly emptyMessage = input('No tasks.');
     readonly draggable = input(false);
     readonly dropListId = input('');
@@ -51,6 +53,7 @@ export class TaskListComponent {
         task: Task;
         projectId: string | null;
     }>();
+    readonly repeatRequested = output<TaskRepeatRequested>();
 
     private readonly planningInsertionTarget =
         viewChild<ElementRef<HTMLElement>>('planningInsertionTarget');

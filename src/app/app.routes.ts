@@ -1,5 +1,8 @@
 import { Routes } from '@angular/router';
+import { uiPreviewRoutes } from '@/dev-preview/ui-preview.routes';
+
 export const routes: Routes = [
+    ...uiPreviewRoutes,
     {
         path: 'login',
         loadComponent: () => import('@/features/auth/pages/login.page').then((m) => m.LoginPage),
