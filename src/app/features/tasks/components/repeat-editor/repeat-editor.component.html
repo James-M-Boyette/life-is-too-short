@@ -210,17 +210,17 @@
                         placeholder="Choose a date"
                         ariaLabel="First future occurrence or restart date"
                         [fluid]="true" />
-                </div>
-                <p class="repeat-editor__help">
-                    @if (mode() === 'fixed') {
-                        Existing outstanding occurrences and their expiry dates stay unchanged.
-                    } @else {
-                        A successful Resume creates the first pending occurrence on this date.
+                    <p class="repeat-editor__help">
+                        @if (mode() === 'fixed') {
+                            Existing outstanding occurrences and their expiry dates stay unchanged.
+                        } @else {
+                            A successful Resume creates the first pending occurrence on this date.
+                        }
+                    </p>
+                    @if (firstOccurrenceDate() && firstOccurrenceDate() < eligibleToday()) {
+                        <p class="repeat-editor__instruction">Choose today or a later date.</p>
                     }
-                </p>
-                @if (firstOccurrenceDate() && firstOccurrenceDate() < eligibleToday()) {
-                    <p class="repeat-editor__instruction">Choose today or a later date.</p>
-                }
+                </div>
             </div>
         }
         @if (startDateNotice(); as notice) {

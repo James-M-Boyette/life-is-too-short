@@ -361,9 +361,9 @@ try {
                 VALUES('${sid}','${authA.user.id}','fixed','Native ensure fixture','**native**','${rid}',4,'${rid}',0);
             INSERT INTO public.recurring_rule_versions(id,user_id,series_id,version_no,mode,frequency,interval,anchor_date,date_field,timezone,unfinished_policy,generation_from)
                 VALUES('${rid}','${authA.user.id}','${sid}',1,'fixed','day',1,'${today}','planned_date','UTC','keep','${today}T00:00:00Z');
-            INSERT INTO public.tasks(id,user_id,title,planned_date,project_position,planned_position,recurring_series_id,recurrence_rule_id,recurrence_index,
+            INSERT INTO public.tasks(id,user_id,title,planned_date,due_date,project_position,planned_position,recurring_series_id,recurrence_rule_id,recurrence_index,
                 original_scheduled_date,original_available_at,recurrence_policy,keep_outstanding_override,recurrence_outcome,recurrence_revision,recurrence_calendar_anchor_date,status,is_done)
-                VALUES('${root}','${authA.user.id}','Native root','${today}',1024,1024,'${sid}','${rid}',0,'${today}',
+                VALUES('${root}','${authA.user.id}','Native root','${today}',('${today}'::date+3),1024,1024,'${sid}','${rid}',0,'${today}',
                     recurrence_private.resolve_boundary('${today}','UTC'),'keep',false,'pending',1,'${today}','todo',false);
             COMMIT;`);
         const request=randomUUID(),input={p_series_id:sid,p_rule_id:rid,p_slot_index:1,p_request_id:request,p_expected_series_revision:4};
@@ -373,6 +373,7 @@ try {
         assert.equal(retry.receipt_replayed,true); assert.equal(retry.task_id,ensured.task_id);
         const persisted=ok(await a.from('tasks').select().eq('id',ensured.task_id).single(),'materialized task read');
         assert.equal(persisted.planned_date,sql(`SELECT ('${today}'::date+1)::text`));
+        assert.equal(persisted.due_date,null,'A generated Planned occurrence must not inherit its source task Due date');
         assert.equal(persisted.recurrence_index,1); assert.equal(persisted.recurrence_outcome,'pending');
         sql(`INSERT INTO recurrence_private.reconciliation_turns(series_id,user_id,last_attempt,boundary_blocked_at)
             VALUES('${sid}','${authA.user.id}',clock_timestamp(),clock_timestamp())`);

@@ -57,6 +57,7 @@ describe('TasksPage', () => {
     const completeRecurringOccurrence = vi.fn();
     const refreshTasks = vi.fn();
     const refreshRecurringManagementPage = vi.fn();
+    const managementCursor = signal<string | null>(null);
     const calendarDay = signal('2026-11-05');
     const loading = signal(false);
     const storeError = signal<string | null>(null);
@@ -89,7 +90,11 @@ describe('TasksPage', () => {
         calendarDay.set('2026-11-05');
         storeError.set(null); syncError.set(null); loading.set(false);
         refreshTasks.mockReset().mockImplementation(async () => { storeError.set(null); });
-        refreshRecurringManagementPage.mockReset().mockResolvedValue(true);
+        managementCursor.set(null);
+        refreshRecurringManagementPage.mockReset().mockImplementation(async (cursor: string | null) => {
+            managementCursor.set(cursor);
+            return true;
+        });
         completeRecurringOccurrence.mockReset().mockResolvedValue(undefined);
         for (const operation of [toggleDone, updateProject, remove]) operation.mockReset().mockResolvedValue(undefined);
         viewport.next({ matches: false, breakpoints: {} });
@@ -156,7 +161,7 @@ describe('TasksPage', () => {
                 { provide: CalendarClockService, useValue: { today: calendarDay } },
                 { provide: TASK_SYNC_CONFIG, useValue: syncConfig },
                 { provide: TasksStore, useValue: {
-                    tasks, updatePlannedDate, updateDueDate, updateTaskPosition, updateContent, toggleDone, updateProject, remove, refreshTasks, refreshRecurringManagementPage, mutating, error: storeError, loading,
+                    tasks, updatePlannedDate, updateDueDate, updateTaskPosition, updateContent, toggleDone, updateProject, remove, refreshTasks, refreshRecurringManagementPage, recurringManagementPageCursor: () => managementCursor(), mutating, error: storeError, loading,
                     convertTaskToRecurring, retryRecurringTaskConversion, hasPendingRecurringTaskConversion,
                     skipRecurringOccurrence, pauseRecurringSeries, endRecurringSeries,
                     completeRecurringOccurrence,
@@ -387,6 +392,31 @@ describe('TasksPage', () => {
         expect(columns[1].textContent).toContain('1');
         expect(columns[1].querySelector('app-projected-occurrence-row')).toBeTruthy();
         expect(columns[0].querySelector('app-projected-occurrence-row')).toBeNull();
+    });
+
+    it('keeps an out-of-group materialized occurrence schedulable in Today Focus', async () => {
+        syncConfig.recurrenceReadEnabled = true;
+        const occurrence = task('materialized-overdue', null, { due_date: '2026-11-04' });
+        tasks.set([occurrence]);
+        component['materializedActionFallbackTaskId'].set(occurrence.id);
+        fixture.detectChanges();
+
+        expect(component['taskIsInCurrentList'](occurrence)).toBe(false);
+        expect(component['materializedActionTarget']()?.id).toBe(occurrence.id);
+        const fallback = fixture.nativeElement.querySelector('.materialized-action-target');
+        expect(fallback).toBeTruthy();
+        (fallback.querySelector(`[data-schedule-task-id="${occurrence.id}"]`) as HTMLButtonElement).click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        fixture.detectChanges();
+
+        expect(scheduler()).toBeTruthy();
+        expect(component['scheduleContext']()?.location).toContain('materialized-action');
+
+        component['setTodayLayout']('planning');
+        fixture.detectChanges();
+        expect(component['taskIsInCurrentList'](occurrence)).toBe(true);
+        expect(fixture.nativeElement.querySelector('.materialized-action-target')).toBeNull();
     });
 
     it('shows and retries unresolved slot and series requests independently of task rows', async () => {

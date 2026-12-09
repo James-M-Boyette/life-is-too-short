@@ -315,3 +315,10 @@ Follow the [readability standards](documentation/development/readability-standar
 - Do not let agents edit the same working directory concurrently. Assign one writer at a time or use separate worktrees for parallel work, then review integrated changes in the owning worktree.
 - At handoff, record the branch, commit(s), changed files, verification commands/results, and any checks not run. A new agent must verify the reported state before relying on it.
 - Commit the completed, verified changes on the assignment branch when the assignment requests implementation. Push when the branch is ready for independent review. Do not merge, force-push, bypass review, or deploy without explicit authorization; never include credentials, unrelated files, or incomplete work in a commit.
+
+## Authorized implementation delivery
+
+- For an authorized implementation assignment, complete the implementation and applicable local verification, then commit and push the assigned feature branch.
+- Open a pull request against `main` if one does not already exist. If a pull request exists for the branch, update it instead of creating another. Include an implementation summary, verification results, known limitations, and relevant documentation links in the pull request description so GitHub CI runs against the reviewable change.
+- Report the pull request URL and commit SHA when finished. Report CI status when available, but do not delay independent review solely to wait for CI.
+- Never merge, enable auto-merge, bypass branch protections, force-push, or deploy. Preserve all existing safety, authorization, environment-isolation, and review requirements; this delivery convention does not authorize access to hosted resources or settings.

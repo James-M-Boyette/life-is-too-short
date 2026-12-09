@@ -177,6 +177,7 @@ describe('RecurringTasksPreviewComponent', () => {
         );
         expect(projectionList.textContent).toContain('Projected · Planned');
         expect(fixture.nativeElement.querySelectorAll('app-projected-occurrence-row')).toHaveLength(1);
+        expect(fixture.componentInstance['task']().due_date).toBe('2026-12-11');
 
         (projectionList.querySelector('.complete-toggle') as HTMLButtonElement).click();
         fixture.detectChanges();
@@ -184,7 +185,11 @@ describe('RecurringTasksPreviewComponent', () => {
         expect(fixture.nativeElement.querySelectorAll('app-projected-occurrence-row')).toHaveLength(0);
         expect(fixture.nativeElement.textContent).toContain('Completed occurrence shown');
         expect(fixture.nativeElement.textContent).not.toContain('successor occurrence');
-        expect(fixture.componentInstance['materializedTask']()?.recurrence_outcome).toBe('completed');
+        expect(fixture.componentInstance['materializedTask']()).toMatchObject({
+            planned_date: '2026-12-10',
+            due_date: null,
+            recurrence_outcome: 'completed',
+        });
     });
 
     it('keeps an uncertain slot retryable with the same projected Skip intention', async () => {

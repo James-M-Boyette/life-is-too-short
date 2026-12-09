@@ -149,7 +149,7 @@ export class TasksStore {
     private readonly taskRevisions = new Map<string, number>();
     private sessionGeneration = 0;
     private latestRefreshRequest = 0;
-    private recurringManagementCursor: string | null = null;
+    private readonly recurringManagementCursorState = signal<string | null>(null);
     /** Identity of the last fully applied snapshot, used to retire acknowledged requests safely. */
     private latestPublishedSnapshot: CoherentRecurringPublication | null = null;
     readonly error = signal<string | null>(null); // Did fetching or mutating fail?
@@ -313,7 +313,7 @@ export class TasksStore {
 
             // Invalidate requests started under the previous session.
             this.sessionGeneration++;
-            this.recurringManagementCursor = null;
+            this.recurringManagementCursorState.set(null);
             this.recurringOperations.resetForSession(this.sessionGeneration);
 
             this.taskMutationQueues.clear();
@@ -621,7 +621,11 @@ export class TasksStore {
     }
 
     async refreshTasks(): Promise<boolean> {
-        return this.refreshTasksAtManagementCursor(this.recurringManagementCursor);
+        return this.refreshTasksAtManagementCursor(this.recurringManagementCursorState());
+    }
+
+    recurringManagementPageCursor(): string | null {
+        return this.recurringManagementCursorState();
     }
 
     async refreshRecurringManagementPage(after: string | null): Promise<boolean> {
@@ -685,7 +689,7 @@ export class TasksStore {
     private async refreshSnapshot(
         background: boolean,
         signal: AbortSignal,
-        managementAfter: string | null = this.recurringManagementCursor,
+        managementAfter: string | null = this.recurringManagementCursorState(),
     ): Promise<{ applied: boolean; protected: boolean }> {
         const generationAtStart = this.sessionGeneration;
         const userIdAtStart = this.auth.userId();
@@ -824,7 +828,7 @@ export class TasksStore {
                 return this.sortDesc([...merged.values()]);
             });
             this.recurrenceServerSnapshotState.set(recurrenceSnapshot);
-            if (recurrenceSnapshot) this.recurringManagementCursor = managementAfter;
+            if (recurrenceSnapshot) this.recurringManagementCursorState.set(managementAfter);
             this.recurrenceProjectionReferenceInstantState.set(
                 recurrenceSnapshot ? projectionReferenceInstant : null,
             );
