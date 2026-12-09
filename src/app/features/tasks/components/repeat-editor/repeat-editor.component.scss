@@ -13,7 +13,7 @@
 .repeat-editor__group,
 .repeat-editor__field {
     display: grid;
-    grid-template-columns: minmax(7rem, 0.7fr) minmax(0, 1fr);
+    grid-template-columns: 6rem minmax(0, 1fr);
     align-items: center;
     gap: var(--space-2) var(--space-3);
     min-width: 0;
@@ -22,7 +22,7 @@
     border: 0;
 }
 
-.repeat-editor__group legend,
+.repeat-editor__label,
 .repeat-editor__field label {
     grid-column: 1;
     margin: 0;
@@ -31,8 +31,8 @@
     font-weight: 600;
 }
 
-.repeat-editor__group > :not(legend),
-.repeat-editor__field p-datepicker {
+.repeat-editor__group > :not(.repeat-editor__label),
+.repeat-editor__field .repeat-editor__calendar {
     grid-column: 2;
     min-width: 0;
 }
@@ -107,8 +107,8 @@
 
 .repeat-editor__weekdays {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(2.75rem, 1fr));
-    gap: var(--space-2);
+    grid-template-columns: repeat(7, minmax(2.75rem, 1fr));
+    gap: var(--space-1);
 }
 
 .repeat-editor__weekday {
@@ -202,14 +202,13 @@
         grid-template-columns: 1fr;
     }
 
-    .repeat-editor__group legend,
-    .repeat-editor__group > :not(legend),
-    .repeat-editor__field label,
-    .repeat-editor__field p-datepicker {
+    .repeat-editor__label,
+    .repeat-editor__group > :not(.repeat-editor__label),
+    .repeat-editor__field label {
         grid-column: 1;
     }
 
     .repeat-editor__weekdays {
-        gap: var(--space-1);
+        grid-template-columns: repeat(auto-fit, minmax(2.75rem, 1fr));
     }
 }

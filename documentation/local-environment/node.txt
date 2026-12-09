@@ -11,3 +11,7 @@ If Node becomes unavailable in your execution environment, check the current pro
 Prefer the existing NVM-managed Node executable over the Node runtime bundled with Codex. A temporary, process-local PATH correction is acceptable if necessary.
 
 Document what caused command discovery to fail and what restored it. Do not make environment changes unrelated to the current task.
+
+### Codex terminal verification, 2026-12-09
+
+The Codex PowerShell process resolved the NVM `.nodejs\node.exe` shim, which reported that no Node version was active, while the existing Node 24.22.3 installation was present under `nvm\installs\v24.22.3`. Prepended that installed version directory to the process-local `PATH` and invoked the existing global pnpm 9.15.9 command shim. Node and pnpm then worked for the requested checks. No Node installation or persistent environment setting was changed.

@@ -210,12 +210,13 @@ export class TasksPage {
         const task = this.tasksStore
             .tasks()
             .find((item) => item.id === context.taskId && item.user_id === context.userId);
+        if (!task) return null;
+        const hasPendingRequest = this.tasksStore.hasPendingRecurringTaskConversion(task.id);
+        const isLinkedRecurringTask = !!(task as Partial<{ recurring_series_id: string | null }>)
+            .recurring_series_id;
         if (
-            !task ||
-            task.is_done ||
-            task.status === 'done' ||
-            task.completed_at ||
-            (task as Partial<{ recurring_series_id: string | null }>).recurring_series_id
+            !hasPendingRequest &&
+            (task.is_done || task.status === 'done' || task.completed_at || isLinkedRecurringTask)
         ) {
             return null;
         }
@@ -833,7 +834,18 @@ export class TasksPage {
     protected async makeRecurring(rule: RecurringTaskConversionRule): Promise<void> {
         const context = this.repeatContext();
         const task = this.activeRepeatTask();
-        if (!context || !task || this.repeatSaving() || this.tasksStore.mutating()) return;
+        if (
+            !context ||
+            !task ||
+            this.tasksStore.hasPendingRecurringTaskConversion(task.id) ||
+            (task as Partial<{ recurring_series_id: string | null }>).recurring_series_id ||
+            task.is_done ||
+            task.status === 'done' ||
+            task.completed_at ||
+            this.repeatSaving() ||
+            this.tasksStore.mutating()
+        )
+            return;
         const attempt = ++this.repeatAttempt;
         this.repeatSaving.set(true);
         this.repeatError.set(null);

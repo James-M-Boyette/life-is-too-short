@@ -505,6 +505,7 @@
         [disabled]="tasksStore.mutating()"
         [error]="repeatError()"
         [canRetry]="tasksStore.hasPendingRecurringTaskConversion(task.id)"
+        [retryOnly]="tasksStore.hasPendingRecurringTaskConversion(task.id)"
         (save)="makeRecurring($event)"
         (retry)="retryRecurringConversion()"
         (cancel)="closeRepeat()" />

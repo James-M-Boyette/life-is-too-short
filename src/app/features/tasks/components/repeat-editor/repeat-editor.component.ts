@@ -1,4 +1,4 @@
-import { Component, computed, input, OnInit, output, signal } from '@angular/core';
+import { Component, computed, HostListener, input, OnInit, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 
 import { IconRepeat, TablerIconComponent } from '@tabler/icons-angular';
@@ -72,6 +72,7 @@ export class RepeatEditorComponent implements OnInit {
     readonly disabled = input(false);
     readonly error = input<string | null>(null);
     readonly canRetry = input(false);
+    readonly retryOnly = input(false);
     readonly visible = input(true);
 
     readonly save = output<RecurringTaskConversionRule>();
@@ -87,6 +88,7 @@ export class RepeatEditorComponent implements OnInit {
     protected readonly endsOnDate = signal(false);
     protected readonly endDate = signal<string | null>(null);
     protected readonly unfinishedPolicy = signal<'replace' | 'keep'>('replace');
+    protected readonly calendarOverlayOpen = signal(false);
 
     protected readonly icons = { repeat: IconRepeat };
     protected readonly weekdayOptions = weekdays;
@@ -243,6 +245,22 @@ export class RepeatEditorComponent implements OnInit {
         this.startDate.set(value instanceof Date ? (formatLocalDate(value) ?? '') : '');
     }
 
+    protected setCalendarOpen(open: boolean): void {
+        this.calendarOverlayOpen.set(open);
+    }
+
+    @HostListener('window:keydown', ['$event'])
+    protected handleEscape(event: KeyboardEvent): void {
+        if (event.key !== 'Escape' || this.blocked()) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (this.calendarOverlayOpen()) {
+            this.calendarOverlayOpen.set(false);
+            return;
+        }
+        this.cancel.emit();
+    }
+
     protected changeFrequency(value: RecurrenceFrequency): void {
         this.frequency.set(value);
         this.ensureWeeklyDefault();
@@ -281,6 +299,10 @@ export class RepeatEditorComponent implements OnInit {
 
     protected blocked(): boolean {
         return this.pending() || this.disabled();
+    }
+
+    protected editingBlocked(): boolean {
+        return this.blocked() || this.retryOnly();
     }
 
     protected fieldLabel(): string {

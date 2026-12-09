@@ -19,8 +19,8 @@ The editor uses the approved references for compact controls, progressive disclo
 
 Focused tests cover explicit date-field choice, singular/plural frequency labels, weekly multi-select and validation, deliberate end-date selection, completion-based rule construction, human-readable date-change notice and explicit retry; TaskRow menu eligibility and indicator behavior; and TasksPage conversion success, Add Task preservation, error draft retention, retry, and focus restoration. The local preview test still opens Repeat through the actual task menu and validates its local conversion preview against PrimeNG's segmented control.
 
-- Focused suites: 115 passed at initial Phase 8A review (Repeat Editor 5, TaskRow 26, TasksPage 84), including the default-disabled and cancel-with-focus-restoration regressions. The refined Repeat Editor suite passes 5 tests.
-- Full Angular suite (`pnpm testNoWatch`): **810 passed, 2 skipped**, across 42 passed and 2 skipped test files. The skipped tests are the existing opt-in local Supabase integrations.
+- Focused suites: 115 passed at initial Phase 8A review (Repeat Editor 5, TaskRow 26, TasksPage 84), including the default-disabled and cancel-with-focus-restoration regressions. The final Repeat Editor suite has 8 passing tests.
+- Full Angular suite (`pnpm testNoWatch`): **813 passed, 2 skipped**, across 42 passed and 2 skipped test files. The skipped tests are the existing opt-in local Supabase integrations.
 - `pnpm format:check`: passed.
 - `pnpm build:prod`: passed. Existing `anyComponentStyle` warnings remain: TaskRow is 7.36 kB (4 kB warning / 8 kB error; prior documented baseline 7.25 kB) and AppSidebar is 4.31 kB. The refined Repeat Editor remains below the warning threshold. Budgets were not changed.
 - `ng build --configuration ui-preview`: passed and includes `recurring-tasks-preview-component`.
@@ -32,7 +32,16 @@ Focused tests cover explicit date-field choice, singular/plural frequency labels
 
 The initial requested screenshot/browser acceptance could not be completed. The in-app isolated browser timed out reaching `127.0.0.1:4302`; Chromium and Edge also failed to start with separate temporary profiles (process exit codes `-1073741790` and `13`). No screenshot was captured. That temporary route/component, server and profile were removed; the existing Chrome profile was not opened or used.
 
-A reusable preview is now available at `pnpm start:ui-preview` on `http://127.0.0.1:4201/__ui-preview/recurring-tasks`. Its route is included only in the dedicated preview build, its environment uses synthetic values and a loopback-only Supabase URL, and its conversion updates only in-memory fixture state. This refinement did not launch a browser; manual desktop/mobile visual review is ready to perform against the isolated preview. Component tests do not establish browser geometry, keyboard/focus containment in a real browser, or physical iPhone/Safari behavior.
+A reusable preview is now available at `pnpm start:ui-preview` on `http://127.0.0.1:4201/__ui-preview/recurring-tasks`. Its route is included only in the dedicated preview build, its environment uses synthetic values and a loopback-only Supabase URL, and its conversion updates only in-memory fixture state. This refinement did not launch a browser; manual desktop/mobile visual review is ready to perform against the isolated preview. Component tests verify Escape event routing but do not establish browser geometry or physical iPhone/Safari behavior.
+
+## Final layout and interaction corrections
+
+- Replaced fieldsets whose legends participated incorrectly in the grid with named `role="group"` containers and visible labels linked by `aria-labelledby`. Desktop rows use a fixed 6rem label column; at the narrow-screen breakpoint, controls stack below labels. Weekday buttons stay in a seven-column row when space allows and retain their minimum touch size. Helper text is “Select one or more weekdays.”
+- Start and end PrimeNG date pickers update the editor draft through `ngModelChange`, so manually entered valid dates reach the submitted conversion rule. Their overlays attach to the picker itself and use PrimeNG focus handling within the dialog. Escape closes an open calendar first; a subsequent Escape cancels the editor. Pending work still blocks Escape dismissal.
+- If an uncertain conversion's task becomes linked before receipt retry, `TasksPage` retains the editor while the original conversion identity is pending. The editor exposes explicit retry and cancel actions without a second conversion action; the store entry handler also rejects a new conversion while the request is pending or the task is linked.
+- Focused verification: Repeat Editor (8), TasksPage (84), and isolated preview (1) passed: **93 tests across 3 files**. Full Angular verification passed: **813 passed, 2 skipped**.
+- Production build passed without increasing budgets. Repeat Editor stayed below the 4 kB style warning threshold; the existing TaskRow (7.36 kB) and AppSidebar (4.31 kB) warnings remain. The dedicated `ui-preview` build also passed.
+- Browser geometry and physical iPhone/Safari behavior were not rechecked automatically; the reusable isolated preview remains available on `127.0.0.1:4201` for owner visual review.
 
 ## Remaining acceptance and release gates
 

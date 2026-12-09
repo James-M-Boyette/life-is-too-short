@@ -1127,15 +1127,19 @@ describe('TasksPage', () => {
         expect(document.activeElement).toBe(trigger);
     });
 
-    it('retains the repeat draft after failure and retries the stored conversion identity explicitly', async () => {
+    it('keeps the retry interface when the uncertain conversion becomes linked and retries its original identity', async () => {
         syncConfig.recurrenceReadEnabled = true;
         fixture.destroy();
         fixture = TestBed.createComponent(TasksPage);
         component = fixture.componentInstance;
         fixture.componentRef.setInput('view', 'today');
         fixture.detectChanges();
-        convertTaskToRecurring.mockRejectedValueOnce(new Error('Network result is uncertain.'));
-        hasPendingRecurringTaskConversion.mockReturnValue(true);
+        let pendingConversion = false;
+        hasPendingRecurringTaskConversion.mockImplementation(() => pendingConversion);
+        convertTaskToRecurring.mockImplementationOnce(async () => {
+            pendingConversion = true;
+            throw new Error('Network result is uncertain.');
+        });
 
         const trigger = todayList().query(By.directive(TaskRowComponent)).nativeElement.querySelector(
             '.more-actions-btn',
@@ -1156,7 +1160,18 @@ describe('TasksPage', () => {
         expect(fixture.nativeElement.querySelector('[role="alert"]')?.textContent).toContain(
             'Network result is uncertain',
         );
-        fixture.nativeElement.querySelector('.repeat-editor__button:not(.repeat-editor__button--primary)').click();
+        tasks.update((items) => items.map((item) =>
+            item.id === 'today' ? { ...item, recurring_series_id: 'series-1' } as Task : item,
+        ));
+        await fixture.whenStable();
+        fixture.detectChanges();
+
+        expect(fixture.nativeElement.querySelector('app-repeat-editor')).toBeTruthy();
+        expect(fixture.nativeElement.querySelector('.repeat-editor__button--primary')).toBeNull();
+        const retry = Array.from(document.querySelectorAll<HTMLButtonElement>('.repeat-editor__button'))
+            .find((button) => button.textContent?.trim() === 'Retry original request');
+        expect(retry).toBeTruthy();
+        retry!.click();
         await fixture.whenStable();
         fixture.detectChanges();
 

@@ -6,7 +6,7 @@
     [draggable]="false"
     [resizable]="false"
     [dismissableMask]="false"
-    [closeOnEscape]="!blocked()"
+    [closeOnEscape]="false"
     [closable]="!blocked()"
     [style]="{ width: 'min(30rem, calc(100vw - 2rem))' }"
     [breakpoints]="{ '640px': 'calc(100vw - 1rem)' }"
@@ -14,24 +14,24 @@
     <div class="repeat-editor" [attr.aria-busy]="pending()">
         <p class="repeat-editor__task">{{ task().title }}</p>
 
-        <fieldset class="repeat-editor__group">
-            <legend>Based on</legend>
+        <div class="repeat-editor__group" role="group" aria-labelledby="repeat-basis-label">
+            <span class="repeat-editor__label" id="repeat-basis-label">Based on</span>
             <div class="repeat-editor__segments" role="group" aria-label="Recurrence basis">
                 @for (option of modeOptions; track option.value) {
                     <button
                         type="button"
                         class="repeat-editor__segment"
                         [attr.aria-pressed]="mode() === option.value"
-                        [disabled]="blocked()"
+                        [disabled]="editingBlocked()"
                         (click)="setMode(option.value)">
                         {{ option.label }}
                     </button>
                 }
             </div>
-        </fieldset>
+        </div>
 
-        <fieldset class="repeat-editor__group">
-            <legend>Every</legend>
+        <div class="repeat-editor__group" role="group" aria-labelledby="repeat-interval-label">
+            <span class="repeat-editor__label" id="repeat-interval-label">Every</span>
             <div class="repeat-editor__every">
                 <input
                     id="repeat-interval"
@@ -42,7 +42,7 @@
                     inputmode="numeric"
                     aria-label="Interval count"
                     [ngModel]="interval()"
-                    [disabled]="blocked()"
+                    [disabled]="editingBlocked()"
                     (ngModelChange)="interval.set(+$event)" />
                 <p-select
                     [options]="frequencyOptions()"
@@ -50,15 +50,15 @@
                     optionValue="value"
                     [ngModel]="frequency()"
                     (ngModelChange)="changeFrequency($event)"
-                    [disabled]="blocked()"
+                    [disabled]="editingBlocked()"
                     ariaLabel="Recurrence frequency"
                     [fluid]="true" />
             </div>
-        </fieldset>
+        </div>
 
         @if (mode() === 'fixed' && frequency() === 'week') {
-            <fieldset class="repeat-editor__group">
-                <legend>On</legend>
+            <div class="repeat-editor__group" role="group" aria-labelledby="repeat-weekdays-label">
+                <span class="repeat-editor__label" id="repeat-weekdays-label">On</span>
                 <div class="repeat-editor__weekdays" role="group" aria-label="Days of the week">
                     @for (day of weekdayOptions; track day.value) {
                         <button
@@ -67,15 +67,13 @@
                             [class.is-selected]="selectedWeekdays().includes(day.value)"
                             [attr.aria-label]="day.label"
                             [attr.aria-pressed]="selectedWeekdays().includes(day.value)"
-                            [disabled]="blocked()"
+                            [disabled]="editingBlocked()"
                             (click)="toggleWeekday(day.value)">
                             {{ day.short }}
                         </button>
                     }
                 </div>
-                <p class="repeat-editor__help"
-                    >Select one or more days. You can choose multiple weekdays.</p
-                >
+                <p class="repeat-editor__help">Select one or more weekdays.</p>
                 @if (weeklySelectionRequired()) {
                     <p class="repeat-editor__instruction"
                         >Choose at least one weekday to continue.</p
@@ -86,37 +84,41 @@
                         The starting date must be one of the selected weekdays.
                     </p>
                 }
-            </fieldset>
+            </div>
         }
 
-        <fieldset class="repeat-editor__group">
-            <legend>Ends</legend>
+        <div class="repeat-editor__group" role="group" aria-labelledby="repeat-ends-label">
+            <span class="repeat-editor__label" id="repeat-ends-label">Ends</span>
             <div class="repeat-editor__segments" role="group" aria-label="When the recurrence ends">
                 @for (option of endOptions; track option.value) {
                     <button
                         type="button"
                         class="repeat-editor__segment"
                         [attr.aria-pressed]="endsOnDate() === option.value"
-                        [disabled]="blocked()"
+                        [disabled]="editingBlocked()"
                         (click)="changeEndEnabled(option.value)">
                         {{ option.label }}
                     </button>
                 }
             </div>
             @if (endsOnDate()) {
-                <p-datepicker
-                    inputId="repeat-end-date"
-                    [ngModel]="endCalendarDate()"
-                    (onSelect)="changeEndDate($event)"
-                    [disabled]="blocked()"
-                    [showIcon]="true"
-                    iconDisplay="input"
-                    [showClear]="true"
-                    (onClearClick)="changeEndDate(null)"
-                    appendTo="body"
-                    dateFormat="M d, yy"
-                    placeholder="Choose end date"
-                    ariaLabel="End date" />
+                <div class="repeat-editor__calendar">
+                    <p-datepicker
+                        inputId="repeat-end-date"
+                        [ngModel]="endCalendarDate()"
+                        (ngModelChange)="changeEndDate($event)"
+                        (onShow)="setCalendarOpen(true)"
+                        (onClose)="setCalendarOpen(false)"
+                        [disabled]="editingBlocked()"
+                        [showIcon]="true"
+                        [focusTrap]="true"
+                        iconDisplay="input"
+                        [showClear]="true"
+                        appendTo="self"
+                        dateFormat="M d, yy"
+                        placeholder="Choose end date"
+                        ariaLabel="End date" />
+                </div>
                 @if (!endDate()) {
                     <p class="repeat-editor__instruction"
                         >Choose an end date to finish this schedule.</p
@@ -128,12 +130,12 @@
                     </p>
                 }
             }
-        </fieldset>
+        </div>
 
         <div class="repeat-editor__divider"></div>
 
-        <fieldset class="repeat-editor__group">
-            <legend>Date field</legend>
+        <div class="repeat-editor__group" role="group" aria-labelledby="repeat-date-field-label">
+            <span class="repeat-editor__label" id="repeat-date-field-label">Date field</span>
             <div
                 class="repeat-editor__segments"
                 role="group"
@@ -143,7 +145,7 @@
                         type="button"
                         class="repeat-editor__segment"
                         [attr.aria-pressed]="field() === option.value"
-                        [disabled]="blocked()"
+                        [disabled]="editingBlocked()"
                         (click)="chooseField(option.value)">
                         {{ option.label }}
                     </button>
@@ -154,29 +156,37 @@
                     Choose whether this recurrence uses the task's Planned date or Due date.
                 </p>
             }
-        </fieldset>
+        </div>
 
         <div class="repeat-editor__field">
             <label for="repeat-start-date">Starts</label>
-            <p-datepicker
-                inputId="repeat-start-date"
-                [ngModel]="startCalendarDate()"
-                (onSelect)="changeStartDate($event)"
-                [disabled]="blocked()"
-                [showIcon]="true"
-                iconDisplay="input"
-                appendTo="body"
-                dateFormat="M d, yy"
-                ariaLabel="Starting date"
-                [fluid]="true" />
+            <div class="repeat-editor__calendar">
+                <p-datepicker
+                    inputId="repeat-start-date"
+                    [ngModel]="startCalendarDate()"
+                    (ngModelChange)="changeStartDate($event)"
+                    (onShow)="setCalendarOpen(true)"
+                    (onClose)="setCalendarOpen(false)"
+                    [disabled]="editingBlocked()"
+                    [showIcon]="true"
+                    [focusTrap]="true"
+                    iconDisplay="input"
+                    appendTo="self"
+                    dateFormat="M d, yy"
+                    ariaLabel="Starting date"
+                    [fluid]="true" />
+            </div>
         </div>
         @if (startDateNotice(); as notice) {
             <p class="repeat-editor__notice">{{ notice }}</p>
         }
 
         @if (mode() === 'fixed') {
-            <fieldset class="repeat-editor__group">
-                <legend>Unfinished</legend>
+            <div
+                class="repeat-editor__group"
+                role="group"
+                aria-labelledby="repeat-unfinished-label">
+                <span class="repeat-editor__label" id="repeat-unfinished-label">Unfinished</span>
                 <div
                     class="repeat-editor__segments"
                     role="group"
@@ -186,7 +196,7 @@
                             type="button"
                             class="repeat-editor__segment"
                             [attr.aria-pressed]="unfinishedPolicy() === option.value"
-                            [disabled]="blocked()"
+                            [disabled]="editingBlocked()"
                             (click)="unfinishedPolicy.set(option.value)">
                             {{ option.label }}
                         </button>
@@ -199,7 +209,7 @@
                             : 'Keep unfinished occurrences open when the next occurrence arrives.'
                     }}
                 </p>
-            </fieldset>
+            </div>
         }
 
         <div class="repeat-editor__summary" aria-live="polite">
@@ -241,12 +251,14 @@
             (click)="cancel.emit()">
             Cancel
         </button>
-        <button
-            type="button"
-            class="repeat-editor__button repeat-editor__button--primary"
-            [disabled]="blocked() || !valid()"
-            (click)="submit()">
-            {{ pending() ? 'Saving…' : 'Make recurring' }}
-        </button>
+        @if (!retryOnly()) {
+            <button
+                type="button"
+                class="repeat-editor__button repeat-editor__button--primary"
+                [disabled]="editingBlocked() || !valid()"
+                (click)="submit()">
+                {{ pending() ? 'Saving…' : 'Make recurring' }}
+            </button>
+        }
     </ng-template>
 </p-dialog>
