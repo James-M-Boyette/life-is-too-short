@@ -10,6 +10,7 @@ import { Router, provideRouter } from '@angular/router';
 import { By } from '@angular/platform-browser';
 import { vi } from 'vitest';
 import { TasksStore } from '@/features/tasks/state/tasks.store';
+import { TASK_SYNC_CONFIG } from '@/features/tasks/state/task-sync.config';
 import { ProjectsStore } from '@/features/projects/state/projects.store';
 import { AuthStore } from '@/shared/supabase/auth.store';
 import { CalendarClockService } from '@/shared/services/calendar-clock.service';
@@ -48,6 +49,10 @@ describe('TasksPage', () => {
     const syncError = signal<string | null>(null);
     const mutating = signal(false);
     const userId = signal<string | null>('user-1');
+    const syncConfig = { mode: 'api-only' as const, recurrenceReadEnabled: false, safetyRefreshMs: 120_000 };
+    const convertTaskToRecurring = vi.fn();
+    const retryRecurringTaskConversion = vi.fn();
+    const hasPendingRecurringTaskConversion = vi.fn();
 
     beforeEach(async () => {
         calendarDay.set('2026-11-05');
@@ -58,6 +63,10 @@ describe('TasksPage', () => {
         projects.set([]);
         mutating.set(false);
         userId.set('user-1');
+        syncConfig.recurrenceReadEnabled = false;
+        convertTaskToRecurring.mockReset().mockResolvedValue(undefined);
+        retryRecurringTaskConversion.mockReset().mockResolvedValue(undefined);
+        hasPendingRecurringTaskConversion.mockReset().mockReturnValue(false);
         tasks.set([
             task('old', '2026-11-01'),
             task('due-only', null, { due_date: '2026-11-02' }),
@@ -92,8 +101,10 @@ describe('TasksPage', () => {
                 { provide: AuthStore, useValue: { userId } },
                 { provide: ProjectsStore, useValue: { projects, projectTree: signal([]) } },
                 { provide: CalendarClockService, useValue: { today: calendarDay } },
+                { provide: TASK_SYNC_CONFIG, useValue: syncConfig },
                 { provide: TasksStore, useValue: {
                     tasks, updatePlannedDate, updateDueDate, updateTaskPosition, updateContent, toggleDone, updateProject, remove, refreshTasks, mutating, error: storeError, loading,
+                    convertTaskToRecurring, retryRecurringTaskConversion, hasPendingRecurringTaskConversion,
                     syncError, realtimeConnected: signal(false),
                 } },
             ],
@@ -1052,6 +1063,106 @@ describe('TasksPage', () => {
         (todayList().componentInstance as TaskListComponent).taskDropped.emit({ task: tasks().find(item => item.id === 'old')!, plannedDate: '2026-11-05' });
         await fixture.whenStable(); fixture.detectChanges();
         expect(fixture.nativeElement.querySelector('app-tasks-header')?.textContent).toMatch(/Could not reschedule.*try again/i);
+    });
+
+    it('opens Repeat from the task menu and closes only after the store conversion resolves', async () => {
+        syncConfig.recurrenceReadEnabled = true;
+        fixture.destroy();
+        fixture = TestBed.createComponent(TasksPage);
+        component = fixture.componentInstance;
+        fixture.componentRef.setInput('view', 'today');
+        fixture.detectChanges();
+        const row = todayList().query(By.directive(TaskRowComponent));
+        const trigger = row.nativeElement.querySelector('.more-actions-btn') as HTMLButtonElement;
+        trigger.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        const repeat = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"] a')).find(
+            (item) => item.textContent?.trim() === 'Repeat…',
+        )!;
+        repeat.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+
+        expect(fixture.nativeElement.querySelector('app-repeat-editor')).toBeTruthy();
+        expect(fixture.nativeElement.querySelector('.add-task-button')).toBeTruthy();
+        fixture.nativeElement.querySelector('.repeat-editor__button--primary').click();
+        await fixture.whenStable();
+        fixture.detectChanges();
+
+        expect(convertTaskToRecurring).toHaveBeenCalledWith(
+            'today',
+            expect.objectContaining({ mode: 'fixed', anchorDate: '2026-11-05', dateField: 'planned_date' }),
+        );
+        expect(fixture.nativeElement.querySelector('app-repeat-editor')).toBeNull();
+        expect(document.activeElement).toBe(trigger);
+    });
+
+    it('cancels the repeat draft without writing and restores focus to the task menu trigger', async () => {
+        syncConfig.recurrenceReadEnabled = true;
+        fixture.destroy();
+        fixture = TestBed.createComponent(TasksPage);
+        component = fixture.componentInstance;
+        fixture.componentRef.setInput('view', 'today');
+        fixture.detectChanges();
+
+        const trigger = todayList().query(By.directive(TaskRowComponent)).nativeElement.querySelector(
+            '.more-actions-btn',
+        ) as HTMLButtonElement;
+        trigger.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"] a'))
+            .find((item) => item.textContent?.trim() === 'Repeat…')!
+            .click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        fixture.nativeElement.querySelector('.repeat-editor__button:not(.repeat-editor__button--primary)').click();
+        await fixture.whenStable();
+        fixture.detectChanges();
+
+        expect(fixture.nativeElement.querySelector('app-repeat-editor')).toBeNull();
+        expect(convertTaskToRecurring).not.toHaveBeenCalled();
+        expect(retryRecurringTaskConversion).not.toHaveBeenCalled();
+        expect(document.activeElement).toBe(trigger);
+    });
+
+    it('retains the repeat draft after failure and retries the stored conversion identity explicitly', async () => {
+        syncConfig.recurrenceReadEnabled = true;
+        fixture.destroy();
+        fixture = TestBed.createComponent(TasksPage);
+        component = fixture.componentInstance;
+        fixture.componentRef.setInput('view', 'today');
+        fixture.detectChanges();
+        convertTaskToRecurring.mockRejectedValueOnce(new Error('Network result is uncertain.'));
+        hasPendingRecurringTaskConversion.mockReturnValue(true);
+
+        const trigger = todayList().query(By.directive(TaskRowComponent)).nativeElement.querySelector(
+            '.more-actions-btn',
+        ) as HTMLButtonElement;
+        trigger.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"] a'))
+            .find((item) => item.textContent?.trim() === 'Repeat…')!
+            .click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        fixture.nativeElement.querySelector('.repeat-editor__button--primary').click();
+        await fixture.whenStable();
+        fixture.detectChanges();
+
+        expect(fixture.nativeElement.querySelector('app-repeat-editor')).toBeTruthy();
+        expect(fixture.nativeElement.querySelector('[role="alert"]')?.textContent).toContain(
+            'Network result is uncertain',
+        );
+        fixture.nativeElement.querySelector('.repeat-editor__button:not(.repeat-editor__button--primary)').click();
+        await fixture.whenStable();
+        fixture.detectChanges();
+
+        expect(convertTaskToRecurring).toHaveBeenCalledOnce();
+        expect(retryRecurringTaskConversion).toHaveBeenCalledWith('today');
+        expect(fixture.nativeElement.querySelector('app-repeat-editor')).toBeNull();
     });
 
 });

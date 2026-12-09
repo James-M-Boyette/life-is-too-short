@@ -40,6 +40,7 @@ import { map } from 'rxjs';
 
 import { TaskListComponent } from '@/features/tasks/components/task-list/task-list.component';
 import { TaskSchedulerComponent } from '@/features/tasks/components/task-scheduler/task-scheduler.component';
+import { RepeatEditorComponent } from '@/features/tasks/components/repeat-editor/repeat-editor.component';
 import { TasksHeaderComponent } from '@/features/tasks/components/tasks-header/tasks-header.component';
 
 import type { TaskCreateContext } from '../models/task-create-context.model';
@@ -57,11 +58,14 @@ import type {
 } from '@/features/tasks/models/task-schedule.model';
 import type { TaskView } from '@/features/tasks/models/task-view.model';
 import type { Task } from '@/features/tasks/models/tasks.model';
+import type { TaskRepeatRequested } from '@/features/tasks/models/task-repeat-request.model';
+import type { RecurringTaskConversionRule } from '@/features/tasks/recurrence/recurrence-conversion.model';
 
 import { ProjectDialogService } from '@/features/projects/services/project-dialog.service';
 import { ProjectsStore } from '@/features/projects/state/projects.store';
 import { TaskCreateDialogService } from '@/features/tasks/services/task-create-dialog.service';
 import { TasksStore } from '@/features/tasks/state/tasks.store';
+import { TASK_SYNC_CONFIG } from '@/features/tasks/state/task-sync.config';
 import { CalendarClockService } from '@/shared/services/calendar-clock.service';
 import { AuthStore } from '@/shared/supabase/auth.store';
 
@@ -86,6 +90,7 @@ import { MOBILE_LAYOUT_QUERY } from '@/shared/utils/mobile-layout';
         ConfirmDialogModule,
         PopoverModule,
         TaskSchedulerComponent,
+        RepeatEditorComponent,
     ],
     providers: [ConfirmationService],
     templateUrl: './tasks.page.html',
@@ -108,9 +113,13 @@ export class TasksPage {
     private readonly confirmationService = inject(ConfirmationService);
     private readonly taskCreateDialog = inject(TaskCreateDialogService);
     private readonly router = inject(Router);
+    private readonly taskSyncConfig = inject(TASK_SYNC_CONFIG);
 
     readonly view = input<TaskView>('all');
     readonly projectId = input<string | undefined>();
+    protected get recurrenceEnabled(): boolean {
+        return this.taskSyncConfig.recurrenceReadEnabled && this.taskSyncConfig.mode === 'api-only';
+    }
 
     private readonly projectMenu = viewChild<Menu>('projectPageMenu');
     private readonly schedulePopover = viewChild<Popover>('schedulePopover');
@@ -184,6 +193,34 @@ export class TasksPage {
         userId: string;
         location: string;
     } | null>(null);
+    private readonly repeatContext = signal<{ taskId: string; userId: string; url: string } | null>(
+        null,
+    );
+    private repeatTrigger: HTMLButtonElement | null = null;
+    private repeatTriggerOwner: string | null = null;
+    private repeatTriggerUrl: string | null = null;
+    private restoreRepeatFocus = false;
+    protected readonly repeatSaving = signal(false);
+    protected readonly repeatError = signal<string | null>(null);
+    private repeatAttempt = 0;
+    protected readonly activeRepeatTask = computed(() => {
+        const context = this.repeatContext();
+        if (!context || context.userId !== this.auth.userId() || context.url !== this.router.url)
+            return null;
+        const task = this.tasksStore
+            .tasks()
+            .find((item) => item.id === context.taskId && item.user_id === context.userId);
+        if (
+            !task ||
+            task.is_done ||
+            task.status === 'done' ||
+            task.completed_at ||
+            (task as Partial<{ recurring_series_id: string | null }>).recurring_series_id
+        ) {
+            return null;
+        }
+        return task;
+    });
     protected readonly activeScheduleTask = computed(() => {
         const context = this.scheduleContext();
         if (!context || context.userId !== this.auth.userId()) return null;
@@ -358,6 +395,7 @@ export class TasksPage {
                 this.actionVersion++;
                 this.error.set(null);
                 this.confirmationService.close();
+                this.closeRepeat(false);
             }
         });
         effect(() => {
@@ -384,6 +422,7 @@ export class TasksPage {
                 this.contentFeedback.set({});
                 this.scheduleSaving.set(false);
                 this.scheduleContext.set(null);
+                this.closeRepeat(false);
                 this.persistedScheduleTask.set(null);
                 this.scheduleError.set(null);
                 this.failedSchedule.set(null);
@@ -400,6 +439,10 @@ export class TasksPage {
             }
             if (task && !this.scheduleSaving()) this.persistedScheduleTask.set(task);
         });
+        effect(() => {
+            const context = this.repeatContext();
+            if (context && !this.activeRepeatTask()) this.closeRepeat(false);
+        });
         afterRenderEffect(() => {
             // Dates and page-level feedback can change layout while the Due editor stays open.
             this.activeScheduleTask();
@@ -407,6 +450,23 @@ export class TasksPage {
             const popover = this.schedulePopover();
             if (popover?.overlayVisible && popover.container && popover.target?.isConnected)
                 popover.align();
+        });
+        let hadRepeatDialog = false;
+        afterRenderEffect(() => {
+            const open = !!this.repeatContext();
+            if (hadRepeatDialog && !open && this.restoreRepeatFocus) {
+                const trigger = this.repeatTrigger;
+                if (
+                    trigger?.isConnected &&
+                    this.auth.userId() === this.repeatTriggerOwner &&
+                    this.router.url === this.repeatTriggerUrl
+                ) {
+                    trigger.focus();
+                }
+                this.repeatTrigger = null;
+                this.restoreRepeatFocus = false;
+            }
+            hadRepeatDialog = open;
         });
     }
 
@@ -739,6 +799,113 @@ export class TasksPage {
         this.persistedScheduleTask.set(null);
         this.restoreScheduleFocus = false;
         this.scheduleTrigger = null;
+    }
+
+    protected openRepeat(request: TaskRepeatRequested): void {
+        const userId = this.auth.userId();
+        if (!this.recurrenceEnabled || !userId) return;
+        const current = this.tasksStore
+            .tasks()
+            .find(
+                (task) =>
+                    task.id === request.task.id &&
+                    task.user_id === userId &&
+                    !task.is_done &&
+                    task.status !== 'done' &&
+                    !task.completed_at,
+            );
+        if (
+            !current ||
+            (current as Partial<{ recurring_series_id: string | null }>).recurring_series_id
+        ) {
+            return;
+        }
+
+        this.repeatAttempt++;
+        this.repeatTrigger = request.trigger;
+        this.repeatTriggerOwner = userId;
+        this.repeatTriggerUrl = this.router.url;
+        this.restoreRepeatFocus = false;
+        this.repeatError.set(null);
+        this.repeatContext.set({ taskId: current.id, userId, url: this.router.url });
+    }
+
+    protected async makeRecurring(rule: RecurringTaskConversionRule): Promise<void> {
+        const context = this.repeatContext();
+        const task = this.activeRepeatTask();
+        if (!context || !task || this.repeatSaving() || this.tasksStore.mutating()) return;
+        const attempt = ++this.repeatAttempt;
+        this.repeatSaving.set(true);
+        this.repeatError.set(null);
+        try {
+            await this.tasksStore.convertTaskToRecurring(task.id, rule);
+            if (this.ownsRepeatAttempt(context, attempt)) this.closeRepeat(true);
+        } catch (error: unknown) {
+            if (this.ownsRepeatAttempt(context, attempt)) {
+                this.repeatError.set(
+                    error instanceof Error ? error.message : 'Could not make this task recurring.',
+                );
+            }
+        } finally {
+            if (this.ownsRepeatAttempt(context, attempt)) this.repeatSaving.set(false);
+        }
+    }
+
+    protected async retryRecurringConversion(): Promise<void> {
+        const context = this.repeatContext();
+        if (
+            !context ||
+            !this.tasksStore.hasPendingRecurringTaskConversion(context.taskId) ||
+            this.repeatSaving() ||
+            this.tasksStore.mutating()
+        ) {
+            return;
+        }
+        const attempt = ++this.repeatAttempt;
+        this.repeatSaving.set(true);
+        this.repeatError.set(null);
+        try {
+            await this.tasksStore.retryRecurringTaskConversion(context.taskId);
+            if (this.ownsRepeatAttempt(context, attempt)) this.closeRepeat(true);
+        } catch (error: unknown) {
+            if (this.ownsRepeatAttempt(context, attempt)) {
+                this.repeatError.set(
+                    error instanceof Error
+                        ? error.message
+                        : 'Could not confirm the original recurrence request.',
+                );
+            }
+        } finally {
+            if (this.ownsRepeatAttempt(context, attempt)) this.repeatSaving.set(false);
+        }
+    }
+
+    protected closeRepeat(restoreFocus = true): void {
+        const context = this.repeatContext();
+        if (!context) return;
+        this.restoreRepeatFocus =
+            restoreFocus &&
+            context.userId === this.auth.userId() &&
+            context.url === this.router.url;
+        this.repeatAttempt++;
+        this.repeatSaving.set(false);
+        this.repeatError.set(null);
+        this.repeatContext.set(null);
+    }
+
+    private ownsRepeatAttempt(
+        context: { taskId: string; userId: string; url: string },
+        attempt: number,
+    ): boolean {
+        const active = this.repeatContext();
+        return (
+            this.repeatAttempt === attempt &&
+            active?.taskId === context.taskId &&
+            active.userId === context.userId &&
+            active.url === context.url &&
+            this.auth.userId() === context.userId &&
+            this.router.url === context.url
+        );
     }
 
     protected retrySchedule(): void {

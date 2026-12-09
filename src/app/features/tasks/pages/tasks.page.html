@@ -169,6 +169,7 @@
                 </button>
 
                 <app-task-list
+                    [recurrenceEnabled]="recurrenceEnabled"
                     [tasks]="todayTasks()"
                     [groups]="todayTaskGroups()"
                     [planningTransition]="{
@@ -189,6 +190,7 @@
                     emptyMessage="Nothing for today."
                     (projectChange)="changeTaskProject($event)"
                     (scheduleRequested)="openSchedule($event)"
+                    (repeatRequested)="openRepeat($event)"
                     (toggleDone)="toggleTask($event)"
                     (remove)="confirmDeleteTask($event)"
                     (contentSaved)="saveContent($event)" />
@@ -257,6 +259,7 @@
                     }
 
                     <app-task-list
+                        [recurrenceEnabled]="recurrenceEnabled"
                         [tasks]="unscheduledTasks()"
                         [projects]="projectsStore.projectTree()"
                         [contentFeedback]="contentFeedback()"
@@ -271,6 +274,7 @@
                         emptyMessage="No unscheduled tasks."
                         (projectChange)="changeTaskProject($event)"
                         (scheduleRequested)="openSchedule($event)"
+                        (repeatRequested)="openRepeat($event)"
                         (toggleDone)="toggleTask($event)"
                         (remove)="confirmDeleteTask($event)"
                         (contentSaved)="saveContent($event)" />
@@ -306,6 +310,7 @@
                     }
 
                     <app-task-list
+                        [recurrenceEnabled]="recurrenceEnabled"
                         [tasks]="overdueTasks()"
                         [projects]="projectsStore.projectTree()"
                         [contentFeedback]="contentFeedback()"
@@ -318,6 +323,7 @@
                         emptyMessage="Nothing overdue."
                         (projectChange)="changeTaskProject($event)"
                         (scheduleRequested)="openSchedule($event)"
+                        (repeatRequested)="openRepeat($event)"
                         (toggleDone)="toggleTask($event)"
                         (remove)="confirmDeleteTask($event)"
                         (contentSaved)="saveContent($event)" />
@@ -357,6 +363,7 @@
                     </button>
 
                     <app-task-list
+                        [recurrenceEnabled]="recurrenceEnabled"
                         [tasks]="day.tasks"
                         [projects]="projectsStore.projectTree()"
                         [contentFeedback]="contentFeedback()"
@@ -371,6 +378,7 @@
                         emptyMessage="No tasks scheduled."
                         (projectChange)="changeTaskProject($event)"
                         (scheduleRequested)="openSchedule($event)"
+                        (repeatRequested)="openRepeat($event)"
                         (toggleDone)="toggleTask($event)"
                         (remove)="confirmDeleteTask($event)"
                         (contentSaved)="saveContent($event)" />
@@ -404,6 +412,7 @@
                 </div>
 
                 <app-task-list
+                    [recurrenceEnabled]="recurrenceEnabled"
                     [tasks]="openTasks()"
                     [projects]="projectsStore.projectTree()"
                     [contentFeedback]="contentFeedback()"
@@ -418,6 +427,7 @@
                     emptyMessage="No open tasks."
                     (projectChange)="changeTaskProject($event)"
                     (scheduleRequested)="openSchedule($event)"
+                    (repeatRequested)="openRepeat($event)"
                     (toggleDone)="toggleTask($event)"
                     (remove)="confirmDeleteTask($event)"
                     (contentSaved)="saveContent($event)" />
@@ -449,6 +459,7 @@
                     >
 
                     <app-task-list
+                        [recurrenceEnabled]="recurrenceEnabled"
                         [tasks]="completedGroups().today"
                         [projects]="projectsStore.projectTree()"
                         [contentFeedback]="contentFeedback()"
@@ -456,6 +467,7 @@
                         emptyMessage="No tasks completed today yet."
                         (projectChange)="changeTaskProject($event)"
                         (scheduleRequested)="openSchedule($event)"
+                        (repeatRequested)="openRepeat($event)"
                         (toggleDone)="toggleTask($event)"
                         (remove)="confirmDeleteTask($event)"
                         (contentSaved)="saveContent($event)" />
@@ -467,6 +479,7 @@
                     >
 
                     <app-task-list
+                        [recurrenceEnabled]="recurrenceEnabled"
                         [tasks]="completedGroups().earlier"
                         [projects]="projectsStore.projectTree()"
                         [contentFeedback]="contentFeedback()"
@@ -474,6 +487,7 @@
                         emptyMessage="No earlier completed tasks."
                         (projectChange)="changeTaskProject($event)"
                         (scheduleRequested)="openSchedule($event)"
+                        (repeatRequested)="openRepeat($event)"
                         (toggleDone)="toggleTask($event)"
                         (remove)="confirmDeleteTask($event)"
                         (contentSaved)="saveContent($event)" />
@@ -482,6 +496,19 @@
         </div>
     </section>
 </section>
+
+@if (activeRepeatTask(); as task) {
+    <app-repeat-editor
+        [task]="task"
+        [today]="calendarClock.today()"
+        [pending]="repeatSaving()"
+        [disabled]="tasksStore.mutating()"
+        [error]="repeatError()"
+        [canRetry]="tasksStore.hasPendingRecurringTaskConversion(task.id)"
+        (save)="makeRecurring($event)"
+        (retry)="retryRecurringConversion()"
+        (cancel)="closeRepeat()" />
+}
 
 <p-confirmDialog>
     <ng-template #icon>

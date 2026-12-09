@@ -495,6 +495,61 @@ describe('TaskRowComponent More actions', () => {
         fixture.detectChanges();
         expect(trigger.getAttribute('aria-expanded')).toBe('false');
     });
+
+    it('keeps Repeat hidden when recurrence is disabled', async () => {
+        const { fixture, trigger } = await setup();
+        trigger.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+
+        expect(document.querySelector('[role="menu"]')?.textContent).not.toContain('Repeat…');
+    });
+
+    it('offers Repeat only for an incomplete ordinary task when recurrence is enabled', async () => {
+        const { fixture, trigger } = await setup();
+        fixture.componentRef.setInput('recurrenceEnabled', true);
+        const requested = vi.fn();
+        fixture.componentInstance.repeatRequested.subscribe(requested);
+        fixture.detectChanges();
+        trigger.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+
+        const repeatAction = Array.from(
+            document.querySelectorAll<HTMLElement>('[role="menuitem"] a'),
+        ).find((item) => item.textContent?.trim() === 'Repeat…')!;
+        expect(repeatAction).toBeTruthy();
+        repeatAction.click();
+        fixture.detectChanges();
+        expect(requested).toHaveBeenCalledWith({
+            task: fixture.componentInstance.task(),
+            trigger,
+        });
+
+        fixture.componentRef.setInput('task', {
+            ...fixture.componentInstance.task(),
+            is_done: true,
+        });
+        trigger.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        expect(document.querySelector('[role="menu"]')?.textContent).not.toContain('Repeat…');
+
+        fixture.componentRef.setInput('task', {
+            ...fixture.componentInstance.task(),
+            is_done: false,
+            recurring_series_id: 'series-1',
+        });
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('.recurring-indicator')?.getAttribute('aria-label')).toBe(
+            'Recurring task: Read a book',
+        );
+        trigger.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        expect(document.querySelector('[role="menu"]')?.textContent).not.toContain('Repeat…');
+        expect(document.querySelector('[role="menu"]')?.textContent).not.toContain('Delete task');
+    });
 });
 
 

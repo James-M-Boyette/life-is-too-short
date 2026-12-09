@@ -27,6 +27,7 @@ import {
     IconInbox,
     IconMenu2,
     IconPencil,
+    IconRepeat,
     IconTrash,
     IconX,
     TablerIconComponent,
@@ -55,6 +56,8 @@ import type {
     TaskScheduleRequest,
 } from '@/features/tasks/models/task-schedule.model';
 import type { Task } from '@/features/tasks/models/tasks.model';
+import type { TaskRepeatRequested } from '@/features/tasks/models/task-repeat-request.model';
+import type { RecurringTask } from '@/features/tasks/recurrence/recurrence-read.model';
 import { CalendarClockService } from '@/shared/services/calendar-clock.service';
 import { parseLocalDate } from '@/shared/utils/date.util';
 
@@ -89,6 +92,7 @@ export class TaskRowComponent {
     disabled = input<boolean>(false);
     readonly contentFeedback = input<TaskContentFeedback | null>(null);
     readonly draggable = input(false);
+    readonly recurrenceEnabled = input(false);
 
     @Output() toggleDone = new EventEmitter<Task>();
     @Output() remove = new EventEmitter<string>();
@@ -98,6 +102,7 @@ export class TaskRowComponent {
         task: Task;
         projectId: string | null;
     }>();
+    readonly repeatRequested = output<TaskRepeatRequested>();
 
     private readonly pencilButton = viewChild<ElementRef<HTMLButtonElement>>('pencilButton');
     private readonly titleButton = viewChild<ElementRef<HTMLButtonElement>>('titleButton');
@@ -122,6 +127,9 @@ export class TaskRowComponent {
     });
 
     protected readonly projectOptions = computed(() => toProjectTreeNodes(this.projects()));
+    protected readonly recurring = computed(
+        () => !!(this.task() as Partial<RecurringTask>).recurring_series_id,
+    );
 
     protected readonly selectedProjectNode = computed(() => {
         const projectId = this.task().project_id;
@@ -167,26 +175,52 @@ export class TaskRowComponent {
                 if (!this.disabled() && !this.editing()) this.movingProject.set(true);
             },
         },
-        {
-            label: 'Delete task',
-            tablerIcon: IconTrash,
-            // PrimeNG applies these item-local tokens to both pointer and active-descendant focus states.
-            // Inline item styling follows the popup when it is appended to body.
-            style: {
-                '--p-menu-item-color': 'var(--color-status-danger)',
-                '--p-menu-item-icon-color': 'var(--color-status-danger)',
-                '--p-menu-item-focus-color': 'var(--color-status-danger-hover)',
-                '--p-menu-item-icon-focus-color': 'var(--color-status-danger-hover)',
-                '--p-menu-item-focus-background': 'var(--color-status-danger-soft)',
-            },
-            disabled: this.disabled() || this.editing(),
-            command: () => {
-                if (!this.disabled() && !this.editing()) {
-                    this.moreActionsButton()?.nativeElement.focus();
-                    this.remove.emit(this.task().id);
-                }
-            },
-        },
+        ...(this.recurrenceEnabled() &&
+        !this.task().is_done &&
+        this.task().status !== 'done' &&
+        !this.task().completed_at &&
+        !this.recurring()
+            ? [
+                  {
+                      label: 'Repeat…',
+                      tablerIcon: IconRepeat,
+                      disabled: this.disabled() || this.editing(),
+                      command: () => {
+                          if (!this.disabled() && !this.editing()) {
+                              this.repeatRequested.emit({
+                                  task: this.task(),
+                                  trigger: this.moreActionsButton()
+                                      ?.nativeElement as HTMLButtonElement,
+                              });
+                          }
+                      },
+                  },
+              ]
+            : []),
+        ...(!this.recurring()
+            ? [
+                  {
+                      label: 'Delete task',
+                      tablerIcon: IconTrash,
+                      // PrimeNG applies these item-local tokens to both pointer and active-descendant focus states.
+                      // Inline item styling follows the popup when it is appended to body.
+                      style: {
+                          '--p-menu-item-color': 'var(--color-status-danger)',
+                          '--p-menu-item-icon-color': 'var(--color-status-danger)',
+                          '--p-menu-item-focus-color': 'var(--color-status-danger-hover)',
+                          '--p-menu-item-icon-focus-color': 'var(--color-status-danger-hover)',
+                          '--p-menu-item-focus-background': 'var(--color-status-danger-soft)',
+                      },
+                      disabled: this.disabled() || this.editing(),
+                      command: () => {
+                          if (!this.disabled() && !this.editing()) {
+                              this.moreActionsButton()?.nativeElement.focus();
+                              this.remove.emit(this.task().id);
+                          }
+                      },
+                  },
+              ]
+            : []),
     ]);
 
     protected readonly icons = {
@@ -198,6 +232,7 @@ export class TaskRowComponent {
         inbox: IconInbox,
         calendar: IconCalendar,
         flag: IconFlag,
+        repeat: IconRepeat,
         pencil: IconPencil,
         chevronDown: IconChevronDown,
     };

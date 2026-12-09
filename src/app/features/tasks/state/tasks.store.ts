@@ -1570,6 +1570,15 @@ export class TasksStore {
         await this.runRecurringConversionIntent(taskId, rule);
     }
 
+    hasPendingRecurringTaskConversion(taskId: string): boolean {
+        const ownerId = this.auth.userId();
+        if (!ownerId) return false;
+        const request = this.recurringOperations.pendingRequest<PendingRecurringConversionRequest>(
+            this.recurringOperations.taskRequestKey(ownerId, taskId),
+        );
+        return request?.operation === 'convert';
+    }
+
     async retryRecurringTaskConversion(taskId: string): Promise<void> {
         const ownerId = this.auth.userId();
         if (!ownerId) throw new Error('User not authenticated');
@@ -2307,9 +2316,7 @@ export class TasksStore {
             !slotMatches ||
             !seriesMatches ||
             !taskHasSlot ||
-            (!task &&
-                slotForIdentity !== undefined &&
-                !archivedSlotCanOmitTask) ||
+            (!task && slotForIdentity !== undefined && !archivedSlotCanOmitTask) ||
             (!task && !slotForIdentity && !boundedArchivedOmission)
         ) {
             throw new Error(

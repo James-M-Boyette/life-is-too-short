@@ -147,6 +147,18 @@
                 </span>
             }
             <div class="task-date-tags">
+                @if (recurring()) {
+                    <span
+                        class="recurring-indicator"
+                        [attr.aria-label]="'Recurring task: ' + task().title"
+                        role="img">
+                        <tabler-icon
+                            [icon]="icons.repeat"
+                            [size]="15"
+                            [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+                        <span class="sr-only">Recurring task</span>
+                    </span>
+                }
                 @if (plannedDate(); as date) {
                     <button
                         type="button"
