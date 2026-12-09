@@ -599,9 +599,16 @@
     @if (seriesPageLoading()) {
         <p role="status">Loading more repetition schedules…</p>
     }
-    @if (seriesPageError(); as pageError) {
-        <p role="alert">{{ pageError }}</p>
-    }
+}
+@if (seriesPageError(); as pageError) {
+    <div role="alert">
+        <p>{{ pageError }}</p>
+        <p-button
+            label="Retry loading repetition schedules"
+            [text]="true"
+            [disabled]="tasksStore.mutating() || seriesPageLoading()"
+            (onClick)="retryRecurringSeriesPage()" />
+    </div>
 }
 
 @if (activeRepeatTask(); as task) {

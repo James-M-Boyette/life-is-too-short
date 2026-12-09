@@ -13,7 +13,13 @@ import {
     DestroyRef,
 } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
-import { NavigationStart, Router } from '@angular/router';
+import {
+    NavigationCancel,
+    NavigationEnd,
+    NavigationError,
+    NavigationStart,
+    Router,
+} from '@angular/router';
 
 import {
     IconAlertTriangle,
@@ -263,6 +269,12 @@ export class TasksPage {
     protected readonly seriesPageIndex = signal(0);
     protected readonly seriesPageLoading = signal(false);
     protected readonly seriesPageError = signal<string | null>(null);
+    private readonly pageNavigationInProgress = signal(false);
+    private readonly failedSeriesPage = signal<{
+        cursor: string | null;
+        index: number;
+        cursors: readonly (string | null)[];
+    } | null>(null);
     private recurringActionAttempt = 0;
     protected readonly pendingTaskRecoveries = computed<readonly RecurringTaskRecovery[]>(() => {
         this.tasksStore.mutating();
@@ -273,7 +285,10 @@ export class TasksPage {
         const snapshot = this.tasksStore.recurrenceServerSnapshot();
         const ownerId = this.auth.userId();
         if (!this.recurrenceEnabled) return null;
-        return snapshot?.ownerId === ownerId && snapshot.consistency.status === 'consistent'
+        return snapshot?.ownerId === ownerId &&
+            snapshot.consistency.status === 'consistent' &&
+            this.tasksStore.recurringManagementPageCursor() ===
+                (this.seriesPageCursors()[this.seriesPageIndex()] ?? null)
             ? snapshot.managementPage
             : null;
     });
@@ -584,6 +599,7 @@ export class TasksPage {
         });
         this.router.events.pipe(takeUntilDestroyed()).subscribe((event) => {
             if (event instanceof NavigationStart) {
+                this.pageNavigationInProgress.set(true);
                 this.dismissProjectMenu(false);
                 this.projectMenuContext = null;
                 this.actionVersion++;
@@ -592,10 +608,13 @@ export class TasksPage {
                 this.materializedTaskAction.set(null);
                 this.materializedActionFallbackTaskId.set(null);
                 this.seriesPageAttempt++;
+                this.seriesPageCursors.set([null]);
+                this.seriesPageIndex.set(0);
                 this.seriesPageLoading.set(false);
                 this.recurringActionAttempt++;
                 this.managementAttempt++;
                 this.seriesPageError.set(null);
+                this.failedSeriesPage.set(null);
                 this.error.set(null);
                 this.confirmationService.close();
                 this.closeRepeat(false);
@@ -603,6 +622,12 @@ export class TasksPage {
                 this.managementSaving.set(false);
                 this.managementError.set(null);
                 this.restoreInformation.set(false);
+            } else if (
+                event instanceof NavigationEnd ||
+                event instanceof NavigationCancel ||
+                event instanceof NavigationError
+            ) {
+                this.pageNavigationInProgress.set(false);
             }
         });
         effect(() => {
@@ -654,6 +679,7 @@ export class TasksPage {
                 this.seriesPageIndex.set(0);
                 this.seriesPageLoading.set(false);
                 this.seriesPageError.set(null);
+                this.failedSeriesPage.set(null);
                 this.projectionActionAttempt++;
                 this.materializingProjection.set(false);
                 this.materializedTaskAction.set(null);
@@ -676,6 +702,28 @@ export class TasksPage {
                 this.pendingScheduleSnapshot = null;
                 this.schedulePopover()?.hide();
             }
+        });
+        effect(() => {
+            const ownerId = this.auth.userId();
+            const snapshot = this.tasksStore.recurrenceServerSnapshot();
+            if (
+                !this.recurrenceEnabled ||
+                !ownerId ||
+                !snapshot ||
+                snapshot.ownerId !== ownerId ||
+                snapshot.consistency.status !== 'consistent' ||
+                this.seriesPageLoading() ||
+                this.seriesPageError() ||
+                this.pageNavigationInProgress() ||
+                this.tasksStore.mutating()
+            )
+                return;
+
+            const index = this.seriesPageIndex();
+            const cursors = this.seriesPageCursors();
+            const cursor = cursors[index] ?? null;
+            if (this.tasksStore.recurringManagementPageCursor() !== cursor)
+                void this.loadRecurringSeriesPage(cursor, index, cursors);
         });
         effect(() => {
             const task = this.activeScheduleTask();
@@ -1026,6 +1074,13 @@ export class TasksPage {
         await this.loadRecurringSeriesPage(cursor, index - 1, this.seriesPageCursors());
     }
 
+    protected retryRecurringSeriesPage(): void {
+        const failed = this.failedSeriesPage();
+        if (!failed || this.seriesPageLoading()) return;
+        this.seriesPageError.set(null);
+        void this.loadRecurringSeriesPage(failed.cursor, failed.index, failed.cursors);
+    }
+
     private async loadRecurringSeriesPage(
         cursor: string | null,
         index: number,
@@ -1044,16 +1099,25 @@ export class TasksPage {
             route === this.router.url;
         this.seriesPageLoading.set(true);
         this.seriesPageError.set(null);
+        this.failedSeriesPage.set({ cursor, index, cursors });
         try {
             const applied = await this.tasksStore.refreshRecurringManagementPage(cursor);
-            if (!applied || !ownsPageLoad()) return;
+            if (!ownsPageLoad()) return;
+            if (!applied) {
+                this.seriesPageError.set(
+                    'A newer task refresh replaced this schedule-page request. Retry to load the page.',
+                );
+                return;
+            }
             this.seriesPageCursors.set(cursors);
             this.seriesPageIndex.set(index);
+            this.failedSeriesPage.set(null);
         } catch {
-            if (ownsPageLoad())
+            if (ownsPageLoad()) {
                 this.seriesPageError.set(
                     this.tasksStore.error() ?? 'Could not load more repetition schedules.',
                 );
+            }
         } finally {
             if (ownsPageLoad()) this.seriesPageLoading.set(false);
         }
@@ -1541,15 +1605,16 @@ export class TasksPage {
             case 'today':
                 return (
                     this.todayTasks().some((item) => item.id === task.id) ||
-                    this.overdueTasks().some((item) => item.id === task.id) ||
-                    this.unscheduledTasks().some((item) => item.id === task.id)
+                    (this.isTodayPlanning() &&
+                        (this.overdueTasks().some((item) => item.id === task.id) ||
+                            this.unscheduledTasks().some((item) => item.id === task.id)))
                 );
             case 'upcoming':
                 return this.upcomingDays().some((day) =>
                     day.tasks.some((item) => item.id === task.id),
                 );
             default:
-                return this.visibleTasks().some((item) => item.id === task.id);
+                return this.openTasks().some((item) => item.id === task.id);
         }
     }
 
@@ -1831,6 +1896,8 @@ export class TasksPage {
     private scheduleLocation(task: Task): string | null {
         const view = this.view();
         const projectId = this.projectId();
+        if (this.materializedActionTarget()?.id === task.id)
+            return `${view}:${projectId ?? ''}:materialized-action:${task.id}`;
         if (view === 'inbox' && task.project_id !== null) return null;
         if (view === 'project' && (!projectId || task.project_id !== projectId)) return null;
         const scope = `${view}:${projectId ?? ''}`;

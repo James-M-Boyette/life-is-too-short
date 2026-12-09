@@ -287,6 +287,8 @@ export class RecurringTasksPreviewComponent {
         const task = {
             ...this.taskState(),
             id: 'ui-preview-materialized-slot-1',
+            planned_date: null,
+            due_date: null,
             [projection.dateField]: projection.originalScheduledDate,
             is_done: false,
             status: 'todo',

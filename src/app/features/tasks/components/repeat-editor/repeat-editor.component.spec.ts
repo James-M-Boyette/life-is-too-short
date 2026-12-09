@@ -343,6 +343,14 @@ describe('RepeatEditorComponent', () => {
         fixture.componentInstance.managementSave.subscribe(saved);
 
         expect(dialog().querySelector('[aria-labelledby="repeat-basis-label"]')).toBeNull();
+        const firstOccurrenceField = dialog()
+            .querySelector('#repeat-first-occurrence')
+            ?.closest('.repeat-editor__field');
+        expect(
+            firstOccurrenceField?.querySelector('.repeat-editor__help')?.parentElement?.classList.contains(
+                'repeat-editor__calendar',
+            ),
+        ).toBe(true);
         expect(dialog().textContent).toContain('Existing outstanding occurrences and their expiry dates stay unchanged.');
         setDate('repeat-first-occurrence', '2026-12-10');
         expect(button('Save future rule').disabled).toBe(false);
