@@ -134,6 +134,9 @@ export class TasksStore {
     /** Immutable server response; `tasks` may additionally contain newer local optimistic overlays. */
     readonly recurrenceServerSnapshot = this.recurrenceServerSnapshotState.asReadonly();
     private readonly recurrenceProjectionReferenceInstantState = signal<string | null>(null);
+    private readonly recurrenceProjectionStatusState = signal<
+        'disabled' | 'loading' | 'ready' | 'unavailable'
+    >('disabled');
     private readonly supabase = inject(SUPABASE_CLIENT);
     readonly loading = signal(false); // Are we fetching them?
     readonly creating = signal(false); // Are we in the process of creating a new task (showing the form)?
@@ -170,6 +173,11 @@ export class TasksStore {
             return null;
         }
         return evaluateFixedOccurrenceProjections(snapshot, referenceInstant);
+    });
+    readonly fixedOccurrenceProjectionStatus = computed(() => {
+        const state = this.recurrenceProjectionStatusState();
+        if (state !== 'ready') return state;
+        return this.fixedOccurrenceProjections()?.status === 'unavailable' ? 'unavailable' : state;
     });
     private wakeSync: (() => void) | null = null;
     private syncConnectionFailed = false;
@@ -297,6 +305,10 @@ export class TasksStore {
         // Baseline refresh + realtime subscription lifecycle
         effect((onCleanup) => {
             const userId = this.auth.userId();
+            // Same-owner session replacement must invalidate pending writes too. Routine
+            // TOKEN_REFRESHED and same-session visibility SIGNED_IN do not change this value.
+            const authSessionGeneration = this.auth.sessionGeneration?.() ?? 0;
+            void authSessionGeneration;
 
             // Invalidate requests started under the previous session.
             this.sessionGeneration++;
@@ -325,6 +337,13 @@ export class TasksStore {
             this.tasks.set([]);
             this.recurrenceServerSnapshotState.set(null);
             this.recurrenceProjectionReferenceInstantState.set(null);
+            this.recurrenceProjectionStatusState.set(
+                this.syncConfig.recurrenceReadEnabled &&
+                    this.syncConfig.mode === 'api-only' &&
+                    userId
+                    ? 'loading'
+                    : 'disabled',
+            );
             this.latestPublishedSnapshot = null;
             // If no user, mark realtime as disconnected
             if (!userId) {
@@ -620,6 +639,8 @@ export class TasksStore {
             ) {
                 this.error.set(timeoutMessage);
                 this.loading.set(false);
+                if (this.syncConfig.recurrenceReadEnabled)
+                    this.recurrenceProjectionStatusState.set('unavailable');
                 this.wakeSync?.();
             }
             throw error;
@@ -669,6 +690,10 @@ export class TasksStore {
         if (!background) {
             this.loading.set(true);
             this.error.set(null);
+        }
+        if (this.syncConfig.recurrenceReadEnabled) {
+            this.recurrenceProjectionStatusState.set('loading');
+            this.recurrenceProjectionReferenceInstantState.set(null);
         }
 
         try {
@@ -787,6 +812,7 @@ export class TasksStore {
             this.recurrenceProjectionReferenceInstantState.set(
                 recurrenceSnapshot ? projectionReferenceInstant : null,
             );
+            this.recurrenceProjectionStatusState.set(recurrenceSnapshot ? 'ready' : 'disabled');
             this.latestPublishedSnapshot = userIdAtStart
                 ? {
                       ownerId: userIdAtStart,
@@ -803,6 +829,8 @@ export class TasksStore {
             return { applied: true, protected: protectedTasks };
         } catch (error: unknown) {
             if (ownsRefresh()) {
+                if (this.syncConfig.recurrenceReadEnabled)
+                    this.recurrenceProjectionStatusState.set('unavailable');
                 const message = error instanceof Error ? error.message : 'Failed to load tasks';
                 if (background)
                     this.syncError.set(
@@ -1622,24 +1650,61 @@ export class TasksStore {
     pendingRecurringTaskRecoveries(): readonly RecurringTaskRecovery[] {
         const ownerId = this.auth.userId();
         if (!ownerId) return [];
-        return this.recurringOperations.pendingRequestsForOwner(ownerId).flatMap((request) => {
-            if (
-                request.operation === 'complete' ||
-                request.operation === 'skip' ||
-                request.operation === 'restore' ||
-                request.operation === 'reschedule' ||
-                request.operation === 'convert'
-            ) {
-                return [
-                    {
-                        taskId: request.taskId,
-                        operation: request.operation,
-                        status: request.status,
-                    },
-                ];
-            }
-            return [];
-        });
+        return this.recurringOperations
+            .pendingRequestsForOwner(ownerId)
+            .flatMap<RecurringTaskRecovery>((request) => {
+                if (
+                    request.operation === 'complete' ||
+                    request.operation === 'skip' ||
+                    request.operation === 'restore' ||
+                    request.operation === 'reschedule' ||
+                    request.operation === 'convert'
+                ) {
+                    return [
+                        {
+                            kind: 'task' as const,
+                            taskId: request.taskId,
+                            operation: request.operation,
+                            status: request.status,
+                        },
+                    ];
+                }
+                if (request.operation === 'ensure') {
+                    return [
+                        {
+                            kind: 'materialization' as const,
+                            seriesId: request.seriesId,
+                            ruleId: request.ruleId,
+                            slotIndex: request.slotIndex,
+                            status: request.status,
+                        },
+                    ];
+                }
+                if (
+                    request.operation === 'pause' ||
+                    request.operation === 'end' ||
+                    request.operation === 'revise_fixed' ||
+                    request.operation === 'revise_completion' ||
+                    request.operation === 'resume_fixed' ||
+                    request.operation === 'resume_completion'
+                ) {
+                    return [
+                        {
+                            kind: 'series' as const,
+                            seriesId: request.seriesId,
+                            operation:
+                                request.operation === 'pause' || request.operation === 'end'
+                                    ? 'state'
+                                    : request.operation === 'revise_fixed' ||
+                                        request.operation === 'revise_completion'
+                                      ? 'revision'
+                                      : 'resume',
+                            status: request.status,
+                        },
+                    ];
+                }
+                return [];
+            });
     }
 
     hasPendingRecurringOccurrenceReschedule(taskId: string): boolean {

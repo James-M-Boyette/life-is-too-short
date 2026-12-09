@@ -1,0 +1,72 @@
+<li class="projected-row">
+    <div class="projected-row__content">
+        <span class="projected-row__title">{{ projection().title }}</span>
+        <span class="projected-row__meta">
+            <tabler-icon
+                [icon]="repeatIcon"
+                [size]="14"
+                [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+            <span
+                >Projected ·
+                {{ projection().dateField === 'planned_date' ? 'Planned' : 'Due' }}</span
+            >
+            <span aria-hidden="true">·</span>
+            <time [attr.datetime]="projection().originalScheduledDate">{{
+                projection().originalScheduledDate | date: 'mediumDate'
+            }}</time>
+        </span>
+    </div>
+
+    <div class="projected-row__actions" aria-label="Projected occurrence actions">
+        <button
+            pButton
+            type="button"
+            [text]="true"
+            [disabled]="disabled()"
+            (click)="requestAction('complete', $event)"
+            >Complete</button
+        >
+        <button
+            pButton
+            type="button"
+            [text]="true"
+            [disabled]="disabled()"
+            (click)="requestAction('skip', $event)"
+            >Skip</button
+        >
+        <button
+            pButton
+            type="button"
+            [text]="true"
+            [disabled]="disabled()"
+            (click)="requestAction('edit', $event)"
+            >Edit</button
+        >
+        <button
+            pButton
+            type="button"
+            [text]="true"
+            [disabled]="disabled()"
+            (click)="requestAction('reschedule', $event)"
+            >Reschedule</button
+        >
+        @if (canManageSeries()) {
+            <button
+                pButton
+                type="button"
+                [text]="true"
+                [disabled]="disabled()"
+                (click)="requestSeriesAction('pause', $event)"
+                >Pause repetition</button
+            >
+            <button
+                pButton
+                type="button"
+                [text]="true"
+                [disabled]="disabled()"
+                (click)="requestSeriesAction('end', $event)"
+                >End repetition</button
+            >
+        }
+    </div>
+</li>

@@ -57,6 +57,7 @@ import type {
     TaskScheduleRequest,
 } from '@/features/tasks/models/task-schedule.model';
 import type { Task } from '@/features/tasks/models/tasks.model';
+import type { MaterializedTaskAction } from '@/features/tasks/models/recurring-task-action.model';
 import type { TaskRepeatRequested } from '@/features/tasks/models/task-repeat-request.model';
 import type { RecurringTask } from '@/features/tasks/recurrence/recurrence-read.model';
 import type {
@@ -101,6 +102,7 @@ export class TaskRowComponent {
     readonly recurrenceEnabled = input(false);
     readonly recurrenceActionContext = input<RecurringTaskActionContext | null>(null);
     readonly hasPendingSeriesOperation = input<((seriesId: string) => boolean) | null>(null);
+    readonly materializedAction = input<MaterializedTaskAction | null>(null);
 
     @Output() toggleDone = new EventEmitter<Task>();
     @Output() remove = new EventEmitter<string>();
@@ -112,8 +114,10 @@ export class TaskRowComponent {
     }>();
     readonly repeatRequested = output<TaskRepeatRequested>();
     readonly recurringActionRequested = output<RecurringTaskActionRequest>();
+    readonly materializedActionHandled = output<string>();
 
     private readonly pencilButton = viewChild<ElementRef<HTMLButtonElement>>('pencilButton');
+    private readonly scheduleButton = viewChild<ElementRef<HTMLButtonElement>>('scheduleButton');
     private readonly titleButton = viewChild<ElementRef<HTMLButtonElement>>('titleButton');
     private readonly moreActionsButton =
         viewChild<ElementRef<HTMLButtonElement>>('moreActionsButton');
@@ -363,6 +367,34 @@ export class TaskRowComponent {
     };
 
     constructor() {
+        let handledActionId: string | null = null;
+        effect(() => {
+            const action = this.materializedAction();
+            const task = this.task();
+            if (
+                !action ||
+                action.taskId !== task.id ||
+                action.requestId === handledActionId ||
+                this.disabled()
+            )
+                return;
+
+            if (action.action === 'edit') {
+                this.startEdit('title', 'pencil');
+            } else {
+                const anchor = this.scheduleButton()?.nativeElement;
+                if (!anchor) return;
+                this.scheduleRequested.emit({
+                    taskId: task.id,
+                    event: new Event('click'),
+                    anchor,
+                    field: action.dateField,
+                });
+            }
+            handledActionId = action.requestId;
+            this.materializedActionHandled.emit(action.requestId);
+        });
+
         let editingOwner: string | null = null;
         effect(() => {
             const task = this.task();

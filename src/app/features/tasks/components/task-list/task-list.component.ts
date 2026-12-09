@@ -3,8 +3,21 @@ import { Component, computed, type ElementRef, input, output, viewChild } from '
 
 import type { ProjectNode } from '@/features/projects/models/project.model';
 import { TaskRowComponent } from '@/features/tasks/components/task-row/task-row.component';
+import { ProjectedOccurrenceRowComponent } from '@/features/tasks/components/projected-occurrence-row/projected-occurrence-row.component';
 import type { Task } from '@/features/tasks/models/tasks.model';
 import type { RecurringTaskActionRequest } from '@/features/tasks/models/recurring-task-action.model';
+import type {
+    MaterializedTaskAction,
+    ProjectedOccurrenceActionRequest,
+    ProjectedSeriesActionRequest,
+} from '@/features/tasks/models/recurring-task-action.model';
+import type { ProjectedOccurrence } from '@/features/tasks/recurrence/recurrence-read.model';
+
+export interface ProjectedOccurrenceListGroup {
+    readonly id: string;
+    readonly label: string;
+    readonly projections: readonly ProjectedOccurrence[];
+}
 import type { RecurrenceAwareWorkingSet } from '@/features/tasks/recurrence/recurrence-read.model';
 import type { TaskRepeatRequested } from '@/features/tasks/models/task-repeat-request.model';
 
@@ -24,12 +37,16 @@ import type {
 @Component({
     selector: 'app-task-list',
     standalone: true,
-    imports: [TaskRowComponent, CdkDropList],
+    imports: [TaskRowComponent, ProjectedOccurrenceRowComponent, CdkDropList],
     templateUrl: './task-list.component.html',
     styleUrl: './task-list.component.scss',
 })
 export class TaskListComponent {
     readonly tasks = input.required<Task[]>();
+    readonly projections = input<readonly ProjectedOccurrence[]>([]);
+    readonly projectionGroups = input<readonly ProjectedOccurrenceListGroup[]>([]);
+    readonly projectionStatus = input<'disabled' | 'loading' | 'ready' | 'unavailable'>('disabled');
+    readonly materializedTaskAction = input<MaterializedTaskAction | null>(null);
     readonly contentFeedback = input<Partial<Record<string, TaskContentFeedback>>>({});
     readonly groups = input<TaskListGroup[]>([]);
     readonly planningTransition = input<TaskGroupPlanningTransition | null>(null);
@@ -59,6 +76,9 @@ export class TaskListComponent {
     }>();
     readonly repeatRequested = output<TaskRepeatRequested>();
     readonly recurringActionRequested = output<RecurringTaskActionRequest>();
+    readonly projectedActionRequested = output<ProjectedOccurrenceActionRequest>();
+    readonly projectedSeriesActionRequested = output<ProjectedSeriesActionRequest>();
+    readonly materializedTaskActionHandled = output<string>();
 
     private readonly planningInsertionTarget =
         viewChild<ElementRef<HTMLElement>>('planningInsertionTarget');
@@ -119,6 +139,20 @@ export class TaskListComponent {
                     item.id === recurringTask.recurrence_rule_id && item.series_id === series.id,
             ) ?? null;
         return { series, currentRule, originRule };
+    }
+
+    protected materializedActionFor(task: Task): MaterializedTaskAction | null {
+        const action = this.materializedTaskAction();
+        return action?.taskId === task.id ? action : null;
+    }
+
+    protected seriesCanBeManaged(projection: ProjectedOccurrence): boolean {
+        const snapshot = this.recurrenceSnapshot();
+        if (!snapshot || snapshot.consistency.status !== 'consistent') return false;
+        const series = [...snapshot.series, ...snapshot.managementPage.series].find(
+            (candidate) => candidate.id === projection.seriesId,
+        );
+        return series?.state === 'active' && series.mode === 'fixed';
     }
 
     protected taskActionsDisabled(task: Task): boolean {

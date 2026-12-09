@@ -35,6 +35,58 @@ describe('TaskRowComponent schedule request', () => {
     });
 });
 
+describe('materialized projected task actions', () => {
+    function setup() {
+        TestBed.configureTestingModule({
+            providers: [
+                provideRouter([]),
+                { provide: CalendarClockService, useValue: { today: signal('2026-11-05') } },
+            ],
+        });
+        const fixture = TestBed.createComponent(TaskRowComponent);
+        fixture.componentRef.setInput('task', {
+            id: 'materialized', title: 'Occurrence', project_id: null,
+            planned_date: '2026-11-08', due_date: null, user_id: 'user-1',
+            is_done: false, status: 'todo', description: null,
+        } as Task);
+        fixture.detectChanges();
+        return fixture;
+    }
+
+    it('opens the existing content editor only after the canonical task row receives a command', () => {
+        const fixture = setup();
+        const handled = vi.fn();
+        fixture.componentInstance.materializedActionHandled.subscribe(handled);
+        fixture.componentRef.setInput('materializedAction', {
+            requestId: 'command-1', taskId: 'materialized', action: 'edit',
+            dateField: 'planned_date',
+        });
+        fixture.detectChanges();
+
+        expect(fixture.nativeElement.querySelector('app-task-content-editor')).toBeTruthy();
+        expect(handled).toHaveBeenCalledExactlyOnceWith('command-1');
+    });
+
+    it('opens the existing scheduler on the rule date field for a canonical task', () => {
+        const fixture = setup();
+        const requested = vi.fn();
+        fixture.componentInstance.scheduleRequested.subscribe(requested);
+        fixture.componentRef.setInput('materializedAction', {
+            requestId: 'command-2', taskId: 'materialized', action: 'reschedule',
+            dateField: 'planned_date',
+        });
+        fixture.detectChanges();
+
+        expect(requested).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+                taskId: 'materialized',
+                field: 'planned_date',
+                anchor: fixture.nativeElement.querySelector('[aria-label="Schedule task"]'),
+            }),
+        );
+    });
+});
+
 describe('Task card drag preview styling', () => {
     it('keeps the original card layout when CDK clones it outside the row host', () => {
         TestBed.configureTestingModule({ providers: [provideRouter([]),

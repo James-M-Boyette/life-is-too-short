@@ -81,7 +81,7 @@
     @if (pendingTaskRecoveries().length > 0) {
         <section aria-label="Pending recurring task changes">
             <h2>Pending recurring task changes</h2>
-            @for (recovery of pendingTaskRecoveries(); track recovery.taskId) {
+            @for (recovery of pendingTaskRecoveries(); track recoveryKey(recovery)) {
                 <div>
                     <p>{{ pendingTaskRecoveryDescription(recovery) }}</p>
                     @if (recovery.status === 'acknowledged') {
@@ -154,7 +154,9 @@
             aria-label="Today's task board">
             <section class="today-board__column" aria-labelledby="today-heading">
                 <div class="today-board__column-header">
-                    <h2 id="today-heading">Today ({{ todayTasks().length }})</h2>
+                    <h2 id="today-heading">
+                        Today ({{ todayTasks().length + todayProjections().length }})
+                    </h2>
                     @if (isTodayPlanning()) {
                         <p-button
                             label="Clear Today's Schedule"
@@ -206,6 +208,10 @@
                     [recurrenceSnapshot]="tasksStore.recurrenceServerSnapshot()"
                     [hasPendingSeriesOperation]="hasPendingSeriesOperation"
                     [tasks]="todayTasks()"
+                    [projections]="todayProjections()"
+                    [projectionGroups]="todayProjectionGroups()"
+                    [projectionStatus]="projectionStatus()"
+                    [materializedTaskAction]="materializedTaskAction()"
                     [groups]="todayTaskGroups()"
                     [planningTransition]="{
                         sourceGroupId: 'due-today-unplanned',
@@ -227,6 +233,9 @@
                     (scheduleRequested)="openSchedule($event)"
                     (repeatRequested)="openRepeat($event)"
                     (recurringActionRequested)="requestRecurringAction($event)"
+                    (projectedActionRequested)="requestProjectedOccurrenceAction($event)"
+                    (projectedSeriesActionRequested)="requestProjectedSeriesAction($event)"
+                    (materializedTaskActionHandled)="clearMaterializedTaskAction($event)"
                     (toggleDone)="toggleTask($event)"
                     (remove)="confirmDeleteTask($event)"
                     (contentSaved)="saveContent($event)" />
@@ -384,7 +393,7 @@
                         }
 
                         {{ day.displayDate | date: 'EEE, MMM d' }}
-                        ({{ day.tasks.length }})
+                        ({{ day.tasks.length + day.projections.length }})
                     </h2>
 
                     <button
@@ -409,6 +418,9 @@
                         [recurrenceSnapshot]="tasksStore.recurrenceServerSnapshot()"
                         [hasPendingSeriesOperation]="hasPendingSeriesOperation"
                         [tasks]="day.tasks"
+                        [projections]="day.projections"
+                        [projectionStatus]="projectionStatus()"
+                        [materializedTaskAction]="materializedTaskAction()"
                         [projects]="projectsStore.projectTree()"
                         [contentFeedback]="contentFeedback()"
                         [disabled]="tasksStore.mutating()"
@@ -424,6 +436,9 @@
                         (scheduleRequested)="openSchedule($event)"
                         (repeatRequested)="openRepeat($event)"
                         (recurringActionRequested)="requestRecurringAction($event)"
+                        (projectedActionRequested)="requestProjectedOccurrenceAction($event)"
+                        (projectedSeriesActionRequested)="requestProjectedSeriesAction($event)"
+                        (materializedTaskActionHandled)="clearMaterializedTaskAction($event)"
                         (toggleDone)="toggleTask($event)"
                         (remove)="confirmDeleteTask($event)"
                         (contentSaved)="saveContent($event)" />

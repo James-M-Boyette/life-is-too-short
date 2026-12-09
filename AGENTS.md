@@ -307,3 +307,11 @@ Use four spaces, single TypeScript quotes, and one CSS declaration per line. Kee
 Keep mechanical formatting separate from manual readability changes. Leave migrations, generated files, dependencies, build output, lockfiles and historical reports outside bulk formatting. Review formatter changes to inline strings, templates and CSS for semantic differences.
 
 Follow the [readability standards](documentation/development/readability-standards.md) for component organization. Group class members by responsibility and keep template handlers in approximate template order where it helps. Follow approximate template order in SCSS, keep related states nearby, and preserve selector semantics. Separate distinct template sections where whitespace is safe. Angular HTML uses `bracketSameLine: true` for multiline opening tags and strict whitespace handling. Preserve formatter output and use syntax-aware editor folding.
+
+## Shared agent Git handoff
+
+- Before starting or resuming work, inspect the current branch, worktree status, staged and unstaged diffs, and recent commits. Read the active assignment and its verification evidence; do not assume an interrupted session completed its final checks.
+- Preserve all existing staged and unstaged user changes. Do not reset, stash, checkout, or overwrite them to make a handoff appear clean. Coordinate explicitly if another agent owns the same branch or working directory.
+- Do not let agents edit the same working directory concurrently. Assign one writer at a time or use separate worktrees for parallel work, then review integrated changes in the owning worktree.
+- At handoff, record the branch, commit(s), changed files, verification commands/results, and any checks not run. A new agent must verify the reported state before relying on it.
+- Commit the completed, verified changes on the assignment branch when the assignment requests implementation. Push when the branch is ready for independent review. Do not merge, force-push, bypass review, or deploy without explicit authorization; never include credentials, unrelated files, or incomplete work in a commit.

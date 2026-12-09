@@ -13,11 +13,17 @@ import type {
 } from '@/features/tasks/models/task-schedule.model';
 import type {
     RecurrenceAwareWorkingSet,
+    ProjectedOccurrence,
     RecurringRuleVersion,
     RecurringSeries,
     RecurringTask,
 } from '@/features/tasks/recurrence/recurrence-read.model';
 import type { RecurringTaskConversionRule } from '@/features/tasks/recurrence/recurrence-conversion.model';
+import type {
+    MaterializedTaskAction,
+    ProjectedOccurrenceActionRequest,
+    ProjectedSeriesActionRequest,
+} from '@/features/tasks/models/recurring-task-action.model';
 
 const initialTask: Task = {
     id: 'ui-preview-task-1',
@@ -47,10 +53,20 @@ const initialTask: Task = {
 export class RecurringTasksPreviewComponent {
     private readonly taskState = signal<Task & Partial<RecurringTask>>({ ...initialTask });
     private readonly conversion = signal<RecurringTaskConversionRule | null>(null);
-    private readonly seriesState = signal<'active' | 'paused' | 'ended'>('active');
+    protected readonly seriesState = signal<'active' | 'paused' | 'ended'>('active');
     protected readonly currentRule = signal<RecurringRuleVersion | null>(null);
     protected readonly editorMode = signal<'convert' | 'revise' | 'resume'>('convert');
     private readonly completionHead = signal(true);
+    protected readonly materializedTask = signal<(Task & Partial<RecurringTask>) | null>(null);
+    protected readonly projectionRun = signal<'idle' | 'uncertain' | 'materialized'>('idle');
+    protected readonly projectionMode = signal<'success' | 'uncertain'>('success');
+    protected readonly projectionScope = signal<'today' | 'upcoming'>('upcoming');
+    protected readonly projectionCutoverApplied = signal(false);
+    protected readonly projectionMessage = signal<string | null>(null);
+    protected readonly materializedAction = signal<MaterializedTaskAction | null>(null);
+    private readonly pendingProjectionAction = signal<ProjectedOccurrenceActionRequest | null>(
+        null,
+    );
     protected readonly managementTask = signal<Task | null>(null);
     private readonly pendingAction = signal<
         RecurringTaskActionRequest['action'] | 'keep-reschedule' | null
@@ -60,7 +76,43 @@ export class RecurringTasksPreviewComponent {
     protected readonly restoreInformation = signal(false);
 
     protected readonly task = this.taskState.asReadonly();
-    protected readonly tasks = computed(() => [this.taskState()]);
+    protected readonly tasks = computed(() =>
+        [this.taskState(), this.materializedTask()].filter(
+            (task): task is Task & Partial<RecurringTask> => task !== null,
+        ),
+    );
+    protected readonly projectionDate = computed(() =>
+        this.projectionScope() === 'today' ? '2026-12-09' : '2026-12-10',
+    );
+    protected readonly projectedOccurrences = computed<readonly ProjectedOccurrence[]>(() => {
+        const task = this.taskState();
+        const rule = this.currentRule();
+        if (
+            !task.recurring_series_id ||
+            !rule ||
+            rule.mode !== 'fixed' ||
+            this.seriesState() !== 'active' ||
+            this.projectionRun() === 'materialized' ||
+            this.projectionCutoverApplied()
+        )
+            return [];
+        return [
+            {
+                kind: 'projection',
+                seriesId: task.recurring_series_id,
+                ruleVersionId: rule.id,
+                slotIndex: 1,
+                slotKey: JSON.stringify([task.recurring_series_id, rule.id, 1]),
+                dateField: rule.date_field,
+                originalScheduledDate: this.projectionDate(),
+                availableOn: { date: this.projectionDate(), timeZone: rule.timezone },
+                expiresOn: null,
+                title: task.title,
+                description: task.description,
+                projectId: task.project_id,
+            },
+        ];
+    });
     protected readonly repeatEditorVisible = signal(false);
     protected readonly confirmation = this.pendingAction.asReadonly();
     protected readonly previewStates = ['active', 'paused', 'ended'] as const;
@@ -93,10 +145,28 @@ export class RecurringTasksPreviewComponent {
         };
         return {
             ownerId: task.user_id,
-            tasks: [task],
+            tasks: this.tasks(),
             series: [series],
             rules: [rule],
-            materializedSlots: [],
+            materializedSlots: this.materializedTask()
+                ? [
+                      {
+                          seriesId: task.recurring_series_id,
+                          ruleVersionId: this.currentRule()!.id,
+                          slotIndex: 1,
+                          slotKey: JSON.stringify([
+                              task.recurring_series_id,
+                              this.currentRule()!.id,
+                              1,
+                          ]),
+                          taskId: this.materializedTask()!.id,
+                          outcome: this.materializedTask()!.recurrence_outcome ?? 'pending',
+                          recurrenceAdvancedAt:
+                              this.materializedTask()!.recurrence_advanced_at ?? null,
+                          originalScheduledDate: '2026-12-10',
+                      },
+                  ]
+                : [],
             projectionHorizon: { fromDate: '2026-12-08', throughDate: '2027-03-08' },
             managementPage: {
                 series: [],
@@ -174,6 +244,91 @@ export class RecurringTasksPreviewComponent {
         this.pendingAction.set(request.action);
     }
 
+    protected chooseProjectionMode(mode: 'success' | 'uncertain'): void {
+        this.projectionMode.set(mode);
+        this.projectionRun.set('idle');
+        this.projectionMessage.set(null);
+    }
+
+    protected simulateRuleCutover(): void {
+        this.projectionCutoverApplied.set(true);
+        this.projectionMessage.set(
+            'Mock rule cutover removed the old unmaterialized projection. Persisted occurrence rows remain unchanged.',
+        );
+    }
+
+    protected projectedActionRequested(request: ProjectedOccurrenceActionRequest): void {
+        if (this.projectionMode() === 'uncertain' && this.projectionRun() !== 'materialized') {
+            this.pendingProjectionAction.set(request);
+            this.projectionRun.set('uncertain');
+            this.projectionMessage.set(
+                'The mock response was lost; the original slot and request remain available to retry.',
+            );
+            return;
+        }
+        this.materializePreview(request);
+    }
+
+    protected projectedSeriesActionRequested(request: ProjectedSeriesActionRequest): void {
+        this.pendingAction.set(request.action);
+    }
+
+    protected retryProjectionMaterialization(): void {
+        const request = this.pendingProjectionAction();
+        if (!request) return;
+        this.pendingProjectionAction.set(null);
+        this.materializePreview(request);
+    }
+
+    private materializePreview(request: ProjectedOccurrenceActionRequest): void {
+        const rule = this.currentRule();
+        if (!rule || rule.mode !== 'fixed' || this.materializedTask()) return;
+        const projection = request.projection;
+        const task = {
+            ...this.taskState(),
+            id: 'ui-preview-materialized-slot-1',
+            [projection.dateField]: projection.originalScheduledDate,
+            is_done: false,
+            status: 'todo',
+            recurring_series_id: projection.seriesId,
+            recurrence_rule_id: projection.ruleVersionId,
+            recurrence_index: projection.slotIndex,
+            original_scheduled_date: projection.originalScheduledDate,
+            original_available_at: `${projection.originalScheduledDate}T00:00:00.000Z`,
+            original_expires_on: null,
+            original_expires_at: null,
+            recurrence_policy: rule.unfinished_policy,
+            keep_outstanding_override: false,
+            recurrence_outcome: 'pending' as const,
+            outcome_effective_at: null,
+            outcome_recorded_at: null,
+            recurrence_revision: 1,
+            recurrence_advanced_at: null,
+            recurrence_calendar_anchor_date: rule.anchor_date,
+            generated_from_task_id: null,
+        } as Task & Partial<RecurringTask>;
+        this.materializedTask.set(task);
+        this.pendingProjectionAction.set(null);
+        this.projectionRun.set('materialized');
+        this.projectionMessage.set(
+            'Local slot materialized. The persisted task now owns the action.',
+        );
+        if (request.action === 'complete') this.taskCompleted(task);
+        else if (request.action === 'skip') this.pendingAction.set('skip');
+        else {
+            this.materializedAction.set({
+                requestId: crypto.randomUUID(),
+                taskId: task.id,
+                action: request.action,
+                dateField: projection.dateField,
+            });
+        }
+    }
+
+    protected clearMaterializedAction(requestId: string): void {
+        if (this.materializedAction()?.requestId === requestId) this.materializedAction.set(null);
+    }
+
     protected confirmLocalAction(): void {
         const action = this.pendingAction();
         if (!action) return;
@@ -181,7 +336,11 @@ export class RecurringTasksPreviewComponent {
         if (action === 'resume') this.seriesState.set('active');
         if (action === 'end') this.seriesState.set('ended');
         if (action === 'skip') {
-            this.taskState.update((task) => ({ ...task, recurrence_outcome: 'skipped' }));
+            if (this.materializedTask())
+                this.materializedTask.update((task) =>
+                    task ? { ...task, recurrence_outcome: 'skipped' } : null,
+                );
+            else this.taskState.update((task) => ({ ...task, recurrence_outcome: 'skipped' }));
         }
         this.pendingAction.set(null);
     }
@@ -227,6 +386,13 @@ export class RecurringTasksPreviewComponent {
         this.conversion.set(null);
         this.currentRule.set(null);
         this.seriesState.set('active');
+        this.materializedTask.set(null);
+        this.projectionRun.set('idle');
+        this.projectionCutoverApplied.set(false);
+        this.pendingProjectionAction.set(null);
+        this.projectionMode.set('success');
+        this.projectionMessage.set(null);
+        this.materializedAction.set(null);
         this.editorMode.set('convert');
         this.pendingAction.set(null);
         this.managementTask.set(null);
@@ -234,6 +400,23 @@ export class RecurringTasksPreviewComponent {
     }
 
     protected taskCompleted(task: Task): void {
+        if (task.id === this.materializedTask()?.id) {
+            this.materializedTask.update((current) =>
+                current
+                    ? {
+                          ...current,
+                          is_done: !current.is_done,
+                          status: current.is_done ? 'todo' : 'done',
+                          recurrence_outcome: current.is_done ? 'pending' : 'completed',
+                          recurrence_advanced_at: current.is_done ? null : new Date().toISOString(),
+                      }
+                    : null,
+            );
+            this.projectionMessage.set(
+                'Completed occurrence shown. No successor is predicted in this preview.',
+            );
+            return;
+        }
         if (task.id !== this.taskState().id) return;
         if ((task as Partial<RecurringTask>).recurring_series_id) {
             if (this.taskState().is_done) this.restoreInformation.set(true);
@@ -248,7 +431,8 @@ export class RecurringTasksPreviewComponent {
     }
 
     protected openLocalSchedule(request: TaskScheduleRequest): void {
-        if (request.taskId === this.taskState().id) this.scheduleTask.set(this.taskState());
+        const task = this.tasks().find((candidate) => candidate.id === request.taskId);
+        if (task) this.scheduleTask.set(task);
     }
 
     protected scheduleLocally(selection: TaskDateSelection): void {
@@ -269,7 +453,13 @@ export class RecurringTasksPreviewComponent {
     }
 
     private applyLocalSchedule(selection: TaskDateSelection): void {
-        this.taskState.update((task) => ({ ...task, [selection.field]: selection.date }));
+        if (this.scheduleTask()?.id === this.materializedTask()?.id) {
+            this.materializedTask.update((task) =>
+                task ? { ...task, [selection.field]: selection.date } : null,
+            );
+        } else {
+            this.taskState.update((task) => ({ ...task, [selection.field]: selection.date }));
+        }
         this.scheduleTask.set(null);
     }
 

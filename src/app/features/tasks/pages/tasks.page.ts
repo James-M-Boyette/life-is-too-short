@@ -63,9 +63,13 @@ import type { RecurringTaskActionRequest } from '@/features/tasks/models/recurri
 import type {
     RecurringSeriesDraftBaseline,
     RecurringTaskRecovery,
+    ProjectedOccurrenceActionRequest,
+    ProjectedSeriesActionRequest,
+    MaterializedTaskAction,
 } from '@/features/tasks/models/recurring-task-action.model';
 import type { RecurringTaskConversionRule } from '@/features/tasks/recurrence/recurrence-conversion.model';
 import type { RecurrenceAwareWorkingSet } from '@/features/tasks/recurrence/recurrence-read.model';
+import type { ProjectedOccurrence } from '@/features/tasks/recurrence/recurrence-read.model';
 import { RecurringRescheduleKeepConfirmationRequiredError } from '@/features/tasks/recurrence/recurrence-reschedule.model';
 import type { CompletionRecurringSeriesResumeIntent } from '@/features/tasks/recurrence/recurrence-series-resume.model';
 import {
@@ -127,6 +131,9 @@ export class TasksPage {
     private readonly taskCreateDialog = inject(TaskCreateDialogService);
     private readonly router = inject(Router);
     private readonly taskSyncConfig = inject(TASK_SYNC_CONFIG);
+    protected readonly materializedTaskAction = signal<MaterializedTaskAction | null>(null);
+    private readonly materializingProjection = signal(false);
+    private projectionActionAttempt = 0;
     protected readonly hasPendingSeriesOperation = (seriesId: string) =>
         this.tasksStore.pendingRecurringSeriesOperation(seriesId) !== null;
 
@@ -372,6 +379,37 @@ export class TasksPage {
     protected readonly completedGroups = computed(() =>
         groupCompletedTasks(this.completedTasks(), this.calendarClock.today()),
     );
+    protected readonly fixedProjections = computed(() => {
+        const evaluation = this.tasksStore.fixedOccurrenceProjections();
+        return this.recurrenceEnabled && evaluation?.status === 'complete'
+            ? evaluation.projections
+            : [];
+    });
+    protected readonly projectionStatus = computed(() => {
+        const status = this.tasksStore.fixedOccurrenceProjectionStatus();
+        if (!this.recurrenceEnabled) return 'disabled' as const;
+        return status;
+    });
+    protected readonly todayProjections = computed(() =>
+        this.fixedProjections().filter(
+            (projection) => projection.originalScheduledDate === this.calendarClock.today(),
+        ),
+    );
+    protected readonly todayProjectionGroups = computed(() => {
+        const projections = this.todayProjections();
+        return [
+            {
+                id: 'planned-today',
+                label: 'Planned for today · projected',
+                projections: projections.filter((item) => item.dateField === 'planned_date'),
+            },
+            {
+                id: 'due-today-unplanned',
+                label: 'Due today · Not planned · projected',
+                projections: projections.filter((item) => item.dateField === 'due_date'),
+            },
+        ];
+    });
     protected readonly todayTasks = computed(() =>
         sortTasksByPosition(
             this.tasksStore
@@ -438,6 +476,9 @@ export class TasksPage {
                 tasks.filter((task) => getTaskDisplayDate(task) === day.date),
                 'planned_position',
             ),
+            projections: this.fixedProjections().filter(
+                (projection) => projection.originalScheduledDate === day.date,
+            ),
         }));
     });
 
@@ -466,6 +507,9 @@ export class TasksPage {
                 this.dismissProjectMenu(false);
                 this.projectMenuContext = null;
                 this.actionVersion++;
+                this.projectionActionAttempt++;
+                this.materializingProjection.set(false);
+                this.materializedTaskAction.set(null);
                 this.recurringActionAttempt++;
                 this.managementAttempt++;
                 this.error.set(null);
@@ -830,11 +874,148 @@ export class TasksPage {
         }
     }
 
+    protected async requestProjectedOccurrenceAction(
+        request: ProjectedOccurrenceActionRequest,
+    ): Promise<void> {
+        const ownerId = this.auth.userId();
+        const snapshot = this.tasksStore.recurrenceServerSnapshot();
+        if (
+            !ownerId ||
+            this.materializingProjection() ||
+            this.tasksStore.mutating() ||
+            !this.isCurrentProjection(request.projection, ownerId) ||
+            !snapshot
+        )
+            return;
+
+        const attemptId = ++this.projectionActionAttempt;
+        const generation = this.auth.sessionGeneration();
+        const route = this.router.url;
+        this.materializingProjection.set(true);
+        this.error.set(null);
+        try {
+            const result = await this.tasksStore.materializeRecurringOccurrence(request.projection);
+            if (
+                attemptId !== this.projectionActionAttempt ||
+                ownerId !== this.auth.userId() ||
+                generation !== this.auth.sessionGeneration() ||
+                route !== this.router.url
+            )
+                return;
+            if (!result.actionable) {
+                this.error.set('This occurrence is no longer available for that action.');
+                return;
+            }
+
+            const accepted = this.tasksStore.recurrenceServerSnapshot();
+            const persisted = accepted?.tasks.find((task) => task.id === result.taskId);
+            const visible = this.tasksStore
+                .tasks()
+                .find((task) => task.id === result.taskId && task.user_id === ownerId);
+            if (
+                !accepted ||
+                accepted.ownerId !== ownerId ||
+                accepted.consistency.status !== 'consistent' ||
+                !persisted ||
+                !visible ||
+                persisted.user_id !== ownerId ||
+                !this.isSamePendingOccurrence(persisted, request.projection)
+            ) {
+                this.error.set('The occurrence changed before its action could be applied.');
+                return;
+            }
+
+            if (request.action === 'complete') {
+                await this.toggleTask(visible);
+            } else if (request.action === 'skip') {
+                this.requestRecurringAction({
+                    action: 'skip',
+                    taskId: persisted.id,
+                    seriesId: request.projection.seriesId,
+                    trigger: request.trigger,
+                });
+            } else {
+                this.materializedTaskAction.set({
+                    requestId: crypto.randomUUID(),
+                    taskId: persisted.id,
+                    action: request.action,
+                    dateField: request.projection.dateField,
+                });
+            }
+        } catch {
+            if (
+                attemptId === this.projectionActionAttempt &&
+                ownerId === this.auth.userId() &&
+                generation === this.auth.sessionGeneration() &&
+                route === this.router.url
+            ) {
+                this.error.set(
+                    this.tasksStore.error() ??
+                        'Could not prepare this occurrence. Retry from pending recurring task changes.',
+                );
+            }
+        } finally {
+            if (attemptId === this.projectionActionAttempt) this.materializingProjection.set(false);
+        }
+    }
+
+    protected requestProjectedSeriesAction(request: ProjectedSeriesActionRequest): void {
+        const ownerId = this.auth.userId();
+        if (
+            !ownerId ||
+            this.tasksStore.mutating() ||
+            !this.isCurrentProjection(request.projection, ownerId)
+        )
+            return;
+        const attempt = this.beginRecurringConfirmation(ownerId);
+        const action = request.action;
+        this.confirmationService.confirm({
+            header: action === 'pause' ? 'Pause repetition?' : 'End repetition permanently?',
+            message:
+                action === 'pause'
+                    ? 'Pause future occurrence generation. Existing occurrences, their schedule, and frozen Replace expiry dates will stay unchanged.'
+                    : 'Future occurrences will stop being generated. Ending is permanent; outstanding occurrences, their schedule, and frozen Replace expiry dates will stay unchanged.',
+            acceptLabel: action === 'pause' ? 'Pause' : 'End repetition',
+            rejectLabel: 'Cancel',
+            ...(action === 'end' ? { acceptButtonStyleClass: 'p-button-danger' } : {}),
+            accept: () =>
+                void this.performProjectedSeriesAction(
+                    request.projection,
+                    action,
+                    ownerId,
+                    attempt,
+                ),
+        });
+    }
+
+    protected clearMaterializedTaskAction(requestId: string): void {
+        if (this.materializedTaskAction()?.requestId === requestId)
+            this.materializedTaskAction.set(null);
+    }
+
+    protected recoveryKey(recovery: RecurringTaskRecovery): string {
+        if (recovery.kind === 'task') return `task:${recovery.taskId}:${recovery.operation}`;
+        if (recovery.kind === 'materialization')
+            return `slot:${recovery.seriesId}:${recovery.ruleId}:${recovery.slotIndex}`;
+        return `series:${recovery.seriesId}:${recovery.operation}`;
+    }
+
     protected dismissRestoreInformation(): void {
         this.restoreInformation.set(false);
     }
 
     protected pendingTaskRecoveryDescription(recovery: RecurringTaskRecovery): string {
+        if (recovery.kind === 'materialization')
+            return `Retry materializing the original occurrence in this repetition (slot ${recovery.slotIndex + 1}).`;
+        if (recovery.kind === 'series') {
+            const action =
+                recovery.operation === 'state'
+                    ? 'pause or end'
+                    : recovery.operation === 'revision'
+                      ? 'rule change'
+                      : 'resume';
+            return `Retry the original ${action} for repetition ${recovery.seriesId}.`;
+        }
         const task = this.tasksStore
             .tasks()
             .find(
@@ -863,6 +1044,22 @@ export class TasksPage {
         const version = ++this.actionVersion;
         this.error.set(null);
         try {
+            if (recovery.kind === 'materialization') {
+                await this.tasksStore.retryRecurringOccurrenceMaterialization(
+                    recovery.seriesId,
+                    recovery.ruleId,
+                    recovery.slotIndex,
+                );
+                return;
+            }
+            if (recovery.kind === 'series') {
+                if (recovery.operation === 'state')
+                    await this.tasksStore.retryRecurringSeriesState(recovery.seriesId);
+                else if (recovery.operation === 'revision')
+                    await this.tasksStore.retryRecurringSeriesRuleRevision(recovery.seriesId);
+                else await this.tasksStore.retryRecurringSeriesResume(recovery.seriesId);
+                return;
+            }
             if (
                 recovery.operation === 'complete' ||
                 recovery.operation === 'skip' ||
@@ -934,6 +1131,102 @@ export class TasksPage {
                 this.tasksStore.error() ??
                     'Could not update this recurring task. Please try again.',
             );
+        }
+    }
+
+    private isCurrentProjection(projection: ProjectedOccurrence, ownerId: string): boolean {
+        const snapshot = this.tasksStore.recurrenceServerSnapshot();
+        const evaluation = this.tasksStore.fixedOccurrenceProjections();
+        if (
+            !this.recurrenceEnabled ||
+            !snapshot ||
+            snapshot.ownerId !== ownerId ||
+            snapshot.consistency.status !== 'consistent' ||
+            evaluation?.status !== 'complete' ||
+            this.auth.userId() !== ownerId
+        )
+            return false;
+        const current = evaluation.projections.find(
+            (candidate) => candidate.slotKey === projection.slotKey,
+        );
+        if (
+            !current ||
+            current.seriesId !== projection.seriesId ||
+            current.ruleVersionId !== projection.ruleVersionId ||
+            current.slotIndex !== projection.slotIndex ||
+            current.originalScheduledDate !== projection.originalScheduledDate ||
+            current.dateField !== projection.dateField
+        )
+            return false;
+        const series = snapshot.series.find(
+            (candidate) => candidate.id === projection.seriesId && candidate.user_id === ownerId,
+        );
+        const rule = snapshot.rules.find(
+            (candidate) =>
+                candidate.id === projection.ruleVersionId &&
+                candidate.series_id === projection.seriesId &&
+                candidate.user_id === ownerId,
+        );
+        return (
+            series?.state === 'active' &&
+            series.mode === 'fixed' &&
+            rule?.mode === 'fixed' &&
+            !snapshot.materializedSlots.some((slot) => slot.slotKey === projection.slotKey)
+        );
+    }
+
+    private isSamePendingOccurrence(task: Task, projection: ProjectedOccurrence): boolean {
+        const recurring = task as Partial<{
+            recurring_series_id: string | null;
+            recurrence_rule_id: string | null;
+            recurrence_index: number | null;
+            original_scheduled_date: string | null;
+            recurrence_outcome: string | null;
+        }>;
+        return (
+            recurring.recurring_series_id === projection.seriesId &&
+            recurring.recurrence_rule_id === projection.ruleVersionId &&
+            recurring.recurrence_index === projection.slotIndex &&
+            recurring.original_scheduled_date === projection.originalScheduledDate &&
+            recurring.recurrence_outcome === 'pending'
+        );
+    }
+
+    private async performProjectedSeriesAction(
+        projection: ProjectedOccurrence,
+        action: 'pause' | 'end',
+        ownerId: string,
+        attempt: { attemptId: number; sessionGeneration: number; url: string },
+    ): Promise<void> {
+        if (!this.ownsRecurringPageAttempt(ownerId, attempt)) return;
+        const snapshot = this.tasksStore.recurrenceServerSnapshot();
+        const series = [
+            ...(snapshot?.series ?? []),
+            ...(snapshot?.managementPage.series ?? []),
+        ].find(
+            (candidate) => candidate.id === projection.seriesId && candidate.user_id === ownerId,
+        );
+        if (
+            !snapshot ||
+            snapshot.ownerId !== ownerId ||
+            snapshot.consistency.status !== 'consistent' ||
+            !series ||
+            series.mode !== 'fixed' ||
+            series.state !== 'active' ||
+            !this.isCurrentProjection(projection, ownerId)
+        )
+            return;
+        const version = ++this.actionVersion;
+        try {
+            if (action === 'pause') await this.tasksStore.pauseRecurringSeries(projection.seriesId);
+            else await this.tasksStore.endRecurringSeries(projection.seriesId);
+        } catch {
+            if (this.ownsRecurringPageAttempt(ownerId, attempt))
+                this.reportActionFailure(
+                    ownerId,
+                    version,
+                    this.tasksStore.error() ?? 'Could not update this repetition. Please retry.',
+                );
         }
     }
 
