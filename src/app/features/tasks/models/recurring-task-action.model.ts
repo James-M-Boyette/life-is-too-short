@@ -15,6 +15,29 @@ export interface RecurringTaskActionRequest {
     readonly trigger: HTMLButtonElement;
 }
 
+export interface RecurringSeriesDraftBaseline {
+    readonly seriesId: string;
+    readonly ownerId: string;
+    readonly currentRuleId: string;
+    readonly state: RecurringSeries['state'];
+    readonly mode: RecurringSeries['mode'];
+    readonly advancingTaskId: string | null;
+    readonly requireSameHead: boolean;
+}
+
+export type RecurringTaskRecoveryOperation =
+    | 'complete'
+    | 'skip'
+    | 'restore'
+    | 'reschedule'
+    | 'convert';
+
+export interface RecurringTaskRecovery {
+    readonly taskId: string;
+    readonly operation: RecurringTaskRecoveryOperation;
+    readonly status: 'unresolved' | 'acknowledged';
+}
+
 export interface RecurringTaskActionContext {
     readonly series: RecurringSeries;
     readonly currentRule: RecurringRuleVersion;

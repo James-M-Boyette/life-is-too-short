@@ -51,6 +51,7 @@ describe('TasksPage', () => {
     const syncError = signal<string | null>(null);
     const mutating = signal(false);
     const userId = signal<string | null>('user-1');
+    const sessionGeneration = signal(0);
     const syncConfig = { mode: 'api-only' as const, recurrenceReadEnabled: false, safetyRefreshMs: 120_000 };
     const convertTaskToRecurring = vi.fn();
     const retryRecurringTaskConversion = vi.fn();
@@ -63,6 +64,9 @@ describe('TasksPage', () => {
     const reviseCompletionRecurringRule = vi.fn();
     const resumeFixedRecurringSeries = vi.fn();
     const resumeCompletionRecurringSeries = vi.fn();
+    const pendingRecurringTaskRecoveries = vi.fn().mockReturnValue([]);
+    const retryRecurringOccurrenceOutcome = vi.fn();
+    const retryRecurringOccurrenceReschedule = vi.fn();
 
     beforeEach(async () => {
         calendarDay.set('2026-11-05');
@@ -73,6 +77,7 @@ describe('TasksPage', () => {
         projects.set([]);
         mutating.set(false);
         userId.set('user-1');
+        sessionGeneration.set(0);
         syncConfig.recurrenceReadEnabled = false;
         convertTaskToRecurring.mockReset().mockResolvedValue(undefined);
         retryRecurringTaskConversion.mockReset().mockResolvedValue(undefined);
@@ -86,6 +91,9 @@ describe('TasksPage', () => {
         for (const operation of [reviseFixedRecurringRule, reviseCompletionRecurringRule, resumeFixedRecurringSeries, resumeCompletionRecurringSeries]) {
             operation.mockReset().mockResolvedValue(undefined);
         }
+        pendingRecurringTaskRecoveries.mockReset().mockReturnValue([]);
+        retryRecurringOccurrenceOutcome.mockReset().mockResolvedValue(undefined);
+        retryRecurringOccurrenceReschedule.mockReset().mockResolvedValue(undefined);
         tasks.set([
             task('old', '2026-11-01'),
             task('due-only', null, { due_date: '2026-11-02' }),
@@ -118,7 +126,7 @@ describe('TasksPage', () => {
                     observe: (query: string) => { expect(query).toBe(MOBILE_LAYOUT_QUERY); return viewport.asObservable(); },
                 } },
                 provideRouter([]),
-                { provide: AuthStore, useValue: { userId } },
+                { provide: AuthStore, useValue: { userId, sessionGeneration } },
                 { provide: ProjectsStore, useValue: { projects, projectTree: signal([]) } },
                 { provide: CalendarClockService, useValue: { today: calendarDay } },
                 { provide: TASK_SYNC_CONFIG, useValue: syncConfig },
@@ -129,6 +137,9 @@ describe('TasksPage', () => {
                     confirmRecurringOccurrenceKeep,
                     reviseFixedRecurringRule, reviseCompletionRecurringRule,
                     resumeFixedRecurringSeries, resumeCompletionRecurringSeries,
+                    pendingRecurringTaskRecoveries,
+                    retryRecurringOccurrenceOutcome,
+                    retryRecurringOccurrenceReschedule,
                     hasPendingRecurringSeriesResume: vi.fn().mockReturnValue(false),
                     hasPendingRecurringSeriesRuleRevision: vi.fn().mockReturnValue(false),
                     recurrenceServerSnapshot,
@@ -164,6 +175,8 @@ describe('TasksPage', () => {
             recurring_series_id: 'series-1',
             recurrence_rule_id: 'rule-1',
             recurrence_outcome: 'pending',
+            recurrence_advanced_at: null,
+            generated_from_task_id: null,
         } as Task;
         tasks.update((items) => items.map((item) => (item.id === current.id ? current : item)));
         recurrenceServerSnapshot.set({
@@ -172,7 +185,8 @@ describe('TasksPage', () => {
             series: [
                 {
                     id: 'series-1', user_id: 'user-1', state, mode, current_rule_id: 'rule-1',
-                    generation_revision: 1, advancing_task_id: null,
+                    generation_revision: 1,
+                    advancing_task_id: mode === 'after_completion' && state === 'active' ? current.id : null,
                 },
             ],
             rules: [
@@ -1247,6 +1261,32 @@ describe('TasksPage', () => {
         expect(fixture.nativeElement.querySelector('app-repeat-editor')).toBeNull();
     });
 
+    it('keeps an explicit retry for an archived Skip whose task is absent from the working set', async () => {
+        syncConfig.recurrenceReadEnabled = true;
+        pendingRecurringTaskRecoveries.mockReturnValue([
+            { taskId: 'archived-occurrence', operation: 'skip', status: 'unresolved' },
+        ]);
+        fixture.destroy();
+        fixture = TestBed.createComponent(TasksPage);
+        component = fixture.componentInstance;
+        fixture.componentRef.setInput('view', 'today');
+        fixture.detectChanges();
+
+        const recovery = fixture.nativeElement.querySelector(
+            '[aria-label="Pending recurring task changes"]',
+        );
+        expect(recovery.textContent).toContain(
+            'occurrence that is no longer in the current task list',
+        );
+        const retry = recovery.querySelector('button') as HTMLButtonElement;
+        expect(retry.textContent).toContain('Retry original change');
+        retry.click();
+        await fixture.whenStable();
+
+        expect(retryRecurringOccurrenceOutcome).toHaveBeenCalledWith('archived-occurrence');
+        expect(skipRecurringOccurrence).not.toHaveBeenCalled();
+    });
+
     it('confirms Skip with completion-based meaning and rechecks the coherent series before writing', async () => {
         syncConfig.recurrenceReadEnabled = true;
         setRecurringSnapshot('after_completion', 'active');
@@ -1259,10 +1299,61 @@ describe('TasksPage', () => {
         Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"] a'))
             .find((item) => item.textContent?.trim() === 'Skip occurrence')!
             .click();
-        expect(confirm.mock.calls.at(-1)?.[0].message).toContain('Because this series advances after completion');
+        expect(confirm.mock.calls.at(-1)?.[0].message).toContain(
+            'may create a successor if its current rule has another eligible occurrence',
+        );
         confirm.mock.calls.at(-1)![0].accept!();
         await fixture.whenStable();
         expect(skipRecurringOccurrence).toHaveBeenCalledWith('today');
+    });
+
+    it('rejects a pending lifecycle confirmation after same-account reauthentication', async () => {
+        syncConfig.recurrenceReadEnabled = true;
+        setRecurringSnapshot('fixed', 'active');
+        fixture.detectChanges();
+        const confirm = vi.spyOn(fixture.debugElement.injector.get(ConfirmationService), 'confirm');
+        const trigger = todayList().nativeElement.querySelector('.more-actions-btn') as HTMLButtonElement;
+        trigger.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"] a'))
+            .find((item) => item.textContent?.trim() === 'Skip occurrence')!
+            .click();
+        const accept = confirm.mock.calls.at(-1)![0].accept!;
+
+        sessionGeneration.update((generation) => generation + 1);
+        fixture.detectChanges();
+        accept();
+        await fixture.whenStable();
+
+        expect(skipRecurringOccurrence).not.toHaveBeenCalled();
+    });
+
+    it('closes a repeat draft after same-account reauthentication', async () => {
+        syncConfig.recurrenceReadEnabled = true;
+        fixture.destroy();
+        fixture = TestBed.createComponent(TasksPage);
+        component = fixture.componentInstance;
+        fixture.componentRef.setInput('view', 'today');
+        fixture.detectChanges();
+        const trigger = todayList().query(By.directive(TaskRowComponent)).nativeElement.querySelector(
+            '.more-actions-btn',
+        ) as HTMLButtonElement;
+        trigger.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"] a'))
+            .find((item) => item.textContent?.trim() === 'Repeat…')!
+            .click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        expect(fixture.nativeElement.querySelector('app-repeat-editor')).toBeTruthy();
+
+        sessionGeneration.update((generation) => generation + 1);
+        fixture.detectChanges();
+
+        expect(fixture.nativeElement.querySelector('app-repeat-editor')).toBeNull();
+        expect(convertTaskToRecurring).not.toHaveBeenCalled();
     });
 
     it('shows dismissible restore information only after a recurring restoration succeeds', async () => {
@@ -1311,7 +1402,7 @@ describe('TasksPage', () => {
         expect(reviseFixedRecurringRule).not.toHaveBeenCalled();
 
         const editor = fixture.debugElement.query(By.css('app-repeat-editor')).componentInstance;
-        editor['changeFirstOccurrenceDate'](new Date(2026, 10, 12));
+        editor['changeFirstOccurrenceDate'](new Date(2026, 11, 10));
         fixture.detectChanges();
         Array.from(fixture.nativeElement.querySelectorAll('.repeat-editor__button') as NodeListOf<HTMLButtonElement>)
             .find((button) => button.textContent?.trim() === 'Save future rule')!
@@ -1319,8 +1410,14 @@ describe('TasksPage', () => {
         await fixture.whenStable();
         expect(reviseFixedRecurringRule).toHaveBeenCalledWith(
             'series-1',
-            '2026-11-12',
+            '2026-12-10',
             expect.objectContaining({ mode: 'fixed', anchorDate: '2026-11-05', weekdays: [4] }),
+            expect.objectContaining({
+                currentRuleId: 'rule-1',
+                state: 'active',
+                mode: 'fixed',
+                requireSameHead: false,
+            }),
         );
     });
 
@@ -1340,9 +1437,9 @@ describe('TasksPage', () => {
 
         expect(fixture.nativeElement.querySelector('#repeat-first-occurrence')).toBeTruthy();
         expect(fixture.nativeElement.textContent).toContain('Restart date');
-        expect(fixture.nativeElement.textContent).toContain('No occurrence is created until this explicit restart date');
+        expect(fixture.nativeElement.textContent).toContain('A successful Resume creates the first pending occurrence on this date');
         const editor = fixture.debugElement.query(By.css('app-repeat-editor')).componentInstance;
-        editor['changeFirstOccurrenceDate'](new Date(2026, 10, 12));
+        editor['changeFirstOccurrenceDate'](new Date(2026, 11, 10));
         fixture.detectChanges();
         Array.from(fixture.nativeElement.querySelectorAll('.repeat-editor__button') as NodeListOf<HTMLButtonElement>)
             .find((button) => button.textContent?.trim() === 'Resume repetition')!
@@ -1350,9 +1447,14 @@ describe('TasksPage', () => {
         await fixture.whenStable();
         expect(resumeCompletionRecurringSeries).toHaveBeenCalledWith('series-1', {
             kind: 'restart_headless',
-            restartDate: '2026-11-12',
+            restartDate: '2026-12-10',
             rule: expect.objectContaining({ mode: 'after_completion' }),
-        });
+        }, expect.objectContaining({
+            currentRuleId: 'rule-1',
+            state: 'paused',
+            advancingTaskId: null,
+            requireSameHead: true,
+        }));
     });
 
     it('uses the existing explicit Keep confirmation for recurring scheduling', async () => {

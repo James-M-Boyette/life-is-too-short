@@ -130,9 +130,9 @@
                         >Choose an end date to finish this schedule.</p
                     >
                 }
-                @if (endDate() && endDate()! < startDate()) {
+                @if (endDate() && (endDate()! < startDate() || firstOccurrenceAfterEnd())) {
                     <p class="repeat-editor__validation" role="alert">
-                        End date must be on or after the start date.
+                        End date must include the first scheduled occurrence.
                     </p>
                 }
             }
@@ -187,7 +187,8 @@
         </div>
         @if (
             managementMode() !== 'convert' &&
-            (mode() === 'fixed' || (managementMode() === 'resume' && !completionHeadAvailable()))
+            (mode() === 'fixed' ||
+                (managementMode() === 'resume' && completionHeadState() === 'headless'))
         ) {
             <div class="repeat-editor__field">
                 <label for="repeat-first-occurrence">
@@ -214,10 +215,10 @@
                     @if (mode() === 'fixed') {
                         Existing outstanding occurrences and their expiry dates stay unchanged.
                     } @else {
-                        No occurrence is created until this explicit restart date.
+                        A successful Resume creates the first pending occurrence on this date.
                     }
                 </p>
-                @if (firstOccurrenceDate() && firstOccurrenceDate() < today()) {
+                @if (firstOccurrenceDate() && firstOccurrenceDate() < eligibleToday()) {
                     <p class="repeat-editor__instruction">Choose today or a later date.</p>
                 }
             </div>
@@ -262,10 +263,17 @@
                 stay unchanged.
             </p>
         } @else if (managementMode() === 'revise' && mode() === 'after_completion') {
-            <p class="repeat-editor__help">
-                The current advancing occurrence stays unchanged; the new rule applies to its next
-                successful advancement.
-            </p>
+            @if (completionHeadState() === 'available') {
+                <p class="repeat-editor__help">
+                    The current advancing occurrence stays unchanged; the new rule applies to its
+                    next successful advancement.
+                </p>
+            } @else {
+                <p class="repeat-editor__instruction" role="status">
+                    A valid pending advancing occurrence is required to edit this completion-based
+                    repetition.
+                </p>
+            }
         } @else if (managementMode() === 'resume' && mode() === 'fixed') {
             <p class="repeat-editor__help">
                 Resuming starts future generation on the chosen date and does not create occurrences
@@ -274,11 +282,20 @@
         } @else if (
             managementMode() === 'resume' &&
             mode() === 'after_completion' &&
-            completionHeadAvailable()
+            completionHeadState() === 'available'
         ) {
             <p class="repeat-editor__help">
                 Resuming retains the existing advancing occurrence; no occurrence is created for the
                 paused gap.
+            </p>
+        } @else if (
+            managementMode() === 'resume' &&
+            mode() === 'after_completion' &&
+            completionHeadState() === 'invalid'
+        ) {
+            <p class="repeat-editor__instruction" role="status">
+                The designated completion occurrence is missing or no longer eligible. Refresh
+                before resuming.
             </p>
         }
 

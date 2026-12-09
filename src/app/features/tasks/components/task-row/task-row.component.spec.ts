@@ -596,7 +596,7 @@ describe('TaskRowComponent More actions', () => {
             ...fixture.componentInstance.task(),
             recurring_series_id: 'series-1',
             recurrence_rule_id: 'rule-1',
-            recurrence_outcome: 'completed',
+            recurrence_outcome: 'pending',
         } as Task);
         fixture.componentRef.setInput('recurrenceEnabled', true);
         const context = (state: 'paused' | 'ended') => ({
@@ -611,6 +611,7 @@ describe('TaskRowComponent More actions', () => {
         await fixture.whenStable();
         expect(document.querySelector('[role="menu"]')?.textContent).toContain('Resume repetition');
         expect(document.querySelector('[role="menu"]')?.textContent).not.toContain('Pause repetition');
+        expect(document.querySelector('[role="menu"]')?.textContent).toContain('Skip occurrence');
 
         trigger.click();
         fixture.componentRef.setInput('recurrenceActionContext', context('ended'));
@@ -620,6 +621,31 @@ describe('TaskRowComponent More actions', () => {
         await fixture.whenStable();
         expect(document.querySelector('[role="menu"]')?.textContent).not.toContain('Resume repetition');
         expect(document.querySelector('[role="menu"]')?.textContent).not.toContain('End repetition');
+        expect(document.querySelector('[role="menu"]')?.textContent).toContain('Skip occurrence');
+    });
+
+    it('withholds Skip and Complete for an expired Replace occurrence', async () => {
+        const { fixture, trigger } = await setup();
+        fixture.componentRef.setInput('task', {
+            ...fixture.componentInstance.task(),
+            recurring_series_id: 'series-1',
+            recurrence_rule_id: 'rule-1',
+            recurrence_outcome: 'pending',
+            recurrence_policy: 'replace',
+            keep_outstanding_override: false,
+            original_expires_at: '2000-01-01T00:00:00Z',
+        } as Task);
+        fixture.componentRef.setInput('recurrenceEnabled', true);
+        fixture.componentRef.setInput('recurrenceActionContext', {
+            series: { id: 'series-1', user_id: 'user-1', state: 'ended' },
+            currentRule: { id: 'rule-1', series_id: 'series-1' },
+            originRule: null,
+        });
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('.complete-toggle').disabled).toBe(true);
+        trigger.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
         expect(document.querySelector('[role="menu"]')?.textContent).not.toContain('Skip occurrence');
     });
 });

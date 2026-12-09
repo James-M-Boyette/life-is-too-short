@@ -63,6 +63,7 @@ import type {
     RecurringTaskActionContext,
     RecurringTaskActionRequest,
 } from '@/features/tasks/models/recurring-task-action.model';
+import { isExpiredReplaceOccurrence } from '@/features/tasks/recurrence/recurrence-lifecycle.util';
 import { CalendarClockService } from '@/shared/services/calendar-clock.service';
 import { parseLocalDate } from '@/shared/utils/date.util';
 
@@ -261,7 +262,7 @@ export class TaskRowComponent {
             },
         ];
         const task = this.task() as Partial<RecurringTask>;
-        if (task.recurrence_outcome === 'pending' && context.series.state !== 'ended') {
+        if (task.recurrence_outcome === 'pending' && !isExpiredReplaceOccurrence(this.task())) {
             taskItems.push({
                 label: 'Skip occurrence',
                 tablerIcon: IconX,
@@ -336,6 +337,10 @@ export class TaskRowComponent {
             seriesId: context.series.id,
             trigger: this.moreActionsButton()?.nativeElement as HTMLButtonElement,
         });
+    }
+
+    protected outcomeMutationDisabled(): boolean {
+        return isExpiredReplaceOccurrence(this.task());
     }
 
     private hasPendingSeriesOperationAvailable(): boolean {

@@ -78,6 +78,32 @@
         </div>
     }
 
+    @if (pendingTaskRecoveries().length > 0) {
+        <section aria-label="Pending recurring task changes">
+            <h2>Pending recurring task changes</h2>
+            @for (recovery of pendingTaskRecoveries(); track recovery.taskId) {
+                <div>
+                    <p>{{ pendingTaskRecoveryDescription(recovery) }}</p>
+                    @if (recovery.status === 'acknowledged') {
+                        <p role="status">
+                            The server acknowledged this change; retry will replay its original
+                            receipt and refresh the task list.
+                        </p>
+                    }
+                    <p-button
+                        [label]="
+                            recovery.status === 'acknowledged'
+                                ? 'Reconcile original change'
+                                : 'Retry original change'
+                        "
+                        [text]="true"
+                        [disabled]="tasksStore.mutating()"
+                        (onClick)="retryPendingTaskRecovery(recovery)" />
+                </div>
+            }
+        </section>
+    }
+
     @if (view() === 'today') {
         <div class="today-toolbar">
             <div class="today-toolbar__description">
@@ -545,7 +571,7 @@
         [today]="calendarClock.today()"
         [managementMode]="management.context.action === 'resume' ? 'resume' : 'revise'"
         [initialRule]="management.rule"
-        [completionHeadAvailable]="management.headAvailable"
+        [completionHeadState]="management.headState"
         [pending]="managementSaving()"
         [disabled]="tasksStore.mutating()"
         [error]="managementError()"

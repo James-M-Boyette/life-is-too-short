@@ -8,6 +8,8 @@ export class AuthStore {
     private readonly pendingInitialSession = signal(true);
     readonly initializing = this.pendingInitialSession.asReadonly();
     readonly session = signal<Session | null>(null);
+    /** Changes on sign-in/sign-out transitions, but not routine access-token refreshes. */
+    readonly sessionGeneration = signal(0);
 
     readonly user = computed(() => this.session()?.user ?? null);
     readonly userId = computed(() => this.user()?.id ?? null);
@@ -18,6 +20,9 @@ export class AuthStore {
             // INITIAL_SESSION follows SDK restoration and URL handling. A
             // live event may already have provided a newer session decision.
             if (event === 'INITIAL_SESSION' && !this.initializing()) return;
+            if (event === 'SIGNED_IN' || event === 'SIGNED_OUT') {
+                this.sessionGeneration.update((generation) => generation + 1);
+            }
             this.session.set(session);
             this.pendingInitialSession.set(false);
         });

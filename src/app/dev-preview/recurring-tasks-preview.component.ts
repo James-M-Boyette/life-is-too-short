@@ -65,7 +65,9 @@ export class RecurringTasksPreviewComponent {
     protected readonly confirmation = this.pendingAction.asReadonly();
     protected readonly previewStates = ['active', 'paused', 'ended'] as const;
     protected readonly hasNoPendingOperation = (_seriesId: string) => false;
-    protected readonly completionHeadAvailable = this.completionHead.asReadonly();
+    protected readonly completionHeadState = computed(() =>
+        this.completionHead() ? 'available' : 'headless',
+    );
     protected readonly recurrenceSnapshot = computed(() => {
         const task = this.taskState();
         const rule = this.currentRule();

@@ -77,7 +77,7 @@ export class RepeatEditorComponent implements OnInit {
     readonly visible = input(true);
     readonly managementMode = input<'convert' | 'revise' | 'resume'>('convert');
     readonly initialRule = input<RecurringRuleVersion | null>(null);
-    readonly completionHeadAvailable = input(false);
+    readonly completionHeadState = input<'available' | 'headless' | 'invalid'>('headless');
 
     readonly save = output<RecurringTaskConversionRule>();
     readonly retry = output<void>();
@@ -128,12 +128,35 @@ export class RepeatEditorComponent implements OnInit {
         );
     });
     protected readonly startCalendarDate = computed(() => parseLocalDate(this.startDate()));
+    protected readonly eligibleToday = computed(() => {
+        const localToday = this.today();
+        if (this.managementMode() === 'convert') return localToday;
+        const timeZone = this.initialRule()?.timezone;
+        if (!timeZone) return localToday;
+        const parts = new Intl.DateTimeFormat('en-CA', {
+            timeZone,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+        }).formatToParts(new Date());
+        const part = (type: string) => parts.find((item) => item.type === type)?.value ?? '';
+        return `${part('year')}-${part('month')}-${part('day')}`;
+    });
     protected readonly firstOccurrenceCalendarDate = computed(() =>
         parseLocalDate(this.firstOccurrenceDate()),
     );
     protected readonly endCalendarDate = computed(() =>
         this.endDate() ? parseLocalDate(this.endDate()) : null,
     );
+    protected readonly firstOccurrenceAfterEnd = computed(() => {
+        const end = this.endsOnDate() ? this.endDate() : null;
+        if (!end) return false;
+        const occurrenceRequired =
+            (this.managementMode() === 'revise' && this.mode() === 'fixed') ||
+            (this.managementMode() === 'resume' &&
+                (this.mode() === 'fixed' || this.completionHeadState() === 'headless'));
+        return occurrenceRequired && this.firstOccurrenceDate() > end;
+    });
     protected readonly hasBothDates = computed(
         () => !!this.task().planned_date && !!this.task().due_date,
     );
@@ -161,6 +184,7 @@ export class RepeatEditorComponent implements OnInit {
             ),
     );
     protected readonly startDateNotice = computed(() => {
+        if (this.managementMode() !== 'convert') return null;
         const date = this.startDate();
         const field = this.field();
         if (!date || !field) return null;
@@ -184,20 +208,32 @@ export class RepeatEditorComponent implements OnInit {
     });
     protected readonly valid = computed(() => {
         const start = this.startDate();
+        const occurrence = this.firstOccurrenceDate();
+        const firstDateRequired =
+            (this.managementMode() === 'revise' && this.mode() === 'fixed') ||
+            (this.managementMode() === 'resume' &&
+                (this.mode() === 'fixed' || this.completionHeadState() === 'headless'));
+        const applicableDate = firstDateRequired ? occurrence : null;
         const end = this.endsOnDate() ? this.endDate() : null;
         return (
             !!this.field() &&
             isValidDate(start) &&
-            (this.managementMode() === 'convert' ||
-                this.mode() !== 'fixed' ||
-                (isValidDate(this.firstOccurrenceDate()) &&
-                    this.firstOccurrenceDate() >= this.today())) &&
+            (!firstDateRequired ||
+                (isValidDate(occurrence) &&
+                    occurrence >= this.eligibleToday() &&
+                    (!end || occurrence <= end))) &&
+            (this.managementMode() !== 'revise' ||
+                this.mode() !== 'after_completion' ||
+                this.completionHeadState() === 'available') &&
             (this.managementMode() !== 'resume' ||
                 this.mode() !== 'after_completion' ||
-                this.completionHeadAvailable() ||
-                (isValidDate(this.firstOccurrenceDate()) &&
-                    this.firstOccurrenceDate() >= this.today())) &&
-            (!this.endsOnDate() || (!!end && isValidDate(end) && end >= start)) &&
+                this.completionHeadState() === 'available' ||
+                this.completionHeadState() === 'headless') &&
+            (!this.endsOnDate() ||
+                (!!end &&
+                    isValidDate(end) &&
+                    end >= start &&
+                    (!applicableDate || end >= applicableDate))) &&
             !this.dateChoiceRequired() &&
             !this.weeklySelectionRequired() &&
             !this.firstDayMustBeSelected() &&
@@ -267,7 +303,9 @@ export class RepeatEditorComponent implements OnInit {
     protected chooseField(field: TaskDateField | null): void {
         if (this.blocked() || !field) return;
         this.field.set(field);
-        this.startDate.set(this.task()[field] ?? this.today());
+        if (this.managementMode() === 'convert') {
+            this.startDate.set(this.task()[field] ?? this.today());
+        }
         this.ensureWeeklyDefault();
     }
 
@@ -331,7 +369,10 @@ export class RepeatEditorComponent implements OnInit {
             anchorDate: this.startDate(),
             endDate: this.endsOnDate() ? this.endDate() : null,
             dateField: this.field()!,
-            timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+            timeZone:
+                this.managementMode() !== 'convert'
+                    ? (this.initialRule()?.timezone ?? 'UTC')
+                    : Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
         };
         const rule: RecurringTaskConversionRule =
             this.mode() === 'after_completion'
@@ -349,10 +390,11 @@ export class RepeatEditorComponent implements OnInit {
                 rule,
                 firstOccurrenceDate:
                     this.mode() === 'fixed' ||
-                    (this.managementMode() === 'resume' && !this.completionHeadAvailable())
+                    (this.managementMode() === 'resume' &&
+                        this.completionHeadState() === 'headless')
                         ? this.firstOccurrenceDate()
                         : this.startDate(),
-                completionHeadAvailable: this.completionHeadAvailable(),
+                completionHeadAvailable: this.completionHeadState() === 'available',
             });
         }
     }

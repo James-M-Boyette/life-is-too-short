@@ -141,6 +141,8 @@ describe('RecurringTasksPreviewComponent', () => {
         fixture.detectChanges();
         await openResume();
         expect(fixture.nativeElement.querySelector('#repeat-first-occurrence')).toBeTruthy();
-        expect(fixture.nativeElement.textContent).toContain('No occurrence is created until this explicit restart date');
+        expect(fixture.nativeElement.textContent).toContain(
+            'A successful Resume creates the first pending occurrence on this date',
+        );
     });
 });

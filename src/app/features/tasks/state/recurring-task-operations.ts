@@ -169,6 +169,10 @@ export class RecurringTaskOperations {
         return this.pendingRequests.get(key) as TRequest | undefined;
     }
 
+    pendingRequestsForOwner(ownerId: string): readonly PendingRecurringRequest[] {
+        return [...this.pendingRequests.values()].filter((request) => request.ownerId === ownerId);
+    }
+
     registerRequest<TRequest extends PendingRecurringRequest>(
         key: string,
         request: TRequest | undefined,

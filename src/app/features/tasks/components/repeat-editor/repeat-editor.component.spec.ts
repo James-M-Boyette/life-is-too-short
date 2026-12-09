@@ -317,6 +317,7 @@ describe('RepeatEditorComponent', () => {
         fixture.componentRef.setInput('task', task());
         fixture.componentRef.setInput('today', '2026-12-09');
         fixture.componentRef.setInput('managementMode', 'revise');
+        fixture.componentRef.setInput('completionHeadState', 'headless');
         fixture.componentRef.setInput('initialRule', {
             id: 'rule-1',
             user_id: 'user-1',
@@ -356,5 +357,119 @@ describe('RepeatEditorComponent', () => {
             firstOccurrenceDate: '2026-12-10',
             completionHeadAvailable: false,
         });
+    });
+
+    it('preserves the managed rule timezone and calendar anchor when changing Planned or Due', () => {
+        fixture = TestBed.createComponent(RepeatEditorComponent);
+        fixture.componentRef.setInput('task', task({ due_date: '2026-12-12' }));
+        fixture.componentRef.setInput('today', '2026-12-09');
+        fixture.componentRef.setInput('managementMode', 'revise');
+        fixture.componentRef.setInput('initialRule', {
+            id: 'rule-1',
+            user_id: 'user-1',
+            series_id: 'series-1',
+            mode: 'fixed',
+            version_no: 1,
+            definition_version: 1,
+            frequency: 'week',
+            interval: 2,
+            weekdays: [4],
+            anchor_date: '2026-12-07',
+            end_date: null,
+            date_field: 'planned_date',
+            timezone: 'America/Los_Angeles',
+            unfinished_policy: 'replace',
+            calendar_policy: 'clamp',
+            generation_from: '2026-12-10',
+            generation_until: null,
+            created_at: '',
+        });
+        fixture.detectChanges();
+        const dateBeforeFieldChange = fixture.componentInstance['startDate']();
+        selectButton('Due');
+        expect(fixture.componentInstance['startDate']()).toBe(dateBeforeFieldChange);
+        setDate('repeat-first-occurrence', '2026-12-10');
+        const saved = vi.fn();
+        fixture.componentInstance.managementSave.subscribe(saved);
+        button('Save future rule').click();
+
+        expect(saved).toHaveBeenCalledWith(
+            expect.objectContaining({
+                rule: expect.objectContaining({
+                    anchorDate: '2026-12-07',
+                    dateField: 'due_date',
+                    timeZone: 'America/Los_Angeles',
+                }),
+                firstOccurrenceDate: '2026-12-10',
+            }),
+        );
+    });
+
+    it('rejects a first future occurrence after its selected inclusive end date', () => {
+        fixture = TestBed.createComponent(RepeatEditorComponent);
+        fixture.componentRef.setInput('task', task());
+        fixture.componentRef.setInput('today', '2026-12-09');
+        fixture.componentRef.setInput('managementMode', 'revise');
+        fixture.componentRef.setInput('initialRule', {
+            id: 'rule-1',
+            user_id: 'user-1',
+            series_id: 'series-1',
+            mode: 'fixed',
+            version_no: 1,
+            definition_version: 1,
+            frequency: 'week',
+            interval: 1,
+            weekdays: [4],
+            anchor_date: '2026-12-07',
+            end_date: null,
+            date_field: 'planned_date',
+            timezone: 'UTC',
+            unfinished_policy: 'replace',
+            calendar_policy: 'clamp',
+            generation_from: '2026-12-10',
+            generation_until: null,
+            created_at: '',
+        });
+        fixture.detectChanges();
+        setDate('repeat-first-occurrence', '2026-12-10');
+        selectButton('On date');
+        setDate('repeat-end-date', '2026-12-09');
+
+        expect(button('Save future rule').disabled).toBe(true);
+    });
+
+    it('does not offer headless restart when the series names an invalid advancing head', () => {
+        fixture = TestBed.createComponent(RepeatEditorComponent);
+        fixture.componentRef.setInput('task', task());
+        fixture.componentRef.setInput('today', '2026-12-09');
+        fixture.componentRef.setInput('managementMode', 'resume');
+        fixture.componentRef.setInput('completionHeadState', 'invalid');
+        fixture.componentRef.setInput('initialRule', {
+            id: 'rule-1',
+            user_id: 'user-1',
+            series_id: 'series-1',
+            mode: 'after_completion',
+            version_no: 1,
+            definition_version: 1,
+            frequency: 'week',
+            interval: 1,
+            weekdays: [4],
+            anchor_date: '2026-12-07',
+            end_date: null,
+            date_field: 'planned_date',
+            timezone: 'UTC',
+            unfinished_policy: null,
+            calendar_policy: 'clamp',
+            generation_from: '2026-12-10',
+            generation_until: null,
+            created_at: '',
+        });
+        fixture.detectChanges();
+
+        expect(dialog().querySelector('#repeat-first-occurrence')).toBeNull();
+        expect(button('Resume repetition').disabled).toBe(true);
+        expect(dialog().textContent).toContain(
+            'The designated completion occurrence is missing or no longer eligible',
+        );
     });
 });
