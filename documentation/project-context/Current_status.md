@@ -1,8 +1,8 @@
 # Current Status — Life Is Too Short
 
-*Reviewed December 9, 2026 against updated main `3237725` (Phase 8C merged in PR #141). Integrated local acceptance is in progress on `codex/recurring-tasks-integrated-acceptance`; the Repeat editor helper alignment, materialized companion-date semantics, and fallback-row scheduling corrections are locally verified. Hosted status below is attributed to existing reports or operator confirmation; no hosted operations were performed.*
+*Reviewed December 9, 2026 against updated main `a29bbb7` (PR #142 merged). Actual recurrence-enabled Angular AuthStore/TasksStore/PostgREST acceptance passes against a retained isolated local Supabase stack on `codex/recurring-tasks-real-local-acceptance`. No hosted operations were performed.*
 
-**Current recurrence acceptance:** Phase 8C is merged. The integrated acceptance report records native Supabase, source, mocked-preview and remaining end-to-end evidence separately, with hosted, timeout/resource, browser/device and worker gates still closed or not run. See the [integrated acceptance report](../verification/recurring-tasks-integrated-acceptance.md) and [Phase 8C implementation report](../verification/recurring-tasks-projections-phase-8c.md). No hosted schema, grant, worker, or production activation changed.
+**Current recurrence acceptance:** Phase 8C and its owner-review corrections are merged. Real AuthStore/TasksStore/PostgREST acceptance now covers ordinary CRUD, lifecycle RPCs, uncertain receipt recovery, exact materialization, account isolation, projections, management paging and local performance. Hosted schema/grant preflight, worst-case resource/query-plan tests, browser/device acceptance and scheduled worker readiness remain open. See the [integrated acceptance report](../verification/recurring-tasks-integrated-acceptance.md) and [Phase 8C implementation report](../verification/recurring-tasks-projections-phase-8c.md). No hosted schema, grant, worker installation, or production activation changed.
 
 ## Implemented and merged
 
