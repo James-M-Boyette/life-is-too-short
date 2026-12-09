@@ -75,6 +75,17 @@ describe('AuthStore initialization and callback', () => {
         expect(store.userId()).toBe('A');
         await store.signOut();
         expect(store.isAuthed()).toBe(false);
+        expect(store.sessionGeneration()).toBe(2);
+    });
+
+    it('tracks same-account sign-in attempts but ignores routine token refreshes', () => {
+        const store = TestBed.inject(AuthStore);
+        emit('SIGNED_IN', session('A'));
+        expect(store.sessionGeneration()).toBe(1);
+        emit('TOKEN_REFRESHED', session('A'));
+        expect(store.sessionGeneration()).toBe(1);
+        emit('SIGNED_IN', session('A'));
+        expect(store.sessionGeneration()).toBe(2);
     });
 
     it.each([

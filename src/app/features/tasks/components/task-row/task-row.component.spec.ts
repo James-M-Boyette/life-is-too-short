@@ -550,6 +550,104 @@ describe('TaskRowComponent More actions', () => {
         expect(document.querySelector('[role="menu"]')?.textContent).not.toContain('Repeat…');
         expect(document.querySelector('[role="menu"]')?.textContent).not.toContain('Delete task');
     });
+
+    it('shows occurrence and repetition actions from current series state and emits a typed intention', async () => {
+        const { fixture, trigger } = await setup();
+        fixture.componentRef.setInput('task', {
+            ...fixture.componentInstance.task(),
+            recurring_series_id: 'series-1',
+            recurrence_rule_id: 'rule-1',
+            recurrence_outcome: 'pending',
+        } as Task);
+        fixture.componentRef.setInput('recurrenceEnabled', true);
+        fixture.componentRef.setInput('recurrenceActionContext', {
+            series: { id: 'series-1', user_id: 'user-1', state: 'active' },
+            currentRule: { id: 'rule-1', series_id: 'series-1' },
+            originRule: null,
+        });
+        const requested = vi.fn();
+        fixture.componentInstance.recurringActionRequested.subscribe(requested);
+        fixture.detectChanges();
+        trigger.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+
+        const menu = document.querySelector('[role="menu"]') as HTMLElement;
+        expect(menu.textContent).toContain('This occurrence');
+        expect(menu.textContent).toContain('Skip occurrence');
+        expect(menu.textContent).toContain('Repetition');
+        expect(menu.textContent).toContain('Edit repetition');
+        expect(menu.textContent).toContain('Pause repetition');
+        expect(menu.textContent).toContain('End repetition');
+        Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"] a'))
+            .find((item) => item.textContent?.trim() === 'Skip occurrence')!
+            .click();
+        expect(requested).toHaveBeenCalledWith({
+            action: 'skip',
+            taskId: 'menu-task',
+            seriesId: 'series-1',
+            trigger,
+        });
+    });
+
+    it('offers Resume only for paused series and no lifecycle actions for ended series', async () => {
+        const { fixture, trigger } = await setup();
+        fixture.componentRef.setInput('task', {
+            ...fixture.componentInstance.task(),
+            recurring_series_id: 'series-1',
+            recurrence_rule_id: 'rule-1',
+            recurrence_outcome: 'pending',
+        } as Task);
+        fixture.componentRef.setInput('recurrenceEnabled', true);
+        const context = (state: 'paused' | 'ended') => ({
+            series: { id: 'series-1', user_id: 'user-1', state },
+            currentRule: { id: 'rule-1', series_id: 'series-1' },
+            originRule: null,
+        });
+        fixture.componentRef.setInput('recurrenceActionContext', context('paused'));
+        fixture.detectChanges();
+        trigger.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        expect(document.querySelector('[role="menu"]')?.textContent).toContain('Resume repetition');
+        expect(document.querySelector('[role="menu"]')?.textContent).not.toContain('Pause repetition');
+        expect(document.querySelector('[role="menu"]')?.textContent).toContain('Skip occurrence');
+
+        trigger.click();
+        fixture.componentRef.setInput('recurrenceActionContext', context('ended'));
+        fixture.detectChanges();
+        trigger.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        expect(document.querySelector('[role="menu"]')?.textContent).not.toContain('Resume repetition');
+        expect(document.querySelector('[role="menu"]')?.textContent).not.toContain('End repetition');
+        expect(document.querySelector('[role="menu"]')?.textContent).toContain('Skip occurrence');
+    });
+
+    it('withholds Skip and Complete for an expired Replace occurrence', async () => {
+        const { fixture, trigger } = await setup();
+        fixture.componentRef.setInput('task', {
+            ...fixture.componentInstance.task(),
+            recurring_series_id: 'series-1',
+            recurrence_rule_id: 'rule-1',
+            recurrence_outcome: 'pending',
+            recurrence_policy: 'replace',
+            keep_outstanding_override: false,
+            original_expires_at: '2000-01-01T00:00:00Z',
+        } as Task);
+        fixture.componentRef.setInput('recurrenceEnabled', true);
+        fixture.componentRef.setInput('recurrenceActionContext', {
+            series: { id: 'series-1', user_id: 'user-1', state: 'ended' },
+            currentRule: { id: 'rule-1', series_id: 'series-1' },
+            originRule: null,
+        });
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('.complete-toggle').disabled).toBe(true);
+        trigger.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        expect(document.querySelector('[role="menu"]')?.textContent).not.toContain('Skip occurrence');
+    });
 });
 
 

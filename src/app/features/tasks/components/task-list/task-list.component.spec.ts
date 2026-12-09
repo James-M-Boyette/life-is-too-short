@@ -29,6 +29,18 @@ describe('TaskListComponent', () => {
         expect(component).toBeTruthy();
     });
 
+    it('disables action controls for archived Missed and Skipped outcomes', () => {
+        fixture.componentRef.setInput('tasks', [
+            { id: 'missed', title: 'Missed', recurrence_outcome: 'missed' },
+            { id: 'skipped', title: 'Skipped', recurrence_outcome: 'skipped' },
+        ] as unknown as Task[]);
+        fixture.detectChanges();
+
+        const rows = fixture.debugElement.queryAll(By.css('app-task-row'));
+        expect(rows).toHaveLength(2);
+        expect(rows.every((row) => row.componentInstance.disabled())).toBe(true);
+    });
+
     function groupedList() {
         const task = (id: string, position: number) => ({
             id, title: id, project_id: null, planned_date: null, due_date: null,

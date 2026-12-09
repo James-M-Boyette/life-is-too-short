@@ -7,6 +7,10 @@ import type { TaskContent } from '../models/task-content.model';
 import type { TaskPlanningPlacement } from '@/features/tasks/models/task-schedule-drop.model';
 import type { TaskDateField } from '@/features/tasks/models/task-schedule.model';
 import type { Task } from '@/features/tasks/models/tasks.model';
+import type {
+    RecurringSeriesDraftBaseline,
+    RecurringTaskRecovery,
+} from '@/features/tasks/models/recurring-task-action.model';
 import type { RecurrenceAwareWorkingSet } from '@/features/tasks/recurrence/recurrence-read.model';
 import type { ProjectedOccurrence } from '@/features/tasks/recurrence/recurrence-read.model';
 import {
@@ -1579,6 +1583,74 @@ export class TasksStore {
         return request?.operation === 'convert';
     }
 
+    hasPendingRecurringSeriesState(seriesId: string): boolean {
+        const ownerId = this.auth.userId();
+        if (!ownerId) return false;
+        const request = this.recurringOperations.pendingRequest<PendingRecurringSeriesStateRequest>(
+            this.recurringOperations.seriesRequestKey(ownerId, seriesId),
+        );
+        return request?.operation === 'pause' || request?.operation === 'end';
+    }
+
+    hasPendingRecurringSeriesRuleRevision(seriesId: string): boolean {
+        const ownerId = this.auth.userId();
+        if (!ownerId) return false;
+        const request =
+            this.recurringOperations.pendingRequest<PendingRecurringRuleRevisionRequest>(
+                this.recurringOperations.seriesRequestKey(ownerId, seriesId),
+            );
+        return request?.operation === 'revise_fixed' || request?.operation === 'revise_completion';
+    }
+
+    hasPendingRecurringSeriesResume(seriesId: string): boolean {
+        const ownerId = this.auth.userId();
+        if (!ownerId) return false;
+        const request =
+            this.recurringOperations.pendingRequest<PendingRecurringSeriesResumeRequest>(
+                this.recurringOperations.seriesRequestKey(ownerId, seriesId),
+            );
+        return request?.operation === 'resume_fixed' || request?.operation === 'resume_completion';
+    }
+
+    pendingRecurringSeriesOperation(seriesId: string): 'state' | 'revision' | 'resume' | null {
+        if (this.hasPendingRecurringSeriesState(seriesId)) return 'state';
+        if (this.hasPendingRecurringSeriesRuleRevision(seriesId)) return 'revision';
+        if (this.hasPendingRecurringSeriesResume(seriesId)) return 'resume';
+        return null;
+    }
+
+    pendingRecurringTaskRecoveries(): readonly RecurringTaskRecovery[] {
+        const ownerId = this.auth.userId();
+        if (!ownerId) return [];
+        return this.recurringOperations.pendingRequestsForOwner(ownerId).flatMap((request) => {
+            if (
+                request.operation === 'complete' ||
+                request.operation === 'skip' ||
+                request.operation === 'restore' ||
+                request.operation === 'reschedule' ||
+                request.operation === 'convert'
+            ) {
+                return [
+                    {
+                        taskId: request.taskId,
+                        operation: request.operation,
+                        status: request.status,
+                    },
+                ];
+            }
+            return [];
+        });
+    }
+
+    hasPendingRecurringOccurrenceReschedule(taskId: string): boolean {
+        const ownerId = this.auth.userId();
+        if (!ownerId) return false;
+        const request = this.recurringOperations.pendingRequest<PendingRecurringRescheduleRequest>(
+            this.recurringOperations.taskRequestKey(ownerId, taskId),
+        );
+        return request?.operation === 'reschedule';
+    }
+
     async retryRecurringTaskConversion(taskId: string): Promise<void> {
         const ownerId = this.auth.userId();
         if (!ownerId) throw new Error('User not authenticated');
@@ -1682,15 +1754,29 @@ export class TasksStore {
         seriesId: string,
         firstOccurrenceDate: string,
         rule: FixedRecurringTaskConversionRule,
+        baseline?: RecurringSeriesDraftBaseline,
     ): Promise<void> {
-        await this.runRecurringSeriesRuleRevisionIntent(seriesId, rule, firstOccurrenceDate);
+        await this.runRecurringSeriesRuleRevisionIntent(
+            seriesId,
+            rule,
+            firstOccurrenceDate,
+            undefined,
+            baseline,
+        );
     }
 
     async reviseCompletionRecurringRule(
         seriesId: string,
         rule: CompletionRecurringTaskConversionRule,
+        baseline?: RecurringSeriesDraftBaseline,
     ): Promise<void> {
-        await this.runRecurringSeriesRuleRevisionIntent(seriesId, rule);
+        await this.runRecurringSeriesRuleRevisionIntent(
+            seriesId,
+            rule,
+            undefined,
+            undefined,
+            baseline,
+        );
     }
 
     async retryRecurringSeriesRuleRevision(seriesId: string): Promise<void> {
@@ -1713,6 +1799,7 @@ export class TasksStore {
         seriesId: string,
         firstOccurrenceDate: string,
         rule: FixedRecurringTaskConversionRule,
+        baseline?: RecurringSeriesDraftBaseline,
     ): Promise<void> {
         const canonicalRule = canonicalizeRecurringTaskRuleDefinition(
             rule,
@@ -1721,12 +1808,14 @@ export class TasksStore {
             operation: 'resume_fixed',
             firstOccurrenceDate,
             rule: canonicalRule,
+            baseline,
         });
     }
 
     async resumeCompletionRecurringSeries(
         seriesId: string,
         intention: CompletionRecurringSeriesResumeIntent,
+        baseline?: RecurringSeriesDraftBaseline,
     ): Promise<void> {
         const canonicalRule = canonicalizeRecurringTaskRuleDefinition(
             intention.rule,
@@ -1738,6 +1827,7 @@ export class TasksStore {
                 expectedHeadId: intention.expectedHeadId,
                 restartDate: null,
                 rule: canonicalRule,
+                baseline,
             });
         } else {
             await this.runRecurringSeriesResumeIntent(seriesId, {
@@ -1746,6 +1836,7 @@ export class TasksStore {
                 expectedHeadId: null,
                 restartDate: intention.restartDate,
                 rule: canonicalRule,
+                baseline,
             });
         }
     }
@@ -1773,6 +1864,7 @@ export class TasksStore {
                   readonly operation: 'resume_fixed';
                   readonly firstOccurrenceDate: string;
                   readonly rule: CanonicalFixedRecurringRule;
+                  readonly baseline?: RecurringSeriesDraftBaseline;
               }
             | {
                   readonly operation: 'resume_completion';
@@ -1780,6 +1872,7 @@ export class TasksStore {
                   readonly expectedHeadId: string;
                   readonly restartDate: null;
                   readonly rule: CanonicalCompletionRecurringRule;
+                  readonly baseline?: RecurringSeriesDraftBaseline;
               }
             | {
                   readonly operation: 'resume_completion';
@@ -1787,6 +1880,7 @@ export class TasksStore {
                   readonly expectedHeadId: null;
                   readonly restartDate: string;
                   readonly rule: CanonicalCompletionRecurringRule;
+                  readonly baseline?: RecurringSeriesDraftBaseline;
               },
         retryRequest?: PendingRecurringSeriesResumeRequest,
     ): Promise<void> {
@@ -1812,6 +1906,14 @@ export class TasksStore {
             retryRequest,
             (snapshot, ownerId) => {
                 const series = this.recurringSeriesForAction(snapshot, ownerId, seriesId);
+                if (!retryRequest && intention.baseline) {
+                    this.assertRecurringSeriesDraftBaseline(
+                        snapshot,
+                        ownerId,
+                        series,
+                        intention.baseline,
+                    );
+                }
                 if (series.state !== 'paused') {
                     throw new Error('Only Paused recurring series can Resume.');
                 }
@@ -1923,6 +2025,7 @@ export class TasksStore {
         ruleInput?: FixedRecurringTaskConversionRule | CompletionRecurringTaskConversionRule,
         firstOccurrenceDate?: string,
         retryRequest?: PendingRecurringRuleRevisionRequest,
+        baseline?: RecurringSeriesDraftBaseline,
     ): Promise<void> {
         const canonicalRule =
             retryRequest?.rule ??
@@ -1971,6 +2074,9 @@ export class TasksStore {
             retryRequest,
             (snapshot, ownerId) => {
                 const series = this.recurringSeriesForAction(snapshot, ownerId, seriesId);
+                if (!retryRequest && baseline) {
+                    this.assertRecurringSeriesDraftBaseline(snapshot, ownerId, series, baseline);
+                }
                 if (series.state !== 'active') {
                     throw new Error('Only Active recurring series can have their rule revised.');
                 }
@@ -2047,6 +2153,36 @@ export class TasksStore {
                 affectedTaskIds,
             })
             .then(() => undefined);
+    }
+
+    private assertRecurringSeriesDraftBaseline(
+        snapshot: RecurrenceAwareWorkingSet,
+        ownerId: string,
+        series: RecurringSeries,
+        baseline: RecurringSeriesDraftBaseline,
+    ): void {
+        if (
+            baseline.ownerId !== ownerId ||
+            baseline.seriesId !== series.id ||
+            baseline.currentRuleId !== series.current_rule_id ||
+            baseline.state !== series.state ||
+            baseline.mode !== series.mode ||
+            (baseline.requireSameHead && baseline.advancingTaskId !== series.advancing_task_id)
+        ) {
+            throw new Error(
+                'This repetition changed while the editor was open. Refresh and reopen it before saving.',
+            );
+        }
+        if (
+            snapshot.ownerId !== ownerId ||
+            snapshot.consistency.status !== 'consistent' ||
+            ![...snapshot.rules, ...snapshot.managementPage.currentRuleVersions].some(
+                (rule) =>
+                    rule.id === baseline.currentRuleId && rule.series_id === baseline.seriesId,
+            )
+        ) {
+            throw new Error('The current repetition rule is unavailable in the coherent snapshot.');
+        }
     }
 
     private runRecurringConversionIntent(

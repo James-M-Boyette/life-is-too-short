@@ -44,15 +44,18 @@
             [task]="task"
             [contentFeedback]="contentFeedback()[task.id] ?? null"
             [projects]="projects()"
-            [disabled]="disabled()"
+            [disabled]="taskActionsDisabled(task)"
             [recurrenceEnabled]="recurrenceEnabled()"
+            [recurrenceActionContext]="recurrenceContextFor(task)"
+            [hasPendingSeriesOperation]="hasPendingSeriesOperation()"
             [draggable]="draggable()"
             (scheduleRequested)="scheduleRequested.emit($event)"
             (toggleDone)="toggleDone.emit($event)"
             (remove)="remove.emit($event)"
             (contentSaved)="contentSaved.emit($event)"
             (projectChange)="projectChange.emit($event)"
-            (repeatRequested)="repeatRequested.emit($event)" />
+            (repeatRequested)="repeatRequested.emit($event)"
+            (recurringActionRequested)="recurringActionRequested.emit($event)" />
     } @empty {
         <li class="empty-message">{{ emptyMessage() }}</li>
     }

@@ -4,6 +4,8 @@ import { Component, computed, type ElementRef, input, output, viewChild } from '
 import type { ProjectNode } from '@/features/projects/models/project.model';
 import { TaskRowComponent } from '@/features/tasks/components/task-row/task-row.component';
 import type { Task } from '@/features/tasks/models/tasks.model';
+import type { RecurringTaskActionRequest } from '@/features/tasks/models/recurring-task-action.model';
+import type { RecurrenceAwareWorkingSet } from '@/features/tasks/recurrence/recurrence-read.model';
 import type { TaskRepeatRequested } from '@/features/tasks/models/task-repeat-request.model';
 
 import type { TaskScheduleDrop } from '@/features/tasks/models/task-schedule-drop.model';
@@ -34,6 +36,8 @@ export class TaskListComponent {
     readonly projects = input<ProjectNode[]>([]);
     readonly disabled = input(false);
     readonly recurrenceEnabled = input(false);
+    readonly recurrenceSnapshot = input<RecurrenceAwareWorkingSet | null>(null);
+    readonly hasPendingSeriesOperation = input<((seriesId: string) => boolean) | null>(null);
     readonly emptyMessage = input('No tasks.');
     readonly draggable = input(false);
     readonly dropListId = input('');
@@ -54,6 +58,7 @@ export class TaskListComponent {
         projectId: string | null;
     }>();
     readonly repeatRequested = output<TaskRepeatRequested>();
+    readonly recurringActionRequested = output<RecurringTaskActionRequest>();
 
     private readonly planningInsertionTarget =
         viewChild<ElementRef<HTMLElement>>('planningInsertionTarget');
@@ -82,6 +87,44 @@ export class TaskListComponent {
         }
         return result;
     });
+
+    protected recurrenceContextFor(task: Task) {
+        if (!this.recurrenceEnabled()) return null;
+        const snapshot = this.recurrenceSnapshot();
+        if (
+            !snapshot ||
+            snapshot.ownerId !== task.user_id ||
+            snapshot.consistency.status !== 'consistent'
+        )
+            return null;
+        const recurringTask = task as Partial<{
+            recurring_series_id: string;
+            recurrence_rule_id: string;
+        }>;
+        if (!recurringTask.recurring_series_id || !recurringTask.recurrence_rule_id) return null;
+        const series =
+            snapshot.series.find((item) => item.id === recurringTask.recurring_series_id) ??
+            snapshot.managementPage.series.find(
+                (item) => item.id === recurringTask.recurring_series_id,
+            );
+        if (!series || series.user_id !== task.user_id) return null;
+        const rules = [...snapshot.rules, ...snapshot.managementPage.currentRuleVersions];
+        const currentRule = rules.find(
+            (item) => item.id === series.current_rule_id && item.series_id === series.id,
+        );
+        if (!currentRule) return null;
+        const originRule =
+            rules.find(
+                (item) =>
+                    item.id === recurringTask.recurrence_rule_id && item.series_id === series.id,
+            ) ?? null;
+        return { series, currentRule, originRule };
+    }
+
+    protected taskActionsDisabled(task: Task): boolean {
+        const outcome = (task as Partial<{ recurrence_outcome: string }>).recurrence_outcome;
+        return this.disabled() || outcome === 'missed' || outcome === 'skipped';
+    }
 
     protected readonly canEnter = () => this.draggable() && this.acceptsDrops();
 

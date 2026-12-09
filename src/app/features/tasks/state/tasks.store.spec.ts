@@ -2008,6 +2008,103 @@ describe('TasksStore', () => {
         expect(rpc.mock.calls.some(([name]) => String(name).startsWith('revise_'))).toBe(false);
     });
 
+    it('rejects a stale management draft when the current rule changed while it was open', async () => {
+        await authenticateApiOnly();
+        const changedRuleId = '77777777-7777-4777-8777-777777777777';
+        mockCoherentReadOnce([], 'user-1', {
+            series: [{ ...recurringSeries, current_rule_id: changedRuleId, generation_revision: 5 }],
+            rules: [{ ...recurringRule, id: changedRuleId, version_no: 2 }],
+        });
+
+        await expect(
+            store.reviseFixedRecurringRule(
+                recurringSeriesId,
+                '2026-12-21',
+                fixedConversionRule,
+                {
+                    ownerId: 'user-1',
+                    seriesId: recurringSeriesId,
+                    currentRuleId: recurringRuleId,
+                    state: 'active',
+                    mode: 'fixed',
+                    advancingTaskId: null,
+                    requireSameHead: false,
+                },
+            ),
+        ).rejects.toThrow('changed while the editor was open');
+
+        expect(rpc.mock.calls.some(([name]) => name === 'revise_recurring_rule')).toBe(false);
+    });
+
+    it('rejects a completion-rule draft when its designated head changed while it was open', async () => {
+        await authenticateApiOnly();
+        const replacementHead = completionBasedTask(
+            'replacement-head',
+            'pending',
+            1,
+            '2026-12-15',
+            1,
+            null,
+            recurringTaskId,
+        );
+        mockCoherentReadOnce(
+            [replacementHead],
+            'user-1',
+            completionBasedMetadata([replacementHead], 5, replacementHead.id),
+        );
+
+        await expect(
+            store.reviseCompletionRecurringRule(recurringSeriesId, completionConversionRule, {
+                ownerId: 'user-1',
+                seriesId: recurringSeriesId,
+                currentRuleId: recurringRuleId,
+                state: 'active',
+                mode: 'after_completion',
+                advancingTaskId: recurringTaskId,
+                requireSameHead: true,
+            }),
+        ).rejects.toThrow('changed while the editor was open');
+
+        expect(rpc.mock.calls.some(([name]) => name === 'revise_completion_recurring_rule')).toBe(
+            false,
+        );
+    });
+
+    it('accepts a management draft after only a background generation revision and uses the current revision', async () => {
+        await authenticateApiOnly();
+        const baseline = {
+            ownerId: 'user-1',
+            seriesId: recurringSeriesId,
+            currentRuleId: recurringRuleId,
+            state: 'active' as const,
+            mode: 'fixed' as const,
+            advancingTaskId: null,
+            requireSameHead: false,
+        };
+        const currentSeries = { ...recurringSeries, generation_revision: 7 };
+        mockCoherentReadOnce([], 'user-1', seriesStateMetadata(currentSeries));
+        mockRuleRevisionReceipt({
+            operation: 'revise_fixed',
+            expectedSeriesRevision: 7,
+            firstOccurrenceDate: '2026-12-21',
+        });
+        mockCoherentReadOnce([], 'user-1', {
+            series: [{ ...currentSeries, current_rule_id: revisedRuleId, generation_revision: 8 }],
+            rules: [{ ...recurringRule, id: revisedRuleId, version_no: 2 }],
+        });
+
+        await store.reviseFixedRecurringRule(
+            recurringSeriesId,
+            '2026-12-21',
+            fixedConversionRule,
+            baseline,
+        );
+
+        expect(rpc.mock.calls.find(([name]) => name === 'revise_recurring_rule')?.[1]).toMatchObject({
+            p_expected_series_revision: 7,
+        });
+    });
+
     it('keeps mutation state active until overlapping task and series operations both settle', async () => {
         await authenticateApiOnly();
         const ordinaryTask = createTask({ id: 'ordinary-task' });
@@ -2109,6 +2206,7 @@ describe('TasksStore', () => {
             'pause response lost',
         );
         expect(store.mutating()).toBe(false);
+        expect(store.pendingRecurringSeriesOperation(recurringSeriesId)).toBe('state');
         const originalRequest = rpc.mock.calls[1];
         await expect(store.endRecurringSeries(recurringSeriesId)).rejects.toThrow(
             'An unresolved recurring operation exists; retry it explicitly first.',
@@ -2126,6 +2224,7 @@ describe('TasksStore', () => {
 
         expect(rpc.mock.calls[4]).toEqual(originalRequest);
         expect(rpc.mock.calls.some(([name]) => name === 'end_recurring_series')).toBe(false);
+        expect(store.pendingRecurringSeriesOperation(recurringSeriesId)).toBeNull();
     });
 
     it('rejects Pause for Ended but permits a later explicit End no-op', async () => {
