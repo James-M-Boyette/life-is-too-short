@@ -12,6 +12,7 @@ import type { ProjectedOccurrence } from '@/features/tasks/recurrence/recurrence
 import {
     RecurringMaterializationRpcError,
     type RecurringMaterializationResult,
+    type RecurringMaterializationResponse,
 } from '@/features/tasks/recurrence/recurrence-materialization.model';
 import { ensureRecurringOccurrence } from '@/features/tasks/recurrence/recurrence-materialization.queries';
 import { getRecurrenceSlotKey } from '@/features/tasks/recurrence/recurrence-date.util';
@@ -119,6 +120,7 @@ interface RecurrenceSlotIdentity {
     readonly ruleVersionId: string;
     readonly slotIndex: number;
     readonly slotKey: string;
+    readonly originalScheduledDate: string;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -1641,6 +1643,7 @@ export class TasksStore {
                 ruleVersionId: ruleId,
                 slotIndex,
                 slotKey: getRecurrenceSlotKey(seriesId, ruleId, slotIndex),
+                originalScheduledDate: request.originalScheduledDate,
             },
             request,
         );
@@ -2154,6 +2157,7 @@ export class TasksStore {
                         seriesId: series.id,
                         ruleId: rule.id,
                         slotIndex: identity.slotIndex,
+                        originalScheduledDate: identity.originalScheduledDate,
                         requestId: crypto.randomUUID(),
                         expectedSeriesRevision: series.generation_revision,
                         operation: 'ensure' as const,
@@ -2165,6 +2169,8 @@ export class TasksStore {
                 isDefinitiveError: (error) =>
                     error instanceof RecurringMaterializationRpcError && !error.outcomeUncertain,
                 affectedTaskIds: (response) => response.affectedTaskIds,
+                validatePublication: (response) =>
+                    this.assertMaterializationMatchesSnapshot(ownerId, identity, response),
             })
             .then((receipt) => {
                 if (generation !== this.sessionGeneration || this.auth.userId() !== ownerId) {
@@ -2218,11 +2224,96 @@ export class TasksStore {
                     projection.slotKey === identity.slotKey &&
                     projection.seriesId === identity.seriesId &&
                     projection.ruleVersionId === identity.ruleVersionId &&
-                    projection.slotIndex === identity.slotIndex,
+                    projection.slotIndex === identity.slotIndex &&
+                    projection.originalScheduledDate === identity.originalScheduledDate,
             )
         ) {
             throw new Error(
                 'This recurring projection is stale or no longer eligible. Refresh and retry.',
+            );
+        }
+    }
+
+    private assertMaterializationMatchesSnapshot(
+        ownerId: string,
+        identity: RecurrenceSlotIdentity,
+        receipt: RecurringMaterializationResponse,
+    ): void {
+        const snapshot = this.recurrenceServerSnapshot();
+        if (!snapshot || snapshot.ownerId !== ownerId) {
+            throw new Error('The materialization snapshot belongs to another account.');
+        }
+
+        const series = snapshot.series.find((row) => row.id === receipt.seriesId);
+        const rule = snapshot.rules.find((row) => row.id === receipt.ruleId);
+        const task = snapshot.tasks.find((row) => row.id === receipt.taskId) as
+            | RecurringTask
+            | undefined;
+        const slotForTask = snapshot.materializedSlots.filter(
+            (slot) => slot.taskId === receipt.taskId,
+        );
+        const slotForIdentity = snapshot.materializedSlots.find(
+            (slot) =>
+                slot.seriesId === identity.seriesId &&
+                slot.ruleVersionId === identity.ruleVersionId &&
+                slot.slotIndex === identity.slotIndex,
+        );
+
+        const receiptIdentityMatches =
+            receipt.seriesId === identity.seriesId &&
+            receipt.ruleId === identity.ruleVersionId &&
+            receipt.slotIndex === identity.slotIndex;
+        const taskMatches =
+            !task ||
+            (task.user_id === ownerId &&
+                task.recurring_series_id === identity.seriesId &&
+                task.recurrence_rule_id === identity.ruleVersionId &&
+                task.recurrence_index === identity.slotIndex &&
+                task.original_scheduled_date === identity.originalScheduledDate &&
+                task.recurrence_revision >= receipt.currentTaskRevision &&
+                (task.recurrence_revision !== receipt.currentTaskRevision ||
+                    task.recurrence_outcome === receipt.currentOutcome));
+        const slotMatches =
+            slotForTask.every(
+                (slot) =>
+                    slot.seriesId === identity.seriesId &&
+                    slot.ruleVersionId === identity.ruleVersionId &&
+                    slot.slotIndex === identity.slotIndex &&
+                    slot.originalScheduledDate === identity.originalScheduledDate,
+            ) &&
+            (!slotForIdentity ||
+                (slotForIdentity.taskId === receipt.taskId &&
+                    slotForIdentity.originalScheduledDate === identity.originalScheduledDate));
+        const seriesMatches =
+            (!series ||
+                (series.user_id === ownerId &&
+                    series.generation_revision >= receipt.currentSeriesRevision)) &&
+            (!rule || (rule.user_id === ownerId && rule.series_id === identity.seriesId));
+        const taskHasSlot = !task || slotForTask.length === 1;
+        const archivedSlotCanOmitTask =
+            !task &&
+            slotForIdentity !== undefined &&
+            (slotForIdentity.outcome === 'missed' || slotForIdentity.outcome === 'skipped');
+        const boundedArchivedOmission =
+            !task &&
+            !slotForIdentity &&
+            (receipt.currentOutcome === 'missed' || receipt.currentOutcome === 'skipped') &&
+            (identity.originalScheduledDate < snapshot.projectionHorizon.fromDate ||
+                identity.originalScheduledDate > snapshot.projectionHorizon.throughDate);
+
+        if (
+            !receiptIdentityMatches ||
+            !taskMatches ||
+            !slotMatches ||
+            !seriesMatches ||
+            !taskHasSlot ||
+            (!task &&
+                slotForIdentity !== undefined &&
+                !archivedSlotCanOmitTask) ||
+            (!task && !slotForIdentity && !boundedArchivedOmission)
+        ) {
+            throw new Error(
+                'The materialization receipt did not match the coherent task and slot snapshot.',
             );
         }
     }
