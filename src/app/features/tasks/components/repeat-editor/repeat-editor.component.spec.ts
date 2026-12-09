@@ -1,6 +1,9 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 
+import { DatePicker } from 'primeng/datepicker';
+import { Select } from 'primeng/select';
+
 import type { Task } from '@/features/tasks/models/tasks.model';
 import { RepeatEditorComponent } from './repeat-editor.component';
 
@@ -27,21 +30,51 @@ describe('RepeatEditorComponent', () => {
     let fixture: ComponentFixture<RepeatEditorComponent>;
 
     beforeEach(async () => {
+        Object.defineProperty(window, 'matchMedia', {
+            configurable: true,
+            value: vi.fn().mockReturnValue({
+                matches: false,
+                addListener: vi.fn(),
+                removeListener: vi.fn(),
+                addEventListener: vi.fn(),
+                removeEventListener: vi.fn(),
+            }),
+        });
         await TestBed.configureTestingModule({ imports: [RepeatEditorComponent] }).compileComponents();
     });
-
-    function button(text: string): HTMLButtonElement {
-        return Array.from(
-            dialog().querySelectorAll<HTMLButtonElement>('button'),
-        ).find(
-            (item) => item.textContent?.trim() === text,
-        )!;
-    }
 
     function dialog(): HTMLElement {
         return Array.from(document.querySelectorAll<HTMLElement>('.p-dialog'))
             .filter((element) => element.textContent?.includes('Water the garden'))
             .at(-1)!;
+    }
+
+    function button(text: string): HTMLButtonElement {
+        return Array.from(dialog().querySelectorAll<HTMLButtonElement>('button')).find(
+            (item) => item.textContent?.trim() === text,
+        )!;
+    }
+
+    function selectButton(text: string): void {
+        const item = Array.from(
+            dialog().querySelectorAll<HTMLButtonElement>('.repeat-editor__segment'),
+        ).find((button) => button.textContent?.trim() === text);
+        if (!item) throw new Error('Could not find segmented option ' + text + ': ' + dialog().innerHTML);
+        item.click();
+        fixture.detectChanges();
+    }
+
+    function setDate(id: string, value: string): void {
+        const [, year, month, day] = value.match(/^(\d{4})-(\d{2})-(\d{2})$/)!;
+        const picker = fixture.debugElement
+            .queryAll((element) => element.componentInstance instanceof DatePicker)
+            .find((element) => element.nativeElement.getAttribute('inputid') === id);
+        if (!picker) throw new Error('Could not find date picker ' + id);
+        picker.triggerEventHandler(
+            'onSelect',
+            new Date(Number(year), Number(month) - 1, Number(day)),
+        );
+        fixture.detectChanges();
     }
 
     function mountTask(value: Task): void {
@@ -51,61 +84,121 @@ describe('RepeatEditorComponent', () => {
         fixture.detectChanges();
     }
 
-    it('requires an explicit Planned or Due choice when both dates exist', () => {
+    it('requires an explicit date-field choice without presenting the instruction as an error', () => {
         mountTask(task({ due_date: '2026-12-12' }));
 
-        expect(dialog().querySelector('.repeat-editor__validation')?.textContent).toContain(
-            'Choose which date this recurrence uses',
+        expect(dialog().querySelector('.repeat-editor__instruction')?.textContent).toContain(
+            'Choose whether this recurrence uses',
+        );
+        expect(dialog().querySelector('[role="alert"]')).toBeNull();
+        const basisGroup = Array.from(dialog().querySelectorAll('fieldset')).find((group) =>
+            group.querySelector('legend')?.textContent?.includes('Based on'),
+        );
+        expect(
+            basisGroup?.querySelector('.repeat-editor__segment[aria-pressed="true"]')?.textContent,
+        ).toContain('Scheduled date');
+        const dateFieldGroup = Array.from(dialog().querySelectorAll('fieldset')).find((group) =>
+            group.querySelector('legend')?.textContent?.includes('Date field'),
+        );
+        expect(
+            dateFieldGroup?.querySelector('.repeat-editor__segment[aria-pressed="true"]'),
+        ).toBeNull();
+        expect(dialog().querySelector('.repeat-editor__summary')?.textContent).not.toContain(
+            'Planned',
         );
         expect(button('Make recurring').disabled).toBe(true);
 
-        button('Due').click();
-        fixture.detectChanges();
+        selectButton('Due');
 
-        expect((dialog().querySelector('#repeat-start-date') as HTMLInputElement).value).toBe(
-            '2026-12-12',
-        );
         expect(button('Make recurring').disabled).toBe(false);
+        expect(
+            dateFieldGroup?.querySelector('.repeat-editor__segment[aria-pressed="true"]')?.textContent,
+        ).toContain('Due');
+        expect(dialog().querySelector('.repeat-editor__summary')?.textContent).toContain('Due');
     });
 
-    it('keeps weekday intent explicit and validates the first selected date', () => {
+    it('uses singular and plural frequency labels and keeps weekly weekday selection explicit', async () => {
         mountTask(task());
-        button('Weekly').click();
+        await fixture.whenStable();
+        const interval = dialog().querySelector('#repeat-interval') as HTMLInputElement;
+        interval.value = '2';
+        interval.dispatchEvent(new Event('input', { bubbles: true }));
+        interval.dispatchEvent(new Event('change', { bubbles: true }));
         fixture.detectChanges();
+        await fixture.whenStable();
+
+        const frequencySelect = fixture.debugElement.query(
+            (element) => element.componentInstance instanceof Select,
+        );
+        expect(frequencySelect.componentInstance.value).toBe('day');
+        expect(dialog().querySelector('p-select .p-select-label')?.textContent?.trim()).toBe(
+            'days',
+        );
+        expect(
+            (frequencySelect.componentInstance.options as { label: string }[]).map(
+                (option) => option.label,
+            ),
+        ).toContain('weeks');
+
+        (dialog().querySelector('p-select .p-select-dropdown') as HTMLElement).click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        expect(
+            Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).map((option) =>
+                option.textContent?.trim(),
+            ),
+        ).toContain('weeks');
+
+        interval.value = '1';
+        interval.dispatchEvent(new Event('input', { bubbles: true }));
+        interval.dispatchEvent(new Event('change', { bubbles: true }));
+        fixture.detectChanges();
+        await fixture.whenStable();
+        expect(dialog().querySelector('p-select .p-select-label')?.textContent?.trim()).toBe(
+            'day',
+        );
+        const weekOption = Array.from(
+            document.querySelectorAll<HTMLElement>('[role="option"]'),
+        ).find((option) => option.textContent?.trim() === 'week');
+        expect(weekOption).toBeTruthy();
+        weekOption!.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+
         expect(dialog().querySelector('[aria-label="Thursday"]')?.getAttribute('aria-pressed')).toBe(
             'true',
         );
+        expect(dialog().querySelector('.repeat-editor__help')?.textContent).toContain(
+            'You can choose multiple weekdays',
+        );
 
-        const start = dialog().querySelector('#repeat-start-date') as HTMLInputElement;
-        start.value = '2026-12-08';
-        start.dispatchEvent(new Event('input', { bubbles: true }));
-        start.dispatchEvent(new Event('change', { bubbles: true }));
+        (dialog().querySelector('[aria-label="Thursday"]') as HTMLButtonElement).click();
         fixture.detectChanges();
-
+        (dialog().querySelector('[aria-label="Monday"]') as HTMLButtonElement).click();
+        fixture.detectChanges();
         expect(dialog().querySelector('.repeat-editor__validation')?.textContent).toContain(
             'starting date must be one of the selected weekdays',
         );
         expect(button('Make recurring').disabled).toBe(true);
-        expect(dialog().querySelector('[aria-label="Thursday"]')?.getAttribute('aria-pressed')).toBe(
-            'true',
-        );
     });
 
-    it('submits a completed-date rule with explicit end and date-field choices', () => {
+    it('requires a deliberate end date and submits a completion rule with explicit choices', () => {
         mountTask(task({ due_date: '2026-12-12' }));
         const saved = vi.fn();
         fixture.componentInstance.save.subscribe(saved);
-        button('Due').click();
-        fixture.detectChanges();
-        button('Completed date').click();
-        button('On date').click();
-        fixture.detectChanges();
+        selectButton('Due');
+        selectButton('Completion date');
+        selectButton('On date');
+
         const ending = dialog().querySelector('#repeat-end-date') as HTMLInputElement;
-        ending.value = '2026-12-31';
-        ending.dispatchEvent(new Event('input', { bubbles: true }));
-        ending.dispatchEvent(new Event('change', { bubbles: true }));
-        button('Due').click();
-        fixture.detectChanges();
+        if (!ending) throw new Error('End date was not rendered: ' + dialog().innerHTML);
+        expect(ending.value).toBe('');
+        expect(dialog().querySelector('.repeat-editor__instruction')?.textContent).toContain(
+            'Choose an end date',
+        );
+        expect(button('Make recurring').disabled).toBe(true);
+
+        setDate('repeat-end-date', '2026-12-31');
         button('Make recurring').click();
 
         expect(saved).toHaveBeenCalledWith(
@@ -119,16 +212,12 @@ describe('RepeatEditorComponent', () => {
         expect(saved.mock.calls[0]?.[0]).not.toHaveProperty('unfinishedPolicy');
     });
 
-    it('explains the selected field date change while preserving the separate task', () => {
+    it('uses human-readable dates in the schedule change notice', () => {
         mountTask(task());
-        const date = dialog().querySelector('#repeat-start-date') as HTMLInputElement;
-        date.value = '2026-12-14';
-        date.dispatchEvent(new Event('input', { bubbles: true }));
-        date.dispatchEvent(new Event('change', { bubbles: true }));
-        fixture.detectChanges();
+        setDate('repeat-start-date', '2026-12-14');
 
         expect(dialog().querySelector('.repeat-editor__notice')?.textContent).toContain(
-            'will move its Planned date from 2026-12-10 to 2026-12-14',
+            'will move its Planned date from December 10, 2026 to December 14, 2026',
         );
         expect(fixture.componentInstance.task().due_date).toBeNull();
     });

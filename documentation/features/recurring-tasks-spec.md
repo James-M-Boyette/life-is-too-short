@@ -1,6 +1,6 @@
 # Recurring tasks — Phase 1 product and UX specification
 
-Design originated December 2, 2026. Updated December 8 to record the owner-approved provisional initial UI direction and later implementation status. The specification does not authorize deployment. Read the [architecture](recurring-tasks-architecture.md) and [implementation plan](recurring-tasks-implementation-plan.md) together with it.
+Design originated December 2, 2026. Updated December 8 to record the owner-approved provisional initial UI direction and the visual refinement. The specification does not authorize deployment. Read the [architecture](recurring-tasks-architecture.md) and [implementation plan](recurring-tasks-implementation-plan.md) together with it.
 
 ## Status and scope
 
@@ -24,6 +24,12 @@ Approved for the initial recurrence UI, subject to practical usage and later UI/
 - For fixed schedules, offer **Replace** / **Keep** for unfinished occurrences with explanatory helper text.
 - Show a human-readable recurrence summary.
 - Provide context-sensitive recurring-task actions in the existing **More Actions** menu.
+- Use compact, aligned label/control rows where space permits, then stack rows on narrow screens. Keep touch controls and footer actions comfortably accessible.
+- Present ending, date-field and unfinished-policy choices as connected segmented controls. Use the application's PrimeNG select and date-picker components for frequency and dates.
+- Use a positive interval number and frequency dropdown with singular or plural unit labels. Do not show frequency presets in the initial editor.
+- Call the completion-based choice **Completion date** and label the second date-field choice **Date field**.
+- Do not select an end date when **On date** is enabled. Require a deliberate date choice and use neutral instructions for required initial choices.
+- When both task dates exist, require a deliberate Planned/Due choice and do not imply one in the summary before selection. Display user-facing dates in a human-readable format.
 
 This approval replaces conflicting proposed entry-point and editor-control layouts below. It does not approve UI implementation in Phase 7D.2 or change persistence, recurrence lifecycle, or activation gates.
 
@@ -51,29 +57,37 @@ First view:
 ```text
 Repeat “Replace water filter”
 
-Daily   Weekly   Monthly   Yearly   Custom
+Based on    [Scheduled date] [Completion date]
 
-Monthly on the 5th · fixed schedule
-Unfinished occurrences are replaced at the next scheduled date.
-First occurrence: December 5, 2026
-Date used: Planned                  Timezone: America/New_York
+Every       [1] [week]
+On          [M] [T] [W] [T] [F] [S] [S]
+Ends        [Never] [On date]
+Date field  [Planned] [Due]
+Starts      [December 5, 2026]
+Unfinished  [Replace] [Keep]
+
+Every week on Mon, Wed, Fri
+Planned · Starts December 5, 2026 · No end date
+Replace unfinished occurrences
 
 [Cancel]                           [Make recurring]
 ```
 
-**Recommended preset defaults:** fixed schedule, interval 1, Replace, no end date, captured IANA series timezone. Weekly uses the first occurrence's weekday; monthly/yearly retain its anchor day. The summary explicitly states the mode and unfinished policy. Choosing a preset is not an immediate write; Make recurring confirms the conversion.
+**Recommended initial defaults:** fixed schedule, interval 1, Replace, no end date, captured IANA series timezone. Weekly uses the first occurrence's weekday; monthly/yearly retain its anchor day. The summary states the schedule, selected date field when one has been chosen, start/end dates, and fixed-schedule unfinished policy. Make recurring confirms the conversion.
 
-Custom reveals:
+The editor presents:
 
 1. Frequency and positive interval; selected weekdays for a weekly fixed rule.
 2. **On a fixed schedule** / **After completion**.
 3. Replace / Keep outstanding, only for fixed rules, with a short consequence preview.
 4. Start date and optional inclusive last scheduled date.
-5. Date association and timezone where a choice is necessary; preview of the next three nominal dates.
+5. Date association and timezone where a choice is necessary.
 
 Keep settings locally until confirmation. Validate dates, weekday selection, bounds and a nonempty future schedule; preserve a failed draft and show an actionable error. Disable duplicate confirmation while pending. Cancel performs no conversion.
 
-Essential date clarification is allowed beside a preset summary; it must not become a second advanced form. If both Planned and Due exist, require an explicit date-basis choice before confirming rather than hiding an ambiguous decision in a default. A user who wants a different mode, interval or end date chooses Custom.
+Place essential date clarification beside its relevant control. If both Planned and Due exist, require an explicit date-field choice before confirming rather than hiding an ambiguous decision in a default. Keep the schedule editor focused on the interval, frequency, supported weekday, date, and unfinished-policy controls.
+
+The initial UI intentionally omits Daily/Weekly/Monthly/Yearly/Custom shortcuts. The interval and frequency controls express those schedules directly. This provisional simplification may be revisited after practical use.
 
 Conversion is one database transaction and retains the existing task ID. **Recommended initial restriction:** convert only an incomplete ordinary task. Completed ordinary tasks must first be restored, preserving existing `completed_at` behavior and avoiding invented legacy completion times. Repeated clicks/retries must not create another series.
 

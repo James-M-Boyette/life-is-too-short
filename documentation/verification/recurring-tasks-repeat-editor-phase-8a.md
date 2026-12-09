@@ -3,12 +3,12 @@
 **Review branch:** `codex/recurring-tasks-repeat-editor`  
 **Base:** main `ecb1fc1`, after Phase 7E merged in PR #138  
 **Materialization follow-up:** `b8f2788` (`fix(tasks): validate materialization receipts on publication`)  
-**Status:** implementation and code verification complete; independent review pending.
+**Status:** implementation and code verification complete; visual and independent review pending.
 
 ## Implementation
 
 - `TaskRowComponent` adds a typed Repeat intention to its existing More Actions menu for eligible ordinary, incomplete tasks when recurrence is enabled. Linked recurring tasks show an accessible Tabler repeat indicator; unsupported direct deletion is hidden for linked tasks. The task-list component forwards the intention.
-- `RepeatEditorComponent` owns only the draft controls and validation. It offers Daily, Weekly, Monthly, Yearly and Custom choices; fixed or completion-based basis; interval and frequency; circular weekday buttons; Never/On date; Planned/Due; start date; Replace/Keep for fixed rules; and a human-readable summary. It warns when the selected task date will change and preserves the companion date and task content. No database write occurs until confirmation.
+- `RepeatEditorComponent` owns only the draft controls and validation. The compact editor uses a 30rem target width, aligned desktop label/control rows, and stacked narrow-screen rows. It provides scheduled/completion basis, an interval and singular/plural frequency select, circular multi-select weekdays, connected Never/On date, Planned/Due and Replace/Keep controls, PrimeNG date pickers, and a human-readable summary with the Tabler repeat icon. Frequency presets were removed provisionally. Required initial choices use neutral instructions, and enabling an end date leaves it unset until the user chooses one. The editor warns in human-readable dates when the selected task date will change and preserves the companion date and task content. No database write occurs until confirmation.
 - `TasksPage` owns the selected task/session/route context, conversion feedback, explicit retry and focus restoration. It rechecks task eligibility from current store state and delegates conversion/retry to `TasksStore`. Existing conversion receipt identity remains owned by the shared recurrence coordinator. The Add Task component and flow are unchanged.
 - The UI gate requires the existing recurrence flag and API-only mode. Production and default configuration remain recurrence-disabled. No lifecycle action, projection enumeration or materialization action is exposed by the UI.
 - Separate commit `b8f2788` applies the Phase 7E.2 review correction: materialization requests are retired only after coherent publication validates canonical task/slot identity, while valid bounded omissions remain accepted.
@@ -17,19 +17,22 @@ The editor uses the approved references for compact controls, progressive disclo
 
 ## Tests and verification
 
-Focused tests cover editor field choice, weekly validation, completion-based rule construction, date-change notice and explicit retry; TaskRow menu eligibility and indicator behavior; and TasksPage conversion success, Add Task preservation, error draft retention, retry, and focus restoration.
+Focused tests cover explicit date-field choice, singular/plural frequency labels, weekly multi-select and validation, deliberate end-date selection, completion-based rule construction, human-readable date-change notice and explicit retry; TaskRow menu eligibility and indicator behavior; and TasksPage conversion success, Add Task preservation, error draft retention, retry, and focus restoration. The local preview test still opens Repeat through the actual task menu and validates its local conversion preview against PrimeNG's segmented control.
 
-- Focused suites: 115 passed (Repeat Editor 5, TaskRow 26, TasksPage 84), including the default-disabled and cancel-with-focus-restoration regressions.
-- Full Angular suite (`pnpm testNoWatch`): **809 passed, 2 skipped**, across 41 passed and 2 skipped test files. The skipped tests are the existing opt-in local Supabase integrations.
+- Focused suites: 115 passed at initial Phase 8A review (Repeat Editor 5, TaskRow 26, TasksPage 84), including the default-disabled and cancel-with-focus-restoration regressions. The refined Repeat Editor suite passes 5 tests.
+- Full Angular suite (`pnpm testNoWatch`): **810 passed, 2 skipped**, across 42 passed and 2 skipped test files. The skipped tests are the existing opt-in local Supabase integrations.
 - `pnpm format:check`: passed.
-- `pnpm build:prod`: passed. Existing `anyComponentStyle` warnings remain: TaskRow is 7.36 kB (4 kB warning / 8 kB error; prior documented baseline 7.25 kB) and AppSidebar is 4.31 kB. Budgets were not changed.
+- `pnpm build:prod`: passed. Existing `anyComponentStyle` warnings remain: TaskRow is 7.36 kB (4 kB warning / 8 kB error; prior documented baseline 7.25 kB) and AppSidebar is 4.31 kB. The refined Repeat Editor remains below the warning threshold. Budgets were not changed.
+- `ng build --configuration ui-preview`: passed and includes `recurring-tasks-preview-component`.
 - `git diff --check`: passed after the final documentation and source changes. Changed Markdown links resolve.
 
 ### Isolated local preview and environment
 
 `environment.testing.ts` uses `http://127.0.0.1:54321`, the synthetic key `test-anon-key`, API-only mode and `recurrenceReadEnabled: false`. Port 54321 had no listener. The temporary visual harness used only a synthetic task/user and static dates; it did not call TasksStore conversion or persist data. It was served on `127.0.0.1:4302` with the testing build. Thus a Supabase client configured by this build can target only the local address; it has no hosted Supabase URL or credentials.
 
-The requested screenshot/browser acceptance could not be completed. The in-app isolated browser timed out reaching `127.0.0.1:4302`; Chromium and Edge also failed to start with separate temporary profiles (process exit codes `-1073741790` and `13`). No screenshot was captured. The temporary route/component, server and profile directories were removed. The existing Chrome profile was not opened or used. Component tests provide interaction coverage, but they do not establish browser geometry, desktop/mobile rendering, keyboard/focus containment in a real browser, or physical iPhone/Safari behavior.
+The initial requested screenshot/browser acceptance could not be completed. The in-app isolated browser timed out reaching `127.0.0.1:4302`; Chromium and Edge also failed to start with separate temporary profiles (process exit codes `-1073741790` and `13`). No screenshot was captured. That temporary route/component, server and profile were removed; the existing Chrome profile was not opened or used.
+
+A reusable preview is now available at `pnpm start:ui-preview` on `http://127.0.0.1:4201/__ui-preview/recurring-tasks`. Its route is included only in the dedicated preview build, its environment uses synthetic values and a loopback-only Supabase URL, and its conversion updates only in-memory fixture state. This refinement did not launch a browser; manual desktop/mobile visual review is ready to perform against the isolated preview. Component tests do not establish browser geometry, keyboard/focus containment in a real browser, or physical iPhone/Safari behavior.
 
 ## Remaining acceptance and release gates
 

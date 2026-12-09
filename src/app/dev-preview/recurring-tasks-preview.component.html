@@ -1,0 +1,42 @@
+<main class="recurring-preview">
+    <header class="recurring-preview__header">
+        <div>
+            <p class="recurring-preview__eyebrow">Local UI preview</p>
+            <h1>Recurring tasks</h1>
+            <p>
+                Use the task's three-dot menu to open the Repeat editor. This page uses synthetic
+                data and keeps all changes in memory.
+            </p>
+        </div>
+        <button class="recurring-preview__reset" type="button" (click)="resetPreview()">
+            Reset preview
+        </button>
+    </header>
+
+    <section class="recurring-preview__notice" aria-label="Preview safety">
+        <strong>Mock conversion only.</strong>
+        Saving updates this card in local page state. No Supabase or database request is made.
+    </section>
+
+    <section class="recurring-preview__tasks" aria-label="Synthetic task preview">
+        <app-task-list
+            [tasks]="tasks()"
+            [recurrenceEnabled]="true"
+            (repeatRequested)="openRepeat($event)" />
+    </section>
+
+    @if (conversionSummary(); as summary) {
+        <p class="recurring-preview__success" role="status">
+            Local conversion preview complete. The recurring indicator is now shown on the task.
+        </p>
+        <p class="recurring-preview__summary"><strong>Saved preview rule:</strong> {{ summary }}</p>
+    }
+
+    @if (repeatEditorVisible()) {
+        <app-repeat-editor
+            [task]="task()"
+            [today]="'2026-12-08'"
+            (save)="completeLocalConversion($event)"
+            (cancel)="closeRepeatEditor()" />
+    }
+</main>

@@ -1,8 +1,10 @@
-import { CommonModule } from '@angular/common';
 import { Component, computed, input, OnInit, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 
+import { IconRepeat, TablerIconComponent } from '@tabler/icons-angular';
+import { DatePickerModule } from 'primeng/datepicker';
 import { DialogModule } from 'primeng/dialog';
+import { SelectModule } from 'primeng/select';
 
 import type { TaskDateField } from '@/features/tasks/models/task-schedule.model';
 import type { Task } from '@/features/tasks/models/tasks.model';
@@ -11,8 +13,7 @@ import type {
     RecurrenceFrequency,
 } from '@/features/tasks/recurrence/recurrence-date.model';
 import type { RecurringTaskConversionRule } from '@/features/tasks/recurrence/recurrence-conversion.model';
-
-type Preset = 'daily' | 'weekly' | 'monthly' | 'yearly' | 'custom';
+import { formatLocalDate, parseLocalDate } from '@/shared/utils/date.util';
 
 const weekdays: readonly {
     readonly value: IsoWeekday;
@@ -28,21 +29,39 @@ const weekdays: readonly {
     { value: 7, label: 'Sunday', short: 'S' },
 ];
 
+const frequencyLabels: Readonly<Record<RecurrenceFrequency, string>> = {
+    day: 'day',
+    week: 'week',
+    month: 'month',
+    year: 'year',
+};
+
 function isoWeekday(date: string): IsoWeekday {
-    const day = new Date(`${date}T00:00:00.000Z`).getUTCDay();
+    const day = new Date(date + 'T00:00:00.000Z').getUTCDay();
     return (day === 0 ? 7 : day) as IsoWeekday;
 }
 
 function isValidDate(date: string): boolean {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
-    const parsed = new Date(`${date}T00:00:00.000Z`);
+    const parsed = new Date(date + 'T00:00:00.000Z');
     return Number.isFinite(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === date;
+}
+
+function humanDate(date: string): string {
+    const parsed = parseLocalDate(date);
+    return parsed
+        ? new Intl.DateTimeFormat(undefined, {
+              month: 'long',
+              day: 'numeric',
+              year: 'numeric',
+          }).format(parsed)
+        : '';
 }
 
 @Component({
     selector: 'app-repeat-editor',
     standalone: true,
-    imports: [CommonModule, FormsModule, DialogModule],
+    imports: [FormsModule, DatePickerModule, DialogModule, SelectModule, TablerIconComponent],
     templateUrl: './repeat-editor.component.html',
     styleUrl: './repeat-editor.component.scss',
 })
@@ -59,7 +78,6 @@ export class RepeatEditorComponent implements OnInit {
     readonly retry = output<void>();
     readonly cancel = output<void>();
 
-    protected readonly preset = signal<Preset>('daily');
     protected readonly mode = signal<'fixed' | 'after_completion'>('fixed');
     protected readonly frequency = signal<RecurrenceFrequency>('day');
     protected readonly interval = signal(1);
@@ -70,14 +88,37 @@ export class RepeatEditorComponent implements OnInit {
     protected readonly endDate = signal<string | null>(null);
     protected readonly unfinishedPolicy = signal<'replace' | 'keep'>('replace');
 
+    protected readonly icons = { repeat: IconRepeat };
     protected readonly weekdayOptions = weekdays;
-    protected readonly presetOptions: readonly { readonly id: Preset; readonly label: string }[] = [
-        { id: 'daily', label: 'Daily' },
-        { id: 'weekly', label: 'Weekly' },
-        { id: 'monthly', label: 'Monthly' },
-        { id: 'yearly', label: 'Yearly' },
-        { id: 'custom', label: 'Custom' },
-    ];
+    protected readonly modeOptions = [
+        { label: 'Scheduled date', value: 'fixed' },
+        { label: 'Completion date', value: 'after_completion' },
+    ] as const;
+    protected readonly endOptions = [
+        { label: 'Never', value: false },
+        { label: 'On date', value: true },
+    ] as const;
+    protected readonly dateFieldOptions = [
+        { label: 'Planned', value: 'planned_date' },
+        { label: 'Due', value: 'due_date' },
+    ] as const;
+    protected readonly unfinishedOptions = [
+        { label: 'Replace', value: 'replace' },
+        { label: 'Keep', value: 'keep' },
+    ] as const;
+    protected readonly frequencyOptions = computed(() => {
+        const plural = this.interval() !== 1;
+        return (Object.entries(frequencyLabels) as [RecurrenceFrequency, string][]).map(
+            ([value, label]) => ({
+                label: plural ? label + 's' : label,
+                value,
+            }),
+        );
+    });
+    protected readonly startCalendarDate = computed(() => parseLocalDate(this.startDate()));
+    protected readonly endCalendarDate = computed(() =>
+        this.endDate() ? parseLocalDate(this.endDate()) : null,
+    );
     protected readonly hasBothDates = computed(
         () => !!this.task().planned_date && !!this.task().due_date,
     );
@@ -98,12 +139,25 @@ export class RepeatEditorComponent implements OnInit {
     );
     protected readonly startDateNotice = computed(() => {
         const date = this.startDate();
-        if (!date || !this.field()) return null;
-        const existing = this.task()[this.field()!];
+        const field = this.field();
+        if (!date || !field) return null;
+        const existing = this.task()[field];
         if (existing === date) return null;
         return existing
-            ? `Making this recurring will move its ${this.fieldLabel()} date from ${existing} to ${date}. Its other date and task details stay unchanged.`
-            : `This task has no ${this.fieldLabel()} date. Making it recurring will set ${date} as its first ${this.fieldLabel()} date.`;
+            ? 'Making this recurring will move its ' +
+                  this.fieldLabel() +
+                  ' date from ' +
+                  humanDate(existing) +
+                  ' to ' +
+                  humanDate(date) +
+                  '. Its other date and task details stay unchanged.'
+            : 'This task has no ' +
+                  this.fieldLabel() +
+                  ' date. Making it recurring will set ' +
+                  humanDate(date) +
+                  ' as its first ' +
+                  this.fieldLabel() +
+                  ' date.';
     });
     protected readonly valid = computed(() => {
         const start = this.startDate();
@@ -121,24 +175,35 @@ export class RepeatEditorComponent implements OnInit {
         );
     });
     protected readonly summary = computed(() => {
-        const mode = this.mode() === 'fixed' ? 'Every' : 'After completion, every';
-        const interval = this.interval();
-        const frequency = this.frequency();
-        const unit = interval === 1 ? frequency : `${frequency}s`;
-        const week =
+        const cadence =
+            this.interval() === 1
+                ? frequencyLabels[this.frequency()]
+                : this.interval() + ' ' + frequencyLabels[this.frequency()] + 's';
+        const weekdaysSummary =
             this.frequency() === 'week' && this.mode() === 'fixed'
-                ? ` on ${this.selectedWeekdays()
+                ? ' on ' +
+                  this.selectedWeekdays()
                       .map((day) => weekdays[day - 1].label.slice(0, 3))
-                      .join(', ')}`
+                      .join(', ')
                 : '';
-        return `${mode} ${interval === 1 ? '' : interval + ' '}${unit}${week}`;
+        const prefix = this.mode() === 'fixed' ? 'Every ' : 'After completion, every ';
+        return prefix + cadence + weekdaysSummary;
     });
-    protected readonly scheduleBasis = computed(() =>
-        this.mode() === 'fixed' ? 'Fixed schedule' : 'Completion-based schedule',
-    );
+    protected readonly summaryDetails = computed(() => {
+        const start = humanDate(this.startDate());
+        const field = this.field() ? this.fieldLabel() + ' · ' : '';
+        const end = this.endsOnDate()
+            ? this.endDate()
+                ? ' · Ends ' + humanDate(this.endDate()!)
+                : ' · Choose an end date'
+            : ' · No end date';
+        return field + 'Starts ' + start + end;
+    });
     protected readonly unfinishedSummary = computed(() =>
         this.mode() === 'fixed'
-            ? `${this.unfinishedPolicy() === 'replace' ? 'Replace' : 'Keep'} unfinished occurrences`
+            ? this.unfinishedPolicy() === 'replace'
+                ? 'Replace unfinished occurrences'
+                : 'Keep unfinished occurrences'
             : null,
     );
     protected readonly companionDateSummary = computed(() =>
@@ -153,45 +218,17 @@ export class RepeatEditorComponent implements OnInit {
         this.setInitialField();
     }
 
-    protected chooseField(field: TaskDateField): void {
-        if (this.blocked()) return;
+    protected chooseField(field: TaskDateField | null): void {
+        if (this.blocked() || !field) return;
         this.field.set(field);
         this.startDate.set(this.task()[field] ?? this.today());
-        if (this.frequency() === 'week' && this.selectedWeekdays().length === 0) {
-            this.selectedWeekdays.set([isoWeekday(this.startDate())]);
-        }
-    }
-
-    protected choosePreset(preset: Preset): void {
-        if (this.blocked()) return;
-        this.preset.set(preset);
-        if (preset === 'custom') return;
-        const frequency: RecurrenceFrequency =
-            preset === 'daily'
-                ? 'day'
-                : preset === 'weekly'
-                  ? 'week'
-                  : preset === 'monthly'
-                    ? 'month'
-                    : 'year';
-        this.frequency.set(frequency);
-        this.interval.set(1);
-        if (frequency === 'week' && this.selectedWeekdays().length === 0 && this.startDate()) {
-            this.selectedWeekdays.set([isoWeekday(this.startDate())]);
-        }
+        this.ensureWeeklyDefault();
     }
 
     protected setMode(mode: 'fixed' | 'after_completion'): void {
         if (this.blocked()) return;
         this.mode.set(mode);
-        if (mode === 'after_completion') this.preset.set('custom');
-        else if (
-            this.frequency() === 'week' &&
-            this.selectedWeekdays().length === 0 &&
-            this.startDate()
-        ) {
-            this.selectedWeekdays.set([isoWeekday(this.startDate())]);
-        }
+        this.ensureWeeklyDefault();
     }
 
     protected toggleWeekday(day: IsoWeekday): void {
@@ -202,22 +239,22 @@ export class RepeatEditorComponent implements OnInit {
         this.selectedWeekdays.set([...selected].sort((a, b) => a - b));
     }
 
-    protected changeStartDate(value: string): void {
-        this.startDate.set(value);
+    protected changeStartDate(value: Date | null): void {
+        this.startDate.set(value instanceof Date ? (formatLocalDate(value) ?? '') : '');
     }
 
     protected changeFrequency(value: RecurrenceFrequency): void {
         this.frequency.set(value);
-        this.preset.set('custom');
-        if (value === 'week' && this.selectedWeekdays().length === 0 && this.startDate()) {
-            this.selectedWeekdays.set([isoWeekday(this.startDate())]);
-        }
+        this.ensureWeeklyDefault();
     }
 
     protected changeEndEnabled(enabled: boolean): void {
         this.endsOnDate.set(enabled);
-        if (enabled && !this.endDate()) this.endDate.set(this.startDate());
         if (!enabled) this.endDate.set(null);
+    }
+
+    protected changeEndDate(value: Date | null): void {
+        this.endDate.set(value instanceof Date ? formatLocalDate(value) : null);
     }
 
     protected submit(): void {
@@ -248,6 +285,17 @@ export class RepeatEditorComponent implements OnInit {
 
     protected fieldLabel(): string {
         return this.field() === 'due_date' ? 'Due' : 'Planned';
+    }
+
+    private ensureWeeklyDefault(): void {
+        if (
+            this.mode() === 'fixed' &&
+            this.frequency() === 'week' &&
+            this.selectedWeekdays().length === 0 &&
+            this.startDate()
+        ) {
+            this.selectedWeekdays.set([isoWeekday(this.startDate())]);
+        }
     }
 
     private setInitialField(): void {
