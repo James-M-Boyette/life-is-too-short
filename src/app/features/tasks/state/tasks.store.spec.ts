@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TasksStore } from './tasks.store';
 import { AuthStore } from '@/shared/supabase/auth.store';
@@ -60,6 +60,8 @@ describe('TasksStore', () => {
     let select: ReturnType<typeof vi.fn>;
     let rpc: ReturnType<typeof vi.fn>;
     let realtimeEvent: (payload: { eventType: string; new?: Task; old?: Task }) => void;
+
+    afterEach(() => vi.useRealTimers());
 
     beforeEach(() => {
         from = vi.fn();
@@ -304,6 +306,15 @@ describe('TasksStore', () => {
             recurrence_advanced_at: null,
             recurrence_calendar_anchor_date: '2026-12-08',
             generated_from_task_id: null,
+        } as Task;
+    }
+
+    function withOccurrenceDate(task: Task, date: string): Task {
+        return {
+            ...task,
+            planned_date: date,
+            original_scheduled_date: date,
+            original_available_at: `${date}T00:00:00Z`,
         } as Task;
     }
 
@@ -3453,46 +3464,53 @@ describe('TasksStore', () => {
         ['complete', 'pending', 'completed'],
         ['skip', 'pending', 'skipped'],
         ['restore', 'completed', 'pending'],
-    ] as const)('routes recurring %s through its RPC and publishes only its coherent result', async (
-        operation,
-        startingOutcome,
-        finalOutcome,
-    ) => {
-        await authenticateApiOnly();
-        const startingTask = recurringTask(startingOutcome);
-        const snapshotTask = finalOutcome === 'skipped' ? [] : [recurringTask(finalOutcome)];
-        mockCoherentReadOnce([startingTask], 'user-1', recurringMetadata(startingTask));
-        mockOutcomeReceipt(operation);
-        mockCoherentReadOnce(
-            snapshotTask,
-            'user-1',
-            recurringMetadata(startingTask, finalOutcome),
-        );
+    ] as const)(
+        'routes recurring %s through its RPC and publishes only its coherent result',
+        async (operation, startingOutcome, finalOutcome) => {
+            vi.useFakeTimers();
+            vi.setSystemTime(new Date('2026-12-09T12:00:00.000Z'));
+            await authenticateApiOnly();
+            const fixtureDate = getLocalDateString(new Date());
+            const startingTask = withOccurrenceDate(recurringTask(startingOutcome), fixtureDate);
+            const snapshotTask =
+                finalOutcome === 'skipped'
+                    ? []
+                    : [withOccurrenceDate(recurringTask(finalOutcome), fixtureDate)];
+            mockCoherentReadOnce([startingTask], 'user-1', recurringMetadata(startingTask));
+            mockOutcomeReceipt(operation);
+            mockCoherentReadOnce(
+                snapshotTask,
+                'user-1',
+                recurringMetadata(startingTask, finalOutcome),
+            );
 
-        const action =
-            operation === 'skip'
-                ? store.skipRecurringOccurrence(recurringTaskId)
-                : store.toggleDone(
-                      createTask({
-                          id: recurringTaskId,
-                          is_done: startingOutcome === 'completed',
-                      }),
-                  );
-        await action;
-        expect(store.mutating()).toBe(false);
+            const action =
+                operation === 'skip'
+                    ? store.skipRecurringOccurrence(recurringTaskId)
+                    : store.toggleDone(
+                          createTask({
+                              id: recurringTaskId,
+                              is_done: startingOutcome === 'completed',
+                          }),
+                      );
+            await action;
+            expect(store.mutating()).toBe(false);
 
-        const outcomeCall = rpc.mock.calls.find(([name]) => name === `${operation}_recurring_occurrence`);
-        expect(outcomeCall).toBeDefined();
-        expect(outcomeCall?.[1]).toMatchObject({
-            p_task_id: recurringTaskId,
-            p_expected_task_revision: 5,
-            p_expected_series_revision: 4,
-            p_request_id: expect.stringMatching(/^[\da-f-]{36}$/i),
-        });
-        expect(rpc).toHaveBeenCalledTimes(3);
-        if (finalOutcome === 'skipped') expect(store.tasks()).toEqual([]);
-        else expect(store.tasks()[0]).toMatchObject({ recurrence_outcome: finalOutcome });
-    });
+            const outcomeCall = rpc.mock.calls.find(
+                ([name]) => name === `${operation}_recurring_occurrence`,
+            );
+            expect(outcomeCall).toBeDefined();
+            expect(outcomeCall?.[1]).toMatchObject({
+                p_task_id: recurringTaskId,
+                p_expected_task_revision: 5,
+                p_expected_series_revision: 4,
+                p_request_id: expect.stringMatching(/^[\da-f-]{36}$/i),
+            });
+            expect(rpc).toHaveBeenCalledTimes(3);
+            if (finalOutcome === 'skipped') expect(store.tasks()).toEqual([]);
+            else expect(store.tasks()[0]).toMatchObject({ recurrence_outcome: finalOutcome });
+        },
+    );
 
     it('keeps ordinary completion on the task table when recurrence reads are opted in', async () => {
         await authenticateApiOnly();
@@ -3895,20 +3913,18 @@ describe('TasksStore', () => {
     });
 
     it('archives a completion-based Skip and publishes its successor only from the coherent snapshot', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-12-09T12:00:00.000Z'));
         await authenticateApiOnly();
-        const startingTask = completionBasedTask(
-            recurringTaskId,
-            'pending',
-            0,
-            '2026-12-08',
-            5,
-        );
+        const fixtureDate = getLocalDateString(new Date());
+        const successorDate = addLocalDays(fixtureDate, 1);
+        const startingTask = completionBasedTask(recurringTaskId, 'pending', 0, fixtureDate, 5);
         const successorId = '44444444-4444-4444-8444-444444444444';
         const successor = completionBasedTask(
             successorId,
             'pending',
             1,
-            '2026-12-09',
+            successorDate,
             1,
             null,
             recurringTaskId,
@@ -3941,8 +3957,8 @@ describe('TasksStore', () => {
                     rule_id: recurringRuleId,
                     recurrence_index: 0,
                     outcome: 'skipped',
-                    recurrence_advanced_at: '2026-12-08T12:00:01Z',
-                    original_scheduled_date: '2026-12-08',
+                    recurrence_advanced_at: `${fixtureDate}T12:00:01Z`,
+                    original_scheduled_date: fixtureDate,
                 },
                 {
                     task_id: successorId,
@@ -3951,7 +3967,7 @@ describe('TasksStore', () => {
                     recurrence_index: 1,
                     outcome: 'pending',
                     recurrence_advanced_at: null,
-                    original_scheduled_date: '2026-12-09',
+                    original_scheduled_date: successorDate,
                 },
             ],
         };
@@ -3985,8 +4001,11 @@ describe('TasksStore', () => {
     });
 
     it('does not resurrect a skipped occurrence when an older coherent read finishes last', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-12-09T12:00:00.000Z'));
         await authenticateApiOnly();
-        const pendingTask = recurringTask('pending');
+        const fixtureDate = getLocalDateString(new Date());
+        const pendingTask = withOccurrenceDate(recurringTask('pending'), fixtureDate);
         mockCoherentReadOnce([pendingTask], 'user-1', recurringMetadata(pendingTask));
         const outcome = pendingRpc();
         const operation = store.skipRecurringOccurrence(recurringTaskId);
