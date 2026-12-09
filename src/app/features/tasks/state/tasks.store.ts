@@ -8,6 +8,13 @@ import type { TaskPlanningPlacement } from '@/features/tasks/models/task-schedul
 import type { TaskDateField } from '@/features/tasks/models/task-schedule.model';
 import type { Task } from '@/features/tasks/models/tasks.model';
 import type { RecurrenceAwareWorkingSet } from '@/features/tasks/recurrence/recurrence-read.model';
+import type { ProjectedOccurrence } from '@/features/tasks/recurrence/recurrence-read.model';
+import {
+    RecurringMaterializationRpcError,
+    type RecurringMaterializationResult,
+} from '@/features/tasks/recurrence/recurrence-materialization.model';
+import { ensureRecurringOccurrence } from '@/features/tasks/recurrence/recurrence-materialization.queries';
+import { getRecurrenceSlotKey } from '@/features/tasks/recurrence/recurrence-date.util';
 import { readRecurrenceAwareSnapshot } from '@/features/tasks/recurrence/recurrence-read.queries';
 import {
     evaluateFixedOccurrenceProjections,
@@ -76,6 +83,7 @@ import {
     RecurringTaskOperations,
     type CoherentRecurringPublication,
     type PendingRecurringConversionRequest,
+    type PendingRecurringMaterializationRequest,
     type PendingRecurringOutcomeRequest,
     type PendingRecurringRescheduleRequest,
     type PendingRecurringRuleRevisionRequest,
@@ -104,6 +112,13 @@ interface RecurringOutcomeContext {
 
 interface RecurringRescheduleContext extends RecurringOutcomeContext {
     readonly rule: RecurrenceAwareWorkingSet['rules'][number];
+}
+
+interface RecurrenceSlotIdentity {
+    readonly seriesId: string;
+    readonly ruleVersionId: string;
+    readonly slotIndex: number;
+    readonly slotKey: string;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -1601,6 +1616,36 @@ export class TasksStore {
         );
     }
 
+    async materializeRecurringOccurrence(
+        projection: ProjectedOccurrence,
+    ): Promise<RecurringMaterializationResult> {
+        return this.runRecurringMaterializationIntent(projection);
+    }
+
+    async retryRecurringOccurrenceMaterialization(
+        seriesId: string,
+        ruleId: string,
+        slotIndex: number,
+    ): Promise<RecurringMaterializationResult> {
+        const ownerId = this.auth.userId();
+        if (!ownerId) throw new Error('User not authenticated');
+        const key = this.recurringOperations.slotRequestKey(ownerId, seriesId, ruleId, slotIndex);
+        const request =
+            this.recurringOperations.pendingRequest<PendingRecurringMaterializationRequest>(key);
+        if (!request || request.operation !== 'ensure') {
+            throw new Error('There is no unresolved recurring materialization to retry.');
+        }
+        return this.runRecurringMaterializationIntent(
+            {
+                seriesId,
+                ruleVersionId: ruleId,
+                slotIndex,
+                slotKey: getRecurrenceSlotKey(seriesId, ruleId, slotIndex),
+            },
+            request,
+        );
+    }
+
     async pauseRecurringSeries(seriesId: string): Promise<void> {
         await this.runRecurringSeriesStateIntent(seriesId, 'pause');
     }
@@ -1977,17 +2022,19 @@ export class TasksStore {
                 new Error('Recurring series actions require API-only synchronization.'),
             );
         }
-        return this.recurringOperations.runSeriesOperation({
-            ownerId,
-            seriesId,
-            operationLabel,
-            intent,
-            retryRequest,
-            createRequest,
-            executeRequest,
-            isDefinitiveError,
-            affectedTaskIds,
-        });
+        return this.recurringOperations
+            .runSeriesOperation({
+                ownerId,
+                seriesId,
+                operationLabel,
+                intent,
+                retryRequest,
+                createRequest,
+                executeRequest,
+                isDefinitiveError,
+                affectedTaskIds,
+            })
+            .then(() => undefined);
     }
 
     private runRecurringConversionIntent(
@@ -2021,6 +2068,163 @@ export class TasksStore {
             'An unresolved recurring operation exists; retry it explicitly first.',
             'A different recurring operation is already in progress.',
         );
+    }
+
+    private runRecurringMaterializationIntent(
+        identity: RecurrenceSlotIdentity,
+        retryRequest?: PendingRecurringMaterializationRequest,
+    ): Promise<RecurringMaterializationResult> {
+        const ownerId = this.auth.userId();
+        if (!ownerId) return Promise.reject(new Error('User not authenticated'));
+        if (!this.syncConfig.recurrenceReadEnabled) {
+            return Promise.reject(new Error('Recurring occurrence materialization is disabled.'));
+        }
+        if (this.syncConfig.mode !== 'api-only') {
+            return Promise.reject(
+                new Error(
+                    'Recurring occurrence materialization requires API-only synchronization.',
+                ),
+            );
+        }
+
+        let canonicalSlotKey: string;
+        try {
+            canonicalSlotKey = getRecurrenceSlotKey(
+                identity.seriesId,
+                identity.ruleVersionId,
+                identity.slotIndex,
+            );
+        } catch {
+            return Promise.reject(new Error('Invalid recurring projection identity.'));
+        }
+        if (identity.slotKey !== canonicalSlotKey) {
+            return Promise.reject(new Error('Recurring projection identity is inconsistent.'));
+        }
+        if (
+            retryRequest &&
+            (retryRequest.ownerId !== ownerId ||
+                retryRequest.seriesId !== identity.seriesId ||
+                retryRequest.ruleId !== identity.ruleVersionId ||
+                retryRequest.slotIndex !== identity.slotIndex)
+        ) {
+            return Promise.reject(
+                new Error('The recurring materialization retry identity changed.'),
+            );
+        }
+
+        const generation = this.sessionGeneration;
+        const requestKey = this.recurringOperations.slotRequestKey(
+            ownerId,
+            identity.seriesId,
+            identity.ruleVersionId,
+            identity.slotIndex,
+        );
+        const intent = JSON.stringify({ operation: 'ensure', slotKey: canonicalSlotKey });
+        return this.recurringOperations
+            .runSeriesOperation({
+                ownerId,
+                seriesId: identity.seriesId,
+                requestKey,
+                operationLabel: 'occurrence materialization',
+                intent,
+                retryRequest,
+                createRequest: (snapshot, requestOwnerId) => {
+                    this.assertProjectionIsCurrent(snapshot, requestOwnerId, identity);
+                    const series = snapshot.series.find(
+                        (row) => row.id === identity.seriesId && row.user_id === requestOwnerId,
+                    );
+                    if (!series || series.mode !== 'fixed' || series.state !== 'active') {
+                        throw new Error(
+                            'Only a current Active fixed projection can be materialized.',
+                        );
+                    }
+                    const rule = snapshot.rules.find(
+                        (row) =>
+                            row.id === identity.ruleVersionId &&
+                            row.series_id === series.id &&
+                            row.user_id === requestOwnerId,
+                    );
+                    if (!rule || rule.mode !== 'fixed') {
+                        throw new Error(
+                            'The projection rule is missing from the coherent snapshot.',
+                        );
+                    }
+                    return {
+                        ownerId: requestOwnerId,
+                        seriesId: series.id,
+                        ruleId: rule.id,
+                        slotIndex: identity.slotIndex,
+                        requestId: crypto.randomUUID(),
+                        expectedSeriesRevision: series.generation_revision,
+                        operation: 'ensure' as const,
+                        status: 'unresolved' as const,
+                        acknowledgedAfterRefreshId: null,
+                    };
+                },
+                executeRequest: (request) => ensureRecurringOccurrence(this.supabase, request),
+                isDefinitiveError: (error) =>
+                    error instanceof RecurringMaterializationRpcError && !error.outcomeUncertain,
+                affectedTaskIds: (response) => response.affectedTaskIds,
+            })
+            .then((receipt) => {
+                if (generation !== this.sessionGeneration || this.auth.userId() !== ownerId) {
+                    throw new Error('Mutation cancelled: session changed');
+                }
+                const snapshot = this.recurrenceServerSnapshot();
+                if (!snapshot || snapshot.ownerId !== ownerId) {
+                    throw new Error('The materialization snapshot belongs to another account.');
+                }
+                const task = snapshot.tasks.find((row) => row.id === receipt.taskId) as
+                    | RecurringTask
+                    | undefined;
+                const actionable = Boolean(
+                    task &&
+                    task.user_id === ownerId &&
+                    task.recurring_series_id === identity.seriesId &&
+                    task.recurrence_rule_id === identity.ruleVersionId &&
+                    task.recurrence_index === identity.slotIndex &&
+                    task.recurrence_outcome === 'pending' &&
+                    !task.is_done &&
+                    task.completed_at === null,
+                );
+                return {
+                    taskId: receipt.taskId,
+                    slotKey: canonicalSlotKey,
+                    receipt,
+                    published: true as const,
+                    actionable,
+                };
+            });
+    }
+
+    private assertProjectionIsCurrent(
+        snapshot: RecurrenceAwareWorkingSet,
+        ownerId: string,
+        identity: RecurrenceSlotIdentity,
+    ): void {
+        if (
+            snapshot.ownerId !== ownerId ||
+            snapshot.consistency.status !== 'consistent' ||
+            this.recurrenceServerSnapshot() !== snapshot
+        ) {
+            throw new Error('A current owner-scoped recurrence snapshot is required.');
+        }
+        const evaluation = this.fixedOccurrenceProjections();
+        if (
+            !evaluation ||
+            evaluation.status !== 'complete' ||
+            !evaluation.projections.some(
+                (projection) =>
+                    projection.slotKey === identity.slotKey &&
+                    projection.seriesId === identity.seriesId &&
+                    projection.ruleVersionId === identity.ruleVersionId &&
+                    projection.slotIndex === identity.slotIndex,
+            )
+        ) {
+            throw new Error(
+                'This recurring projection is stale or no longer eligible. Refresh and retry.',
+            );
+        }
     }
 
     private assertConversionMatchesSnapshot(

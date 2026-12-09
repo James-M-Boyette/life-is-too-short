@@ -16,6 +16,7 @@ const signature = 'public.convert_task_to_recurring(uuid,uuid,timestamptz,jsonb)
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^(SUPABASE_|PG|DATABASE_URL$|DB_URL$)/i.test(key)));
 const clients = [];
+const materialization = process.argv.includes('--materialization');
 const workingSetRead = process.argv.includes('--working-set-read');
 const completionResume = process.argv.includes('--completion-resume') || workingSetRead;
 const completionEditing = process.argv.includes('--completion-editing') || completionResume;
@@ -67,7 +68,7 @@ try {
     }
     fs.mkdirSync(path.join(work, 'supabase/migrations'), { recursive: true });
     const config = fs.readFileSync(path.join(root, 'supabase/config.toml'), 'utf8')
-        .replace('project_id = "life-is-too-short"', `project_id = "${project}"`)
+        .replace(/project_id\s*=\s*"[^"]+"/, `project_id = "${project}"`)
         .replace(/543(\d\d)/g, '583$1').replace('sql_paths = ["./seed.sql"]', 'sql_paths = []');
     assert(config.includes(`project_id = "${project}"`));
     fs.writeFileSync(path.join(work, 'supabase/config.toml'), config);
@@ -200,6 +201,37 @@ try {
             assert.equal(sql(`SELECT NOT has_function_privilege('${role}','public.read_recurring_task_working_set(date,date,uuid,integer)','EXECUTE')`),'t');
         }
     }
+    if (materialization) {
+        if (!workingSetRead) {
+            const prerequisites=[
+                '20261203020000_add_recurring_task_outcomes.sql',
+                '20261203030000_add_recurring_task_rescheduling.sql',
+                '20261203040000_add_recurring_task_reconciliation.sql',
+                '20261203050000_add_recurring_series_state.sql',
+                '20261203060000_add_fixed_recurring_rule_revision.sql',
+                '20261203070000_reconcile_closed_recurring_windows.sql',
+                '20261203080000_add_fixed_recurring_series_resume.sql',
+                '20261203090000_add_completion_recurring_rule_revision.sql',
+                '20261207000000_add_completion_recurring_series_resume.sql',
+                '20261207010000_add_recurring_working_set_read.sql',
+            ];
+            for (const name of prerequisites) {
+                const bytes=fs.readFileSync(path.join(root,'supabase/migrations',name));
+                fs.writeFileSync(path.join(work,'supabase/migrations',name),bytes);
+                assert(bytes.equals(fs.readFileSync(path.join(work,'supabase/migrations',name))));
+                localCli(['migration','up','--local']);
+            }
+        }
+        const migration='20261208000000_add_exact_recurring_occurrence_materialization.sql';
+        const bytes=fs.readFileSync(path.join(root,'supabase/migrations',migration));
+        fs.writeFileSync(path.join(work,'supabase/migrations',migration),bytes);
+        assert(bytes.equals(fs.readFileSync(path.join(work,'supabase/migrations',migration))));
+        localCli(['migration','up','--local']);
+        for (const role of ['anon','authenticated','service_role']) {
+            assert.equal(sql(`SELECT NOT has_function_privilege('${role}','public.ensure_recurring_occurrence(uuid,uuid,bigint,uuid,bigint)','EXECUTE')`),'t');
+        }
+        assert.equal(sql("SELECT NOT has_any_column_privilege('recurrence_materializer','public.tasks','UPDATE') AND NOT has_column_privilege('recurrence_materializer','public.tasks','title','SELECT') AND NOT pg_has_role('postgres','recurrence_materializer','SET')"),'t');
+    }
     assert.equal(sql(`SELECT NOT has_function_privilege('authenticated','${signature}','EXECUTE')`), 't');
     console.log(`PASS: actual local Supabase migration chain on PostgreSQL ${sql('SHOW server_version')}, native Auth restrictions and closed RPC`);
     const client = () => {
@@ -215,6 +247,12 @@ try {
     }), 'synthetic signup');
     const authA = await signup(a), authB = await signup(b);
     assert(authA.session && authB.session, 'Disposable Auth must issue local sessions');
+    if (materialization) {
+        const disabled=await a.rpc('ensure_recurring_occurrence',{p_series_id:randomUUID(),p_rule_id:randomUUID(),
+            p_slot_index:1,p_request_id:randomUUID(),p_expected_series_revision:1});
+        assert(disabled.error && ['42501','PGRST202'].includes(disabled.error.code),
+            'Native API must deny exact-slot execution before disposable grant');
+    }
     const task = ok(await a.from('tasks').insert({ user_id: authA.user.id,
         title: 'Conversion smoke', planned_date: '2040-01-31', due_date: '2040-02-09',
     }).select().single(), 'ordinary insert');
@@ -283,6 +321,12 @@ try {
             GRANT EXECUTE ON FUNCTION public.resume_completion_recurring_series(uuid,uuid,bigint,uuid,date,jsonb) TO authenticated;
             RESET ROLE; REVOKE recurrence_completion_resumer FROM postgres; NOTIFY pgrst,'reload schema'; COMMIT;`);
     }
+    if (materialization) {
+        sql(`BEGIN; GRANT recurrence_materializer TO postgres WITH SET TRUE,INHERIT FALSE;
+            SET LOCAL ROLE recurrence_materializer;
+            GRANT EXECUTE ON FUNCTION public.ensure_recurring_occurrence(uuid,uuid,bigint,uuid,bigint) TO authenticated;
+            RESET ROLE; REVOKE recurrence_materializer FROM postgres; NOTIFY pgrst,'reload schema'; COMMIT;`);
+    }
     const deadline = Date.now() + 10000;
     let visible = false;
     while (Date.now() < deadline && !visible) {
@@ -290,7 +334,7 @@ try {
             apikey: status.ANON_KEY, Authorization: `Bearer ${authA.session.access_token}`,
         }, signal: AbortSignal.timeout(5000) });
         const schema = await response.json();
-        visible = Boolean(schema.paths?.['/rpc/convert_task_to_recurring']) && (!outcomes || Boolean(schema.paths?.['/rpc/restore_recurring_occurrence'])) && (!rescheduling || Boolean(schema.paths?.['/rpc/reschedule_recurring_occurrence'])) && (!reconciliation || Boolean(schema.paths?.['/rpc/catch_up_recurring_tasks'])) && (!seriesState || Boolean(schema.paths?.['/rpc/pause_recurring_series']) && Boolean(schema.paths?.['/rpc/end_recurring_series'])) && (!ruleEditing || Boolean(schema.paths?.['/rpc/revise_recurring_rule'])) && (!fixedResume || Boolean(schema.paths?.['/rpc/resume_recurring_series'])) && (!completionEditing || Boolean(schema.paths?.['/rpc/revise_completion_recurring_rule'])) && (!completionResume || Boolean(schema.paths?.['/rpc/resume_completion_recurring_series']));
+        visible = Boolean(schema.paths?.['/rpc/convert_task_to_recurring']) && (!outcomes || Boolean(schema.paths?.['/rpc/restore_recurring_occurrence'])) && (!rescheduling || Boolean(schema.paths?.['/rpc/reschedule_recurring_occurrence'])) && (!reconciliation || Boolean(schema.paths?.['/rpc/catch_up_recurring_tasks'])) && (!seriesState || Boolean(schema.paths?.['/rpc/pause_recurring_series']) && Boolean(schema.paths?.['/rpc/end_recurring_series'])) && (!ruleEditing || Boolean(schema.paths?.['/rpc/revise_recurring_rule'])) && (!fixedResume || Boolean(schema.paths?.['/rpc/resume_recurring_series'])) && (!completionEditing || Boolean(schema.paths?.['/rpc/revise_completion_recurring_rule'])) && (!completionResume || Boolean(schema.paths?.['/rpc/resume_completion_recurring_series'])) && (!materialization || Boolean(schema.paths?.['/rpc/ensure_recurring_occurrence']));
         if (!visible) await new Promise(resolve => setTimeout(resolve, 50));
     }
     assert(visible, 'Observable local PostgREST schema reload timed out');
@@ -309,6 +353,53 @@ try {
         'Direct recurring completion must fail');
     assert.equal(ok(await b.from('tasks').select('id').eq('id', task.id), 'cross-owner read').length, 0);
     console.log('PASS: real GoTrue sessions, PostgREST conversion/retry, owner isolation and direct-write denial');
+    if (materialization) {
+        const today=sql("SELECT (clock_timestamp() AT TIME ZONE 'UTC')::date::text");
+        const sid=randomUUID(),rid=randomUUID(),root=randomUUID();
+        sql(`BEGIN;
+            INSERT INTO public.recurring_series(id,user_id,mode,template_title,template_description,current_rule_id,generation_revision,last_generated_rule_id,last_generated_index)
+                VALUES('${sid}','${authA.user.id}','fixed','Native ensure fixture','**native**','${rid}',4,'${rid}',0);
+            INSERT INTO public.recurring_rule_versions(id,user_id,series_id,version_no,mode,frequency,interval,anchor_date,date_field,timezone,unfinished_policy,generation_from)
+                VALUES('${rid}','${authA.user.id}','${sid}',1,'fixed','day',1,'${today}','planned_date','UTC','keep','${today}T00:00:00Z');
+            INSERT INTO public.tasks(id,user_id,title,planned_date,project_position,planned_position,recurring_series_id,recurrence_rule_id,recurrence_index,
+                original_scheduled_date,original_available_at,recurrence_policy,keep_outstanding_override,recurrence_outcome,recurrence_revision,recurrence_calendar_anchor_date,status,is_done)
+                VALUES('${root}','${authA.user.id}','Native root','${today}',1024,1024,'${sid}','${rid}',0,'${today}',
+                    recurrence_private.resolve_boundary('${today}','UTC'),'keep',false,'pending',1,'${today}','todo',false);
+            COMMIT;`);
+        const request=randomUUID(),input={p_series_id:sid,p_rule_id:rid,p_slot_index:1,p_request_id:request,p_expected_series_revision:4};
+        const ensured=ok(await a.rpc('ensure_recurring_occurrence',input),'exact selected slot ensure');
+        const retry=ok(await a.rpc('ensure_recurring_occurrence',input),'exact selected slot receipt replay');
+        assert.equal(ensured.resolution,'created'); assert.equal(ensured.affected_task_ids[0],ensured.task_id);
+        assert.equal(retry.receipt_replayed,true); assert.equal(retry.task_id,ensured.task_id);
+        const persisted=ok(await a.from('tasks').select().eq('id',ensured.task_id).single(),'materialized task read');
+        assert.equal(persisted.planned_date,sql(`SELECT ('${today}'::date+1)::text`));
+        assert.equal(persisted.recurrence_index,1); assert.equal(persisted.recurrence_outcome,'pending');
+        sql(`INSERT INTO recurrence_private.reconciliation_turns(series_id,user_id,last_attempt,boundary_blocked_at)
+            VALUES('${sid}','${authA.user.id}',clock_timestamp(),clock_timestamp())`);
+        assert.equal((await a.rpc('ensure_recurring_occurrence',{...input,p_slot_index:2,p_request_id:randomUUID(),p_expected_series_revision:5})).error?.code,'55000',
+            'A quarantined series must reject fresh slot creation');
+        const existing=ok(await a.rpc('ensure_recurring_occurrence',{...input,p_request_id:randomUUID(),p_expected_series_revision:4}),
+            'existing slot lookup while quarantined');
+        assert.equal(existing.resolution,'existing_slot'); assert.equal(existing.task_id,ensured.task_id);
+        assert.equal(ok(await a.rpc('ensure_recurring_occurrence',input),'receipt replay while quarantined').receipt_replayed,true);
+
+        const dueSeries=randomUUID(),dueRule=randomUUID();
+        sql(`BEGIN;
+            INSERT INTO public.recurring_series(id,user_id,mode,template_title,current_rule_id,generation_revision)
+            VALUES('${dueSeries}','${authA.user.id}','fixed','Native Due fixture','${dueRule}',4);
+            INSERT INTO public.recurring_rule_versions(id,user_id,series_id,version_no,mode,frequency,interval,anchor_date,
+                date_field,timezone,unfinished_policy,generation_from)
+            VALUES('${dueRule}','${authA.user.id}','${dueSeries}',2,'fixed','day',1,'${today}','due_date','UTC','keep','${today}T00:00:00Z');
+            COMMIT;`);
+        const due=ok(await a.rpc('ensure_recurring_occurrence',{p_series_id:dueSeries,p_rule_id:dueRule,p_slot_index:0,
+            p_request_id:randomUUID(),p_expected_series_revision:4}),'Due-field materialization');
+        const dueTask=ok(await a.from('tasks').select('planned_date,due_date').eq('id',due.task_id).single(),'Due-field task read');
+        assert.equal(dueTask.planned_date,null); assert.equal(dueTask.due_date,today);
+        assert.equal((await b.rpc('ensure_recurring_occurrence',{...input,p_request_id:randomUUID()})).error?.code,'42501');
+        assert((await anon.rpc('ensure_recurring_occurrence',input)).error);
+        assert.equal(sql(`SELECT count(*) FROM public.tasks WHERE recurring_series_id='${sid}' AND recurrence_rule_id='${rid}' AND recurrence_index=1`),'1');
+        console.log('PASS: disposable native GoTrue/PostgREST materialization, canonical task UUID, receipt replay, owner isolation and anonymous denial');
+    }
     if (rescheduling) {
         const seriesBefore=ok(await a.from('recurring_series').select().eq('id',converted.series_id).single(),'series before scheduling');
         const input={p_task_id:task.id,p_request_id:randomUUID(),p_expected_task_revision:canonical.recurrence_revision,
