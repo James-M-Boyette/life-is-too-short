@@ -143,7 +143,51 @@ export class TaskListComponent {
 
     protected materializedActionFor(task: Task): MaterializedTaskAction | null {
         const action = this.materializedTaskAction();
-        return action?.taskId === task.id ? action : null;
+        const snapshot = this.recurrenceSnapshot();
+        const authoritative = snapshot?.tasks.find((candidate) => candidate.id === task.id);
+        const context = this.recurrenceContextFor(task);
+        const recurring = task as Partial<{
+            recurring_series_id: string;
+            recurrence_rule_id: string;
+            recurrence_index: number;
+            original_scheduled_date: string;
+            recurrence_outcome: string;
+        }>;
+        if (
+            !action ||
+            action.taskId !== task.id ||
+            !this.recurrenceEnabled() ||
+            this.disabled() ||
+            !snapshot ||
+            snapshot.consistency.status !== 'consistent' ||
+            snapshot.ownerId !== task.user_id ||
+            !authoritative ||
+            authoritative.user_id !== task.user_id ||
+            !context ||
+            context.series.id !== action.seriesId ||
+            context.originRule?.id !== action.ruleVersionId ||
+            recurring.recurring_series_id !== action.seriesId ||
+            recurring.recurrence_rule_id !== action.ruleVersionId ||
+            recurring.recurrence_index !== action.slotIndex ||
+            recurring.original_scheduled_date !== action.originalScheduledDate ||
+            recurring.recurrence_outcome !== 'pending' ||
+            task.is_done ||
+            task.status === 'done' ||
+            task.completed_at !== null
+        )
+            return null;
+
+        const serverTask = authoritative as Partial<typeof recurring>;
+        return serverTask.recurring_series_id === action.seriesId &&
+            serverTask.recurrence_rule_id === action.ruleVersionId &&
+            serverTask.recurrence_index === action.slotIndex &&
+            serverTask.original_scheduled_date === action.originalScheduledDate &&
+            serverTask.recurrence_outcome === 'pending' &&
+            !authoritative.is_done &&
+            authoritative.status !== 'done' &&
+            authoritative.completed_at === null
+            ? action
+            : null;
     }
 
     protected seriesCanBeManaged(projection: ProjectedOccurrence): boolean {

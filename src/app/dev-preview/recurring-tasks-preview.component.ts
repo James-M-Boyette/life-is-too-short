@@ -319,6 +319,12 @@ export class RecurringTasksPreviewComponent {
             this.materializedAction.set({
                 requestId: crypto.randomUUID(),
                 taskId: task.id,
+                seriesId: projection.seriesId,
+                ruleVersionId: projection.ruleVersionId,
+                slotIndex: projection.slotIndex,
+                originalScheduledDate: projection.originalScheduledDate,
+                sessionGeneration: 0,
+                route: '/ui-preview',
                 action: request.action,
                 dateField: projection.dateField,
             });

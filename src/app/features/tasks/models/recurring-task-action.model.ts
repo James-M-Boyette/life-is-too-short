@@ -40,6 +40,9 @@ export type RecurringTaskRecovery =
           readonly taskId: string;
           readonly operation: RecurringTaskRecoveryOperation;
           readonly status: 'unresolved' | 'acknowledged';
+          readonly taskTitle?: string | null;
+          readonly seriesTitle?: string | null;
+          readonly nominalDate?: string | null;
       }
     | {
           readonly kind: 'materialization';
@@ -47,12 +50,15 @@ export type RecurringTaskRecovery =
           readonly ruleId: string;
           readonly slotIndex: number;
           readonly status: 'unresolved' | 'acknowledged';
+          readonly seriesTitle?: string | null;
+          readonly nominalDate?: string | null;
       }
     | {
           readonly kind: 'series';
           readonly seriesId: string;
           readonly operation: 'state' | 'revision' | 'resume';
           readonly status: 'unresolved' | 'acknowledged';
+          readonly seriesTitle?: string | null;
       };
 
 export interface RecurringTaskActionContext {
@@ -61,7 +67,12 @@ export interface RecurringTaskActionContext {
     readonly originRule: RecurringRuleVersion | null;
 }
 
-export type ProjectedOccurrenceAction = 'complete' | 'skip' | 'edit' | 'reschedule';
+export type ProjectedOccurrenceAction =
+    | 'complete'
+    | 'skip'
+    | 'edit'
+    | 'move-project'
+    | 'reschedule';
 
 export interface ProjectedOccurrenceActionRequest {
     readonly projection: ProjectedOccurrence;
@@ -75,9 +86,23 @@ export interface ProjectedSeriesActionRequest {
     readonly trigger: HTMLButtonElement;
 }
 
+export type RecurringSeriesManagementAction = 'edit' | 'pause' | 'resume' | 'end';
+
+export interface RecurringSeriesManagementRequest {
+    readonly seriesId: string;
+    readonly action: RecurringSeriesManagementAction;
+    readonly trigger: HTMLButtonElement;
+}
+
 export interface MaterializedTaskAction {
     readonly requestId: string;
     readonly taskId: string;
-    readonly action: 'edit' | 'reschedule';
+    readonly seriesId: string;
+    readonly ruleVersionId: string;
+    readonly slotIndex: number;
+    readonly originalScheduledDate: string;
+    readonly sessionGeneration: number;
+    readonly route: string;
+    readonly action: 'edit' | 'move-project' | 'reschedule';
     readonly dateField: TaskDateField;
 }

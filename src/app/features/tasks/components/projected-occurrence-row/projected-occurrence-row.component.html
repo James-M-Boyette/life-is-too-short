@@ -1,9 +1,25 @@
 <li class="projected-row">
-    <div class="projected-row__content">
-        <span class="projected-row__title">{{ projection().title }}</span>
+    <button
+        type="button"
+        class="complete-toggle"
+        [disabled]="disabled()"
+        [attr.aria-label]="'Mark ' + projection().title + ' done'"
+        aria-pressed="false"
+        (click)="requestAction('complete', $event)">
+        <span class="sr-only">Not completed</span>
+    </button>
+
+    <div class="projected-row__main">
+        <button
+            type="button"
+            class="title-btn"
+            [disabled]="disabled()"
+            (click)="requestAction('edit', $event)">
+            {{ projection().title }}
+        </button>
         <span class="projected-row__meta">
             <tabler-icon
-                [icon]="repeatIcon"
+                [icon]="icons.repeat"
                 [size]="14"
                 [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
             <span
@@ -17,56 +33,61 @@
         </span>
     </div>
 
-    <div class="projected-row__actions" aria-label="Projected occurrence actions">
+    <div class="projected-row__actions">
         <button
+            #scheduleButton
             pButton
             type="button"
-            [text]="true"
+            class="task-action-btn schedule-task-btn"
+            pTooltip="Reschedule occurrence"
+            tooltipPosition="bottom"
+            aria-label="Reschedule occurrence"
+            aria-haspopup="dialog"
             [disabled]="disabled()"
-            (click)="requestAction('complete', $event)"
-            >Complete</button
-        >
+            (click)="requestAction('reschedule', $event)">
+            <tabler-icon
+                [icon]="icons.calendarClock"
+                [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+        </button>
         <button
+            #menuButton
             pButton
-            type="button"
             [text]="true"
-            [disabled]="disabled()"
-            (click)="requestAction('skip', $event)"
-            >Skip</button
-        >
-        <button
-            pButton
             type="button"
-            [text]="true"
+            class="task-action-btn more-actions-btn"
+            pTooltip="More actions"
+            tooltipPosition="bottom"
+            [attr.aria-label]="'More actions for ' + projection().title"
+            aria-haspopup="menu"
+            [attr.aria-controls]="'projected-actions-' + projection().slotKey"
+            [attr.aria-expanded]="!!actionsMenu()?.visible"
             [disabled]="disabled()"
-            (click)="requestAction('edit', $event)"
-            >Edit</button
-        >
-        <button
-            pButton
-            type="button"
-            [text]="true"
-            [disabled]="disabled()"
-            (click)="requestAction('reschedule', $event)"
-            >Reschedule</button
-        >
-        @if (canManageSeries()) {
-            <button
-                pButton
-                type="button"
-                [text]="true"
-                [disabled]="disabled()"
-                (click)="requestSeriesAction('pause', $event)"
-                >Pause repetition</button
-            >
-            <button
-                pButton
-                type="button"
-                [text]="true"
-                [disabled]="disabled()"
-                (click)="requestSeriesAction('end', $event)"
-                >End repetition</button
-            >
-        }
+            (click)="openActions($event)"
+            (keydown.arrowdown)="openActionsWithKeyboard($event)">
+            <tabler-icon
+                [icon]="icons.dots"
+                [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+        </button>
+        <p-menu
+            #actionsMenuRef
+            [id]="'projected-actions-' + projection().slotKey"
+            [model]="menuItems()"
+            [popup]="true"
+            appendTo="body"
+            [ariaLabel]="'Actions for ' + projection().title"
+            (onHide)="onMenuHide()">
+            <ng-template #item let-item>
+                <a class="p-menu-item-link" tabindex="-1">
+                    @if (item.tablerIcon; as icon) {
+                        <tabler-icon
+                            class="p-menu-item-icon"
+                            [icon]="icon"
+                            [size]="18"
+                            [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+                    }
+                    <span class="p-menu-item-label">{{ item.label }}</span>
+                </a>
+            </ng-template>
+        </p-menu>
     </div>
 </li>

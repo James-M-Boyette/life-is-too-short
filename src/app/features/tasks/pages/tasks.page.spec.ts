@@ -54,7 +54,9 @@ describe('TasksPage', () => {
     const updateTaskPosition = vi.fn();
     const updateContent = vi.fn();
     const toggleDone = vi.fn(); const updateProject = vi.fn(); const remove = vi.fn();
+    const completeRecurringOccurrence = vi.fn();
     const refreshTasks = vi.fn();
+    const refreshRecurringManagementPage = vi.fn();
     const calendarDay = signal('2026-11-05');
     const loading = signal(false);
     const storeError = signal<string | null>(null);
@@ -87,6 +89,8 @@ describe('TasksPage', () => {
         calendarDay.set('2026-11-05');
         storeError.set(null); syncError.set(null); loading.set(false);
         refreshTasks.mockReset().mockImplementation(async () => { storeError.set(null); });
+        refreshRecurringManagementPage.mockReset().mockResolvedValue(true);
+        completeRecurringOccurrence.mockReset().mockResolvedValue(undefined);
         for (const operation of [toggleDone, updateProject, remove]) operation.mockReset().mockResolvedValue(undefined);
         viewport.next({ matches: false, breakpoints: {} });
         projects.set([]);
@@ -152,9 +156,10 @@ describe('TasksPage', () => {
                 { provide: CalendarClockService, useValue: { today: calendarDay } },
                 { provide: TASK_SYNC_CONFIG, useValue: syncConfig },
                 { provide: TasksStore, useValue: {
-                    tasks, updatePlannedDate, updateDueDate, updateTaskPosition, updateContent, toggleDone, updateProject, remove, refreshTasks, mutating, error: storeError, loading,
+                    tasks, updatePlannedDate, updateDueDate, updateTaskPosition, updateContent, toggleDone, updateProject, remove, refreshTasks, refreshRecurringManagementPage, mutating, error: storeError, loading,
                     convertTaskToRecurring, retryRecurringTaskConversion, hasPendingRecurringTaskConversion,
                     skipRecurringOccurrence, pauseRecurringSeries, endRecurringSeries,
+                    completeRecurringOccurrence,
                     confirmRecurringOccurrenceKeep,
                     reviseFixedRecurringRule, reviseCompletionRecurringRule,
                     resumeFixedRecurringSeries, resumeCompletionRecurringSeries,
@@ -393,8 +398,10 @@ describe('TasksPage', () => {
                 ruleId: 'rule-1',
                 slotIndex: 4,
                 status: 'unresolved',
+                seriesTitle: 'Clean garage',
+                nominalDate: '2026-12-11',
             },
-            { kind: 'series', seriesId: 'headless-series', operation: 'resume', status: 'acknowledged' },
+            { kind: 'series', seriesId: 'headless-series', operation: 'resume', status: 'acknowledged', seriesTitle: 'Annual review' },
         ]);
         mutating.set(true);
         fixture.detectChanges();
@@ -402,8 +409,11 @@ describe('TasksPage', () => {
         fixture.detectChanges();
 
         const panel = fixture.nativeElement.querySelector('[aria-label="Pending recurring task changes"]');
-        expect(panel.textContent).toContain('slot 5');
-        expect(panel.textContent).toContain('headless-series');
+        expect(panel.textContent).toContain('Clean garage');
+        expect(panel.textContent).toContain('December 11, 2026');
+        expect(panel.textContent).toContain('Annual review');
+        expect(panel.textContent).not.toContain('slot 5');
+        expect(panel.textContent).not.toContain('headless-series');
         expect(panel.textContent).toContain('server acknowledged this change');
         const buttons = panel.querySelectorAll('p-button button');
         buttons[0].click();
@@ -453,12 +463,13 @@ describe('TasksPage', () => {
             return { taskId: persisted.id, slotKey: projection.slotKey, published: true, actionable: true } as never;
         });
         fixture.detectChanges();
-        fixture.nativeElement.querySelector('.projected-row__actions button').click();
+        fixture.nativeElement.querySelector('.projected-row .complete-toggle').click();
         await fixture.whenStable();
         fixture.detectChanges();
 
         expect(materializeRecurringOccurrence).toHaveBeenCalledExactlyOnceWith(projection);
-        expect(toggleDone).toHaveBeenCalledExactlyOnceWith(persisted);
+        expect(completeRecurringOccurrence).toHaveBeenCalledExactlyOnceWith(persisted.id);
+        expect(toggleDone).not.toHaveBeenCalled();
         expect(fixture.nativeElement.querySelectorAll('app-projected-occurrence-row')).toHaveLength(0);
     });
 
@@ -1499,9 +1510,8 @@ describe('TasksPage', () => {
         const recovery = fixture.nativeElement.querySelector(
             '[aria-label="Pending recurring task changes"]',
         );
-        expect(recovery.textContent).toContain(
-            'occurrence that is no longer in the current task list',
-        );
+        expect(recovery.textContent).toContain('original task or occurrence');
+        expect(recovery.textContent).not.toContain('archived-occurrence');
         const retry = recovery.querySelector('button') as HTMLButtonElement;
         expect(retry.textContent).toContain('Retry original change');
         retry.click();
@@ -1679,6 +1689,77 @@ describe('TasksPage', () => {
             advancingTaskId: null,
             requireSameHead: true,
         }));
+    });
+
+    it('keeps a paused headless series discoverable and pages the bounded management contract', async () => {
+        syncConfig.recurrenceReadEnabled = true;
+        setRecurringSnapshot('fixed', 'paused');
+        tasks.set([]);
+        const current = recurrenceServerSnapshot()!;
+        const series = { ...current.series[0], template_title: 'Quarterly garage check' };
+        recurrenceServerSnapshot.set({
+            ...current,
+            tasks: [],
+            series: [],
+            rules: [],
+            managementPage: {
+                series: [series],
+                currentRuleVersions: current.rules,
+                pageSize: 50,
+                hasMore: true,
+                nextCursor: 'series-1',
+            },
+        });
+        expect(component['recurrenceEnabled']).toBe(true);
+        expect(component['recurringManagementPage']()).toBeTruthy();
+        fixture.detectChanges();
+
+        const manager = fixture.nativeElement.querySelector('app-recurring-series-management') as HTMLElement;
+        expect(manager).toBeTruthy();
+        expect(manager.textContent).toContain('Quarterly garage check');
+        expect(manager.textContent).toContain('More schedules are available');
+        manager.querySelector('.series-management__menu-button')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        await fixture.whenStable();
+        (Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"] a')).find((item) =>
+            item.textContent?.includes('Resume repetition'),
+        ) as HTMLElement).click();
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('app-repeat-editor')).toBeTruthy();
+        expect(fixture.nativeElement.textContent).toContain('Quarterly garage check');
+        fixture.nativeElement.querySelector('.repeat-editor__button:not(.repeat-editor__button--primary)').click();
+        fixture.detectChanges();
+
+        Array.from(manager.querySelectorAll('button')).find((button: HTMLButtonElement) => button.textContent?.includes('Next'))!.click();
+        await fixture.whenStable();
+        expect(refreshRecurringManagementPage).toHaveBeenCalledExactlyOnceWith('series-1');
+        expect(manager.textContent).toContain('Page 2');
+        Array.from(manager.querySelectorAll('button')).find((button: HTMLButtonElement) => button.textContent?.includes('Previous'))!.click();
+        await fixture.whenStable();
+        expect(refreshRecurringManagementPage).toHaveBeenLastCalledWith(null);
+        expect(manager.textContent).toContain('Page 1');
+    });
+
+    it('invalidates pending materialized action handoffs on route, session, and page destruction', async () => {
+        const handoff = {
+            requestId: 'handoff-1', taskId: 'materialized', seriesId: 'series-1',
+            ruleVersionId: 'rule-1', slotIndex: 1, originalScheduledDate: '2026-11-05',
+            sessionGeneration: 0, route: '/', action: 'edit' as const, dateField: 'planned_date' as const,
+        };
+        const router = fixture.debugElement.injector.get(Router);
+        component['materializedTaskAction'].set(handoff);
+        await router.navigateByUrl('/tasks/inbox').catch(() => false);
+        fixture.detectChanges();
+        expect(component['materializedTaskAction']()).toBeNull();
+
+        component['materializedTaskAction'].set({ ...handoff, route: router.url });
+        sessionGeneration.set(1);
+        fixture.detectChanges();
+        expect(component['materializedTaskAction']()).toBeNull();
+
+        sessionGeneration.set(0);
+        component['materializedTaskAction'].set(handoff);
+        fixture.destroy();
+        expect(component['materializedTaskAction']()).toBeNull();
     });
 
     it('uses the existing explicit Keep confirmation for recurring scheduling', async () => {

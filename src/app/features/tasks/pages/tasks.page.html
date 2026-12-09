@@ -78,6 +78,26 @@
         </div>
     }
 
+    @if (materializedActionTarget(); as task) {
+        <section class="materialized-action-target" aria-label="Materialized occurrence">
+            <p>This occurrence is outside the current task group. Continue with it here.</p>
+            <app-task-row
+                [task]="task"
+                [projects]="projectsStore.projectTree()"
+                [disabled]="tasksStore.mutating()"
+                [recurrenceEnabled]="recurrenceEnabled"
+                [recurrenceActionContext]="materializedActionContext()"
+                [hasPendingSeriesOperation]="hasPendingSeriesOperation"
+                [materializedAction]="materializedTaskAction()"
+                (scheduleRequested)="openSchedule($event)"
+                (toggleDone)="toggleTask($event)"
+                (projectChange)="changeTaskProject($event)"
+                (recurringActionRequested)="requestRecurringAction($event)"
+                (materializedActionHandled)="clearMaterializedTaskAction($event)"
+                (contentSaved)="saveContent($event)" />
+        </section>
+    }
+
     @if (pendingTaskRecoveries().length > 0) {
         <section aria-label="Pending recurring task changes">
             <h2>Pending recurring task changes</h2>
@@ -211,7 +231,7 @@
                     [projections]="todayProjections()"
                     [projectionGroups]="todayProjectionGroups()"
                     [projectionStatus]="projectionStatus()"
-                    [materializedTaskAction]="materializedTaskAction()"
+                    [materializedTaskAction]="activeMaterializedTaskAction()"
                     [groups]="todayTaskGroups()"
                     [planningTransition]="{
                         sourceGroupId: 'due-today-unplanned',
@@ -420,7 +440,7 @@
                         [tasks]="day.tasks"
                         [projections]="day.projections"
                         [projectionStatus]="projectionStatus()"
-                        [materializedTaskAction]="materializedTaskAction()"
+                        [materializedTaskAction]="activeMaterializedTaskAction()"
                         [projects]="projectsStore.projectTree()"
                         [contentFeedback]="contentFeedback()"
                         [disabled]="tasksStore.mutating()"
@@ -566,6 +586,24 @@
     </section>
 </section>
 
+@if (recurringManagementPage(); as managementPage) {
+    <app-recurring-series-management
+        [page]="managementPage"
+        [pageNumber]="seriesPageIndex() + 1"
+        [previousAvailable]="seriesPageIndex() > 0"
+        [busy]="tasksStore.mutating() || seriesPageLoading()"
+        [hasPendingOperation]="hasPendingSeriesOperation"
+        (actionRequested)="requestManagedSeriesAction($event)"
+        (nextPageRequested)="nextRecurringSeriesPage()"
+        (previousPageRequested)="previousRecurringSeriesPage()" />
+    @if (seriesPageLoading()) {
+        <p role="status">Loading more repetition schedules…</p>
+    }
+    @if (seriesPageError(); as pageError) {
+        <p role="alert">{{ pageError }}</p>
+    }
+}
+
 @if (activeRepeatTask(); as task) {
     <app-repeat-editor
         [task]="task"
@@ -583,6 +621,7 @@
 @if (activeManagement(); as management) {
     <app-repeat-editor
         [task]="management.task"
+        [taskTitle]="management.taskTitle"
         [today]="calendarClock.today()"
         [managementMode]="management.context.action === 'resume' ? 'resume' : 'revise'"
         [initialRule]="management.rule"

@@ -149,6 +149,7 @@ export class TasksStore {
     private readonly taskRevisions = new Map<string, number>();
     private sessionGeneration = 0;
     private latestRefreshRequest = 0;
+    private recurringManagementCursor: string | null = null;
     /** Identity of the last fully applied snapshot, used to retire acknowledged requests safely. */
     private latestPublishedSnapshot: CoherentRecurringPublication | null = null;
     readonly error = signal<string | null>(null); // Did fetching or mutating fail?
@@ -312,6 +313,7 @@ export class TasksStore {
 
             // Invalidate requests started under the previous session.
             this.sessionGeneration++;
+            this.recurringManagementCursor = null;
             this.recurringOperations.resetForSession(this.sessionGeneration);
 
             this.taskMutationQueues.clear();
@@ -619,12 +621,23 @@ export class TasksStore {
     }
 
     async refreshTasks(): Promise<boolean> {
+        return this.refreshTasksAtManagementCursor(this.recurringManagementCursor);
+    }
+
+    async refreshRecurringManagementPage(after: string | null): Promise<boolean> {
+        if (!this.syncConfig.recurrenceReadEnabled || this.syncConfig.mode !== 'api-only') {
+            throw new Error('Recurring series management requires the API-only recurrence reader.');
+        }
+        return this.refreshTasksAtManagementCursor(after);
+    }
+
+    private async refreshTasksAtManagementCursor(after: string | null): Promise<boolean> {
         this.backgroundAbort?.abort(new Error('Task synchronization superseded by manual refresh'));
         const generation = this.sessionGeneration;
         const userId = this.auth.userId();
         const controller = new AbortController();
         const timeoutMessage = 'Task refresh timed out. Check your connection and try again.';
-        const snapshot = this.refreshSnapshot(false, controller.signal);
+        const snapshot = this.refreshSnapshot(false, controller.signal, after);
         const request = this.latestRefreshRequest;
         try {
             const result = await this.withSnapshotDeadline(snapshot, controller, timeoutMessage);
@@ -672,6 +685,7 @@ export class TasksStore {
     private async refreshSnapshot(
         background: boolean,
         signal: AbortSignal,
+        managementAfter: string | null = this.recurringManagementCursor,
     ): Promise<{ applied: boolean; protected: boolean }> {
         const generationAtStart = this.sessionGeneration;
         const userIdAtStart = this.auth.userId();
@@ -718,6 +732,7 @@ export class TasksStore {
                     userIdAtStart,
                     {
                         projectionHorizon: { fromDate, throughDate: addLocalDays(fromDate, 89) },
+                        managementAfter,
                         signal,
                     },
                 );
@@ -809,6 +824,7 @@ export class TasksStore {
                 return this.sortDesc([...merged.values()]);
             });
             this.recurrenceServerSnapshotState.set(recurrenceSnapshot);
+            if (recurrenceSnapshot) this.recurringManagementCursor = managementAfter;
             this.recurrenceProjectionReferenceInstantState.set(
                 recurrenceSnapshot ? projectionReferenceInstant : null,
             );
@@ -1598,6 +1614,10 @@ export class TasksStore {
         await this.runRecurringOutcomeIntent(taskId, 'skip');
     }
 
+    async completeRecurringOccurrence(taskId: string): Promise<void> {
+        await this.runRecurringOutcomeIntent(taskId, 'complete');
+    }
+
     async convertTaskToRecurring(taskId: string, rule: RecurringTaskConversionRule): Promise<void> {
         await this.runRecurringConversionIntent(taskId, rule);
     }
@@ -1650,6 +1670,11 @@ export class TasksStore {
     pendingRecurringTaskRecoveries(): readonly RecurringTaskRecovery[] {
         const ownerId = this.auth.userId();
         if (!ownerId) return [];
+        const snapshot = this.recurrenceServerSnapshot();
+        const seriesTitle = (seriesId: string) =>
+            [...(snapshot?.series ?? []), ...(snapshot?.managementPage.series ?? [])].find(
+                (series) => series.id === seriesId && series.user_id === ownerId,
+            )?.template_title ?? null;
         return this.recurringOperations
             .pendingRequestsForOwner(ownerId)
             .flatMap<RecurringTaskRecovery>((request) => {
@@ -1660,12 +1685,36 @@ export class TasksStore {
                     request.operation === 'reschedule' ||
                     request.operation === 'convert'
                 ) {
+                    const serverTask = snapshot?.tasks.find((task) => task.id === request.taskId);
+                    const slot = snapshot?.materializedSlots.find(
+                        (candidate) => candidate.taskId === request.taskId,
+                    );
+                    const visibleTask = this.tasks().find(
+                        (task) => task.id === request.taskId && task.user_id === ownerId,
+                    );
+                    const requestSeriesId =
+                        request.operation === 'complete' ||
+                        request.operation === 'skip' ||
+                        request.operation === 'restore' ||
+                        request.operation === 'reschedule'
+                            ? request.seriesId
+                            : slot?.seriesId;
                     return [
                         {
                             kind: 'task' as const,
                             taskId: request.taskId,
                             operation: request.operation,
                             status: request.status,
+                            taskTitle: serverTask?.title ?? visibleTask?.title ?? null,
+                            seriesTitle: requestSeriesId ? seriesTitle(requestSeriesId) : null,
+                            nominalDate:
+                                slot?.originalScheduledDate ??
+                                (
+                                    serverTask as
+                                        | Partial<{ original_scheduled_date: string }>
+                                        | undefined
+                                )?.original_scheduled_date ??
+                                null,
                         },
                     ];
                 }
@@ -1677,6 +1726,8 @@ export class TasksStore {
                             ruleId: request.ruleId,
                             slotIndex: request.slotIndex,
                             status: request.status,
+                            seriesTitle: seriesTitle(request.seriesId),
+                            nominalDate: request.originalScheduledDate,
                         },
                     ];
                 }
@@ -1700,6 +1751,7 @@ export class TasksStore {
                                       ? 'revision'
                                       : 'resume',
                             status: request.status,
+                            seriesTitle: seriesTitle(request.seriesId),
                         },
                     ];
                 }

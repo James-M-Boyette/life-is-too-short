@@ -365,6 +365,7 @@ function validateRule(row: Row): RecurringRuleVersion {
 export interface RecurrenceSnapshotReadOptions {
     readonly projectionHorizon: RecurrenceProjectionHorizon;
     readonly managementPageSize?: number;
+    readonly managementAfter?: string | null;
     readonly signal?: AbortSignal;
 }
 
@@ -436,7 +437,10 @@ function validateWorkingSetResponse(
     value: unknown,
     ownerId: string,
     options: Required<
-        Pick<RecurrenceSnapshotReadOptions, 'projectionHorizon' | 'managementPageSize'>
+        Pick<
+            RecurrenceSnapshotReadOptions,
+            'projectionHorizon' | 'managementPageSize' | 'managementAfter'
+        >
     >,
 ): RecurrenceAwareWorkingSet {
     const response = requiredObject(value, 'root') as RpcWorkingSetResponse;
@@ -605,7 +609,9 @@ function validateWorkingSetResponse(
     if (
         pageSize !== options.managementPageSize ||
         pageSize > 100 ||
-        managementSeries.length > pageSize
+        managementSeries.length > pageSize ||
+        (options.managementAfter !== null &&
+            managementSeries.some((item) => item.id <= options.managementAfter!))
     ) {
         throw new Error('Invalid recurrence management page size');
     }
@@ -684,6 +690,7 @@ export async function readRecurrenceAwareSnapshot(
     if (!ownerId) throw new Error('An authenticated owner ID is required');
     validateHorizon(options.projectionHorizon);
     const managementPageSize = options.managementPageSize ?? 50;
+    const managementAfter = options.managementAfter ?? null;
     if (
         !Number.isSafeInteger(managementPageSize) ||
         managementPageSize < 1 ||
@@ -699,7 +706,7 @@ export async function readRecurrenceAwareSnapshot(
     let request = client.rpc('read_recurring_task_working_set', {
         p_projection_from: options.projectionHorizon.fromDate,
         p_projection_through: options.projectionHorizon.throughDate,
-        p_management_after: null,
+        p_management_after: managementAfter,
         p_management_limit: managementPageSize,
     });
     if (options.signal) request = request.abortSignal(options.signal);
@@ -708,6 +715,7 @@ export async function readRecurrenceAwareSnapshot(
     return validateWorkingSetResponse(data, ownerId, {
         projectionHorizon: options.projectionHorizon,
         managementPageSize,
+        managementAfter,
     });
 }
 /** A short nonempty response means more history may exist; continue until an empty page. */

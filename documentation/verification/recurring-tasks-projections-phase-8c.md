@@ -50,3 +50,26 @@ The pinned pnpm launcher attempts to fetch Corepack metadata in this network-res
 - [Product roadmap](../project-context/product_roadmap.md)
 - [Recurring-task implementation plan](../features/recurring-tasks-implementation-plan.md)
 - [Phase 8B management report](recurring-tasks-management-phase-8b.md)
+
+## Final projection review corrections
+
+The follow-up on the same review branch tightens the one-shot action bridge. Handoffs carry exact series/rule/slot provenance, owner session generation, and route identity. Navigation, auth-session changes, page destruction, stale/missing canonical rows, archived outcomes, and a row that becomes blocked retire the handoff. If a materialized task falls outside the current Today/Upcoming date group, TasksPage temporarily renders that canonical persisted task in a separate task-row section so the requested Edit, project move, or Reschedule remains actionable. Completing a projected slot calls the explicit recurring Complete operation; the request cannot turn into Restore if row state changes. Materialization success and follow-up success stay separate, and a failed follow-up is left to the existing explicit recovery boundary.
+
+Projected occurrences now use one completion control, title with subtle projected/date-field metadata, the existing scheduling icon convention, and a compact More Actions menu with occurrence and repetition groups. The presentational row keeps projection identity typed, emits series Pause/End directly without materializing, and remains outside persisted `Task[]` and CDK drag data. Keyboard menu opening, Escape, and focus restoration are covered by component tests.
+
+The existing bounded management page is now reachable in the recurrence-enabled TasksPage. It lists Active and Paused series, including headless/paused series with no visible task row, and reuses the existing rule and lifecycle entry points. Previous/Next navigate the server's keyset cursor by requesting another coherent working-set response. The UI explicitly reports that more schedules remain and does not describe a bounded first page as the complete set. Targeted search and a dedicated history browser remain deferred.
+
+Recovery descriptions use available task/series titles and nominal dates. They no longer expose series UUIDs or internal slot indices in user-facing text. If bounded metadata is absent, the copy stays generic; absence from the current working set is not interpreted as mutation failure or success, and retry remains explicit.
+
+### Correction verification
+
+Verification for the correction:
+
+- Focused projection, TaskRow, TasksPage, preview, and recurrence-reader suites: **162 passed** across five test files.
+- Full Angular suite: **860 passed, 2 skipped** across 43 passing files and 2 skipped files. The skipped cases are the existing opt-in local database integration tests.
+- Prettier source check: passed. `git diff --check`: passed.
+- Production build: passed. Existing style warnings remain in TaskRow (7.36 kB) and AppSidebar (4.31 kB); neither threshold was changed. The new fallback UI adds no TasksPage style-budget warning.
+- UI preview build: passed and includes the refined projected row.
+- No Playwright package is installed in this checkout. No browser was launched or existing browser profile inspected, consistent with the owner's standing preview constraint. Browser geometry, real focus containment and mobile behavior remain for the owner's isolated local preview review. No database was needed for this UI/source correction.
+
+The test/build commands ran through the installed Node `v24.22.3` executable at the local nvm installation because the global Node shim had no active version configured. No SQL, grants, hosted access, client activation, worker, Broadcast, or default/production recurrence setting changed.

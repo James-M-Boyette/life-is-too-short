@@ -15,6 +15,18 @@ describe('RecurringTasksPreviewComponent', () => {
         fixture.detectChanges();
     });
 
+    async function chooseProjectedMenuAction(label: string): Promise<void> {
+        (fixture.nativeElement.querySelector('.projected-row .more-actions-btn') as HTMLButtonElement).click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        const item = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"] a'))
+            .find((candidate) => candidate.textContent?.includes(label));
+        if (!item) throw new Error(`Projected menu item not found: ${label}`);
+        item.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+    }
+
     it('opens the real repeat editor from the task menu and previews conversion locally', async () => {
         const moreActions = fixture.nativeElement.querySelector('.more-actions-btn') as HTMLButtonElement;
         moreActions.click();
@@ -166,10 +178,7 @@ describe('RecurringTasksPreviewComponent', () => {
         expect(projectionList.textContent).toContain('Projected · Planned');
         expect(fixture.nativeElement.querySelectorAll('app-projected-occurrence-row')).toHaveLength(1);
 
-        const complete = Array.from(
-            projectionList.querySelectorAll('app-projected-occurrence-row button') as NodeListOf<HTMLButtonElement>,
-        ).find((button) => button.textContent?.trim() === 'Complete')!;
-        complete.click();
+        (projectionList.querySelector('.complete-toggle') as HTMLButtonElement).click();
         fixture.detectChanges();
 
         expect(fixture.nativeElement.querySelectorAll('app-projected-occurrence-row')).toHaveLength(0);
@@ -178,7 +187,7 @@ describe('RecurringTasksPreviewComponent', () => {
         expect(fixture.componentInstance['materializedTask']()?.recurrence_outcome).toBe('completed');
     });
 
-    it('keeps an uncertain slot retryable with the same projected Skip intention', () => {
+    it('keeps an uncertain slot retryable with the same projected Skip intention', async () => {
         fixture.componentInstance['completeLocalConversion']({
             mode: 'fixed',
             frequency: 'week',
@@ -193,13 +202,7 @@ describe('RecurringTasksPreviewComponent', () => {
         fixture.componentInstance['chooseProjectionMode']('uncertain');
         fixture.detectChanges();
 
-        Array.from(
-            fixture.nativeElement.querySelectorAll(
-                '.recurring-preview__projection app-projected-occurrence-row button',
-            ) as NodeListOf<HTMLButtonElement>,
-        )
-            .find((button) => button.textContent?.trim() === 'Skip')!
-            .click();
+        await chooseProjectedMenuAction('Skip occurrence');
         fixture.detectChanges();
         expect(fixture.nativeElement.textContent).toContain('mock response was lost');
         expect(fixture.nativeElement.querySelectorAll('app-projected-occurrence-row')).toHaveLength(1);
@@ -220,7 +223,7 @@ describe('RecurringTasksPreviewComponent', () => {
         expect(fixture.componentInstance['materializedTask']()?.recurrence_outcome).toBe('skipped');
     });
 
-    it('pauses future projections without materializing and keeps existing obligations visible', () => {
+    it('pauses future projections without materializing and keeps existing obligations visible', async () => {
         fixture.componentInstance['completeLocalConversion']({
             mode: 'fixed',
             frequency: 'week',
@@ -233,13 +236,7 @@ describe('RecurringTasksPreviewComponent', () => {
             unfinishedPolicy: 'replace',
         });
         fixture.detectChanges();
-        Array.from(
-            fixture.nativeElement.querySelectorAll(
-                '.recurring-preview__projection app-projected-occurrence-row button',
-            ) as NodeListOf<HTMLButtonElement>,
-        )
-            .find((button) => button.textContent?.trim() === 'Pause repetition')!
-            .click();
+        await chooseProjectedMenuAction('Pause repetition');
         fixture.detectChanges();
         fixture.nativeElement.querySelector('[role="dialog"] button:last-child')!.click();
         fixture.detectChanges();
@@ -268,7 +265,7 @@ describe('RecurringTasksPreviewComponent', () => {
         expect(fixture.nativeElement.querySelectorAll('app-projected-occurrence-row')).toHaveLength(0);
     });
 
-    it('materializes before forwarding Edit and Reschedule to the persisted task controls', () => {
+    it('materializes before forwarding Edit and Reschedule to the persisted task controls', async () => {
         fixture.componentInstance['completeLocalConversion']({
             mode: 'fixed',
             frequency: 'week',
@@ -281,14 +278,7 @@ describe('RecurringTasksPreviewComponent', () => {
             unfinishedPolicy: 'replace',
         });
         fixture.detectChanges();
-        Array.from(
-            fixture.nativeElement.querySelectorAll(
-                '.recurring-preview__projection app-projected-occurrence-row button',
-            ) as NodeListOf<HTMLButtonElement>,
-        )
-            .find((button) => button.textContent?.trim() === 'Edit')!
-            .click();
-        fixture.detectChanges();
+        await chooseProjectedMenuAction('Edit task');
 
         expect(fixture.componentInstance['materializedTask']()).not.toBeNull();
         expect(fixture.nativeElement.querySelector('app-task-content-editor')).toBeTruthy();
@@ -306,13 +296,7 @@ describe('RecurringTasksPreviewComponent', () => {
             unfinishedPolicy: 'replace',
         });
         fixture.detectChanges();
-        Array.from(
-            fixture.nativeElement.querySelectorAll(
-                '.recurring-preview__projection app-projected-occurrence-row button',
-            ) as NodeListOf<HTMLButtonElement>,
-        )
-            .find((button) => button.textContent?.trim() === 'Reschedule')!
-            .click();
+        (fixture.nativeElement.querySelector('.projected-row .schedule-task-btn') as HTMLButtonElement).click();
         fixture.detectChanges();
 
         expect(fixture.componentInstance['materializedTask']()).not.toBeNull();

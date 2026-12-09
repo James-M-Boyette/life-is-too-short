@@ -47,8 +47,16 @@ describe('materialized projected task actions', () => {
         fixture.componentRef.setInput('task', {
             id: 'materialized', title: 'Occurrence', project_id: null,
             planned_date: '2026-11-08', due_date: null, user_id: 'user-1',
-            is_done: false, status: 'todo', description: null,
-        } as Task);
+            is_done: false, completed_at: null, status: 'todo', description: null,
+            recurring_series_id: 'series-1', recurrence_rule_id: 'rule-1', recurrence_index: 2,
+            original_scheduled_date: '2026-11-08', recurrence_outcome: 'pending',
+        } as unknown as Task);
+        fixture.componentRef.setInput('recurrenceEnabled', true);
+        fixture.componentRef.setInput('recurrenceActionContext', {
+            series: { id: 'series-1', user_id: 'user-1', current_rule_id: 'rule-1' },
+            currentRule: { id: 'rule-1', series_id: 'series-1' },
+            originRule: { id: 'rule-1', series_id: 'series-1' },
+        } as never);
         fixture.detectChanges();
         return fixture;
     }
@@ -58,8 +66,9 @@ describe('materialized projected task actions', () => {
         const handled = vi.fn();
         fixture.componentInstance.materializedActionHandled.subscribe(handled);
         fixture.componentRef.setInput('materializedAction', {
-            requestId: 'command-1', taskId: 'materialized', action: 'edit',
-            dateField: 'planned_date',
+            requestId: 'command-1', taskId: 'materialized', seriesId: 'series-1',
+            ruleVersionId: 'rule-1', slotIndex: 2, originalScheduledDate: '2026-11-08',
+            sessionGeneration: 0, route: '/', action: 'edit', dateField: 'planned_date',
         });
         fixture.detectChanges();
 
@@ -72,8 +81,9 @@ describe('materialized projected task actions', () => {
         const requested = vi.fn();
         fixture.componentInstance.scheduleRequested.subscribe(requested);
         fixture.componentRef.setInput('materializedAction', {
-            requestId: 'command-2', taskId: 'materialized', action: 'reschedule',
-            dateField: 'planned_date',
+            requestId: 'command-2', taskId: 'materialized', seriesId: 'series-1',
+            ruleVersionId: 'rule-1', slotIndex: 2, originalScheduledDate: '2026-11-08',
+            sessionGeneration: 0, route: '/', action: 'reschedule', dateField: 'planned_date',
         });
         fixture.detectChanges();
 
@@ -84,6 +94,40 @@ describe('materialized projected task actions', () => {
                 anchor: fixture.nativeElement.querySelector('[aria-label="Schedule task"]'),
             }),
         );
+    });
+
+    it('retires an unconsumed handoff when the row is blocked', () => {
+        const fixture = setup();
+        const handled = vi.fn();
+        fixture.componentInstance.materializedActionHandled.subscribe(handled);
+        fixture.componentRef.setInput('disabled', true);
+        fixture.componentRef.setInput('materializedAction', {
+            requestId: 'command-blocked', taskId: 'materialized', seriesId: 'series-1',
+            ruleVersionId: 'rule-1', slotIndex: 2, originalScheduledDate: '2026-11-08',
+            sessionGeneration: 0, route: '/', action: 'edit', dateField: 'planned_date',
+        });
+        fixture.detectChanges();
+
+        expect(handled).toHaveBeenCalledExactlyOnceWith('command-blocked');
+        expect(fixture.nativeElement.querySelector('app-task-content-editor')).toBeNull();
+    });
+
+    it('does not execute an Edit intention after the canonical occurrence is archived', () => {
+        const fixture = setup();
+        fixture.componentRef.setInput('task', {
+            ...fixture.componentInstance.task(), recurrence_outcome: 'skipped',
+        });
+        const handled = vi.fn();
+        fixture.componentInstance.materializedActionHandled.subscribe(handled);
+        fixture.componentRef.setInput('materializedAction', {
+            requestId: 'command-archived', taskId: 'materialized', seriesId: 'series-1',
+            ruleVersionId: 'rule-1', slotIndex: 2, originalScheduledDate: '2026-11-08',
+            sessionGeneration: 0, route: '/', action: 'edit', dateField: 'planned_date',
+        });
+        fixture.detectChanges();
+
+        expect(handled).toHaveBeenCalledExactlyOnceWith('command-archived');
+        expect(fixture.nativeElement.querySelector('app-task-content-editor')).toBeNull();
     });
 });
 

@@ -1,6 +1,8 @@
 # Current Status — Life Is Too Short
 
-*Reviewed December 9, 2026 against updated main `aa7a5c6` (Phase 8B merged in PR #140). Phase 8C Today/Upcoming projections and exact-slot materialization presentation are implemented on `codex/recurring-tasks-projections` and await independent review. Hosted status below is attributed to existing reports or operator confirmation; no hosted operations were performed.*
+*Reviewed December 9, 2026 against updated main `aa7a5c6` (Phase 8B merged in PR #140). Phase 8C Today/Upcoming projections, exact-slot action handoff, and focused final-review corrections are implemented on `codex/recurring-tasks-projections` and await independent review. Hosted status below is attributed to existing reports or operator confirmation; no hosted operations were performed.*
+
+**Phase 8C review correction status:** projected occurrence actions now use exact-slot provenance with route/session invalidation and consume-time eligibility checks; fixed completion is an explicit intent. The projected row uses compact task controls and grouped menus. A cursor-paginated Active/Paused management path exposes headless series without implying that one bounded page is complete. Recovery text uses known titles/dates and retains explicit retries. See the [updated Phase 8C report](../verification/recurring-tasks-projections-phase-8c.md). This branch remains unmerged; hosted schema, grants, browser acceptance, and production activation are unchanged.
 
 ## Implemented and merged
 

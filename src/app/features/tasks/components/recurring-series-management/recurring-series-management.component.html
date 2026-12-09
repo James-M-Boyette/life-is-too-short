@@ -1,0 +1,87 @@
+<section class="series-management" aria-labelledby="recurring-series-heading">
+    <div class="series-management__heading">
+        <div>
+            <h2 id="recurring-series-heading">Repetitions</h2>
+            <p
+                >Manage active and paused schedules, including schedules without an open
+                occurrence.</p
+            >
+        </div>
+        <span class="series-management__page">Page {{ pageNumber() }}</span>
+    </div>
+
+    @if (series().length) {
+        <ul class="series-management__list">
+            @for (item of series(); track item.id) {
+                <li class="series-management__row">
+                    <div class="series-management__details">
+                        <span class="series-management__title">{{ item.template_title }}</span>
+                        <span class="series-management__meta">
+                            <span class="series-management__state">{{ item.state }}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{{ scheduleDescription(item) }}</span>
+                        </span>
+                    </div>
+                    <button
+                        pButton
+                        [text]="true"
+                        type="button"
+                        class="series-management__menu-button"
+                        aria-haspopup="menu"
+                        aria-controls="recurring-series-actions"
+                        [attr.aria-label]="'Manage repetition for ' + item.template_title"
+                        [attr.aria-expanded]="!!actionsMenu()?.visible && selected(item)"
+                        [disabled]="busy() || seriesHasPendingOperation(item.id)"
+                        (click)="openActions(item, $event)"
+                        (keydown.arrowdown)="openActionsWithKeyboard(item, $event)">
+                        <tabler-icon
+                            [icon]="icons.dots"
+                            [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+                    </button>
+                </li>
+            }
+        </ul>
+    } @else {
+        <p class="series-management__empty">No active or paused repetitions on this page.</p>
+    }
+
+    <div class="series-management__pagination" aria-label="Repetition pages">
+        <p-button
+            label="Previous"
+            [text]="true"
+            [disabled]="busy() || !previousAvailable()"
+            (onClick)="previousPageRequested.emit()" />
+        <p-button
+            label="Next"
+            [text]="true"
+            [disabled]="busy() || !page().hasMore"
+            (onClick)="nextPageRequested.emit()" />
+        @if (page().hasMore) {
+            <span class="series-management__more">More schedules are available.</span>
+        } @else {
+            <span class="series-management__more">End of schedules.</span>
+        }
+    </div>
+
+    <p-menu
+        #actionsMenuRef
+        id="recurring-series-actions"
+        [model]="menuItems()"
+        [popup]="true"
+        appendTo="body"
+        ariaLabel="Repetition actions"
+        (onHide)="onMenuHide()">
+        <ng-template #item let-item>
+            <a class="p-menu-item-link" tabindex="-1">
+                @if (item.tablerIcon; as icon) {
+                    <tabler-icon
+                        class="p-menu-item-icon"
+                        [icon]="icon"
+                        [size]="18"
+                        [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+                }
+                <span class="p-menu-item-label">{{ item.label }}</span>
+            </a>
+        </ng-template>
+    </p-menu>
+</section>

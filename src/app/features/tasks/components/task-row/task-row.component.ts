@@ -371,17 +371,34 @@ export class TaskRowComponent {
         effect(() => {
             const action = this.materializedAction();
             const task = this.task();
-            if (
-                !action ||
-                action.taskId !== task.id ||
-                action.requestId === handledActionId ||
-                this.disabled()
-            )
+            if (!action || action.taskId !== task.id || action.requestId === handledActionId)
                 return;
+
+            const recurring = task as Partial<RecurringTask>;
+            const context = this.recurrenceActionContext();
+            if (
+                !this.recurrenceEnabled() ||
+                !context ||
+                context.series.id !== action.seriesId ||
+                context.originRule?.id !== action.ruleVersionId ||
+                recurring.recurring_series_id !== action.seriesId ||
+                recurring.recurrence_rule_id !== action.ruleVersionId ||
+                recurring.recurrence_index !== action.slotIndex ||
+                recurring.original_scheduled_date !== action.originalScheduledDate ||
+                recurring.recurrence_outcome !== 'pending' ||
+                task.is_done ||
+                task.status === 'done' ||
+                task.completed_at !== null ||
+                this.disabled()
+            ) {
+                handledActionId = action.requestId;
+                this.materializedActionHandled.emit(action.requestId);
+                return;
+            }
 
             if (action.action === 'edit') {
                 this.startEdit('title', 'pencil');
-            } else {
+            } else if (action.action === 'reschedule') {
                 const anchor = this.scheduleButton()?.nativeElement;
                 if (!anchor) return;
                 this.scheduleRequested.emit({
@@ -390,6 +407,8 @@ export class TaskRowComponent {
                     anchor,
                     field: action.dateField,
                 });
+            } else {
+                this.movingProject.set(true);
             }
             handledActionId = action.requestId;
             this.materializedActionHandled.emit(action.requestId);
