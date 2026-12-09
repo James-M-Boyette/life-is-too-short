@@ -2109,6 +2109,7 @@ describe('TasksStore', () => {
             'pause response lost',
         );
         expect(store.mutating()).toBe(false);
+        expect(store.pendingRecurringSeriesOperation(recurringSeriesId)).toBe('state');
         const originalRequest = rpc.mock.calls[1];
         await expect(store.endRecurringSeries(recurringSeriesId)).rejects.toThrow(
             'An unresolved recurring operation exists; retry it explicitly first.',
@@ -2126,6 +2127,7 @@ describe('TasksStore', () => {
 
         expect(rpc.mock.calls[4]).toEqual(originalRequest);
         expect(rpc.mock.calls.some(([name]) => name === 'end_recurring_series')).toBe(false);
+        expect(store.pendingRecurringSeriesOperation(recurringSeriesId)).toBeNull();
     });
 
     it('rejects Pause for Ended but permits a later explicit End no-op', async () => {

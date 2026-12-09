@@ -69,6 +69,68 @@
     color: var(--color-text-secondary);
 }
 
+.recurring-preview__states {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    margin-bottom: var(--space-4);
+}
+
+.recurring-preview__states button,
+.recurring-preview__success button,
+.recurring-preview__confirmation button {
+    min-height: 2.75rem;
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--color-border-subtle);
+    border-radius: var(--radius-md);
+    color: var(--color-text-primary);
+    background: var(--color-surface-card);
+    font: inherit;
+    cursor: pointer;
+}
+
+.recurring-preview__confirmation-backdrop {
+    position: fixed;
+    z-index: 1000;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    padding: var(--space-4);
+    background: color-mix(in srgb, var(--color-text-primary) 35%, transparent);
+}
+
+.recurring-preview__confirmation {
+    width: min(30rem, 100%);
+    padding: var(--space-4);
+    border: 1px solid var(--color-border-subtle);
+    border-radius: var(--radius-lg);
+    background: var(--color-surface-card);
+}
+
+.recurring-preview__confirmation h2 {
+    margin-top: 0;
+}
+
+.recurring-preview__confirmation p {
+    color: var(--color-text-secondary);
+}
+
+.recurring-preview__confirmation button + button {
+    margin-inline-start: var(--space-2);
+    color: var(--color-surface-card);
+    background: var(--color-action-primary);
+}
+
+.recurring-preview__scheduler {
+    width: min(24rem, 100%);
+    margin-top: var(--space-4);
+    padding: var(--space-3);
+    border: 1px solid var(--color-border-subtle);
+    border-radius: var(--radius-md);
+    background: var(--color-surface-card);
+}
+
 @media (max-width: 600px) {
     .recurring-preview__header {
         flex-direction: column;

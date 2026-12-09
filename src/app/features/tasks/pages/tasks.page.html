@@ -71,6 +71,13 @@
         </div>
     }
 
+    @if (restoreInformation()) {
+        <div role="status">
+            <p>Occurrence restored. Other occurrences and the repetition schedule are unchanged.</p>
+            <p-button label="Dismiss" [text]="true" (onClick)="dismissRestoreInformation()" />
+        </div>
+    }
+
     @if (view() === 'today') {
         <div class="today-toolbar">
             <div class="today-toolbar__description">
@@ -170,6 +177,8 @@
 
                 <app-task-list
                     [recurrenceEnabled]="recurrenceEnabled"
+                    [recurrenceSnapshot]="tasksStore.recurrenceServerSnapshot()"
+                    [hasPendingSeriesOperation]="hasPendingSeriesOperation"
                     [tasks]="todayTasks()"
                     [groups]="todayTaskGroups()"
                     [planningTransition]="{
@@ -191,6 +200,7 @@
                     (projectChange)="changeTaskProject($event)"
                     (scheduleRequested)="openSchedule($event)"
                     (repeatRequested)="openRepeat($event)"
+                    (recurringActionRequested)="requestRecurringAction($event)"
                     (toggleDone)="toggleTask($event)"
                     (remove)="confirmDeleteTask($event)"
                     (contentSaved)="saveContent($event)" />
@@ -260,6 +270,8 @@
 
                     <app-task-list
                         [recurrenceEnabled]="recurrenceEnabled"
+                        [recurrenceSnapshot]="tasksStore.recurrenceServerSnapshot()"
+                        [hasPendingSeriesOperation]="hasPendingSeriesOperation"
                         [tasks]="unscheduledTasks()"
                         [projects]="projectsStore.projectTree()"
                         [contentFeedback]="contentFeedback()"
@@ -275,6 +287,7 @@
                         (projectChange)="changeTaskProject($event)"
                         (scheduleRequested)="openSchedule($event)"
                         (repeatRequested)="openRepeat($event)"
+                        (recurringActionRequested)="requestRecurringAction($event)"
                         (toggleDone)="toggleTask($event)"
                         (remove)="confirmDeleteTask($event)"
                         (contentSaved)="saveContent($event)" />
@@ -311,6 +324,8 @@
 
                     <app-task-list
                         [recurrenceEnabled]="recurrenceEnabled"
+                        [recurrenceSnapshot]="tasksStore.recurrenceServerSnapshot()"
+                        [hasPendingSeriesOperation]="hasPendingSeriesOperation"
                         [tasks]="overdueTasks()"
                         [projects]="projectsStore.projectTree()"
                         [contentFeedback]="contentFeedback()"
@@ -324,6 +339,7 @@
                         (projectChange)="changeTaskProject($event)"
                         (scheduleRequested)="openSchedule($event)"
                         (repeatRequested)="openRepeat($event)"
+                        (recurringActionRequested)="requestRecurringAction($event)"
                         (toggleDone)="toggleTask($event)"
                         (remove)="confirmDeleteTask($event)"
                         (contentSaved)="saveContent($event)" />
@@ -364,6 +380,8 @@
 
                     <app-task-list
                         [recurrenceEnabled]="recurrenceEnabled"
+                        [recurrenceSnapshot]="tasksStore.recurrenceServerSnapshot()"
+                        [hasPendingSeriesOperation]="hasPendingSeriesOperation"
                         [tasks]="day.tasks"
                         [projects]="projectsStore.projectTree()"
                         [contentFeedback]="contentFeedback()"
@@ -379,6 +397,7 @@
                         (projectChange)="changeTaskProject($event)"
                         (scheduleRequested)="openSchedule($event)"
                         (repeatRequested)="openRepeat($event)"
+                        (recurringActionRequested)="requestRecurringAction($event)"
                         (toggleDone)="toggleTask($event)"
                         (remove)="confirmDeleteTask($event)"
                         (contentSaved)="saveContent($event)" />
@@ -413,6 +432,8 @@
 
                 <app-task-list
                     [recurrenceEnabled]="recurrenceEnabled"
+                    [recurrenceSnapshot]="tasksStore.recurrenceServerSnapshot()"
+                    [hasPendingSeriesOperation]="hasPendingSeriesOperation"
                     [tasks]="openTasks()"
                     [projects]="projectsStore.projectTree()"
                     [contentFeedback]="contentFeedback()"
@@ -428,6 +449,7 @@
                     (projectChange)="changeTaskProject($event)"
                     (scheduleRequested)="openSchedule($event)"
                     (repeatRequested)="openRepeat($event)"
+                    (recurringActionRequested)="requestRecurringAction($event)"
                     (toggleDone)="toggleTask($event)"
                     (remove)="confirmDeleteTask($event)"
                     (contentSaved)="saveContent($event)" />
@@ -460,6 +482,8 @@
 
                     <app-task-list
                         [recurrenceEnabled]="recurrenceEnabled"
+                        [recurrenceSnapshot]="tasksStore.recurrenceServerSnapshot()"
+                        [hasPendingSeriesOperation]="hasPendingSeriesOperation"
                         [tasks]="completedGroups().today"
                         [projects]="projectsStore.projectTree()"
                         [contentFeedback]="contentFeedback()"
@@ -468,6 +492,7 @@
                         (projectChange)="changeTaskProject($event)"
                         (scheduleRequested)="openSchedule($event)"
                         (repeatRequested)="openRepeat($event)"
+                        (recurringActionRequested)="requestRecurringAction($event)"
                         (toggleDone)="toggleTask($event)"
                         (remove)="confirmDeleteTask($event)"
                         (contentSaved)="saveContent($event)" />
@@ -480,6 +505,8 @@
 
                     <app-task-list
                         [recurrenceEnabled]="recurrenceEnabled"
+                        [recurrenceSnapshot]="tasksStore.recurrenceServerSnapshot()"
+                        [hasPendingSeriesOperation]="hasPendingSeriesOperation"
                         [tasks]="completedGroups().earlier"
                         [projects]="projectsStore.projectTree()"
                         [contentFeedback]="contentFeedback()"
@@ -488,6 +515,7 @@
                         (projectChange)="changeTaskProject($event)"
                         (scheduleRequested)="openSchedule($event)"
                         (repeatRequested)="openRepeat($event)"
+                        (recurringActionRequested)="requestRecurringAction($event)"
                         (toggleDone)="toggleTask($event)"
                         (remove)="confirmDeleteTask($event)"
                         (contentSaved)="saveContent($event)" />
@@ -509,6 +537,31 @@
         (save)="makeRecurring($event)"
         (retry)="retryRecurringConversion()"
         (cancel)="closeRepeat()" />
+}
+
+@if (activeManagement(); as management) {
+    <app-repeat-editor
+        [task]="management.task"
+        [today]="calendarClock.today()"
+        [managementMode]="management.context.action === 'resume' ? 'resume' : 'revise'"
+        [initialRule]="management.rule"
+        [completionHeadAvailable]="management.headAvailable"
+        [pending]="managementSaving()"
+        [disabled]="tasksStore.mutating()"
+        [error]="managementError()"
+        [canRetry]="
+            management.context.action === 'resume'
+                ? tasksStore.hasPendingRecurringSeriesResume(management.series.id)
+                : tasksStore.hasPendingRecurringSeriesRuleRevision(management.series.id)
+        "
+        [retryOnly]="
+            management.context.action === 'resume'
+                ? tasksStore.hasPendingRecurringSeriesResume(management.series.id)
+                : tasksStore.hasPendingRecurringSeriesRuleRevision(management.series.id)
+        "
+        (managementSave)="saveRecurringManagement($event)"
+        (retry)="retryRecurringManagement()"
+        (cancel)="closeManagement()" />
 }
 
 <p-confirmDialog>

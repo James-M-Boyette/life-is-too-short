@@ -1579,6 +1579,51 @@ export class TasksStore {
         return request?.operation === 'convert';
     }
 
+    hasPendingRecurringSeriesState(seriesId: string): boolean {
+        const ownerId = this.auth.userId();
+        if (!ownerId) return false;
+        const request = this.recurringOperations.pendingRequest<PendingRecurringSeriesStateRequest>(
+            this.recurringOperations.seriesRequestKey(ownerId, seriesId),
+        );
+        return request?.operation === 'pause' || request?.operation === 'end';
+    }
+
+    hasPendingRecurringSeriesRuleRevision(seriesId: string): boolean {
+        const ownerId = this.auth.userId();
+        if (!ownerId) return false;
+        const request =
+            this.recurringOperations.pendingRequest<PendingRecurringRuleRevisionRequest>(
+                this.recurringOperations.seriesRequestKey(ownerId, seriesId),
+            );
+        return request?.operation === 'revise_fixed' || request?.operation === 'revise_completion';
+    }
+
+    hasPendingRecurringSeriesResume(seriesId: string): boolean {
+        const ownerId = this.auth.userId();
+        if (!ownerId) return false;
+        const request =
+            this.recurringOperations.pendingRequest<PendingRecurringSeriesResumeRequest>(
+                this.recurringOperations.seriesRequestKey(ownerId, seriesId),
+            );
+        return request?.operation === 'resume_fixed' || request?.operation === 'resume_completion';
+    }
+
+    pendingRecurringSeriesOperation(seriesId: string): 'state' | 'revision' | 'resume' | null {
+        if (this.hasPendingRecurringSeriesState(seriesId)) return 'state';
+        if (this.hasPendingRecurringSeriesRuleRevision(seriesId)) return 'revision';
+        if (this.hasPendingRecurringSeriesResume(seriesId)) return 'resume';
+        return null;
+    }
+
+    hasPendingRecurringOccurrenceReschedule(taskId: string): boolean {
+        const ownerId = this.auth.userId();
+        if (!ownerId) return false;
+        const request = this.recurringOperations.pendingRequest<PendingRecurringRescheduleRequest>(
+            this.recurringOperations.taskRequestKey(ownerId, taskId),
+        );
+        return request?.operation === 'reschedule';
+    }
+
     async retryRecurringTaskConversion(taskId: string): Promise<void> {
         const ownerId = this.auth.userId();
         if (!ownerId) throw new Error('User not authenticated');

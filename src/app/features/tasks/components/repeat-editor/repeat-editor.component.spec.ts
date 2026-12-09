@@ -311,4 +311,50 @@ describe('RepeatEditorComponent', () => {
         expect(retry).toHaveBeenCalledOnce();
         expect(save).not.toHaveBeenCalled();
     });
+
+    it('revises a fixed weekly rule without confusing its calendar anchor with the first occurrence', () => {
+        fixture = TestBed.createComponent(RepeatEditorComponent);
+        fixture.componentRef.setInput('task', task());
+        fixture.componentRef.setInput('today', '2026-12-09');
+        fixture.componentRef.setInput('managementMode', 'revise');
+        fixture.componentRef.setInput('initialRule', {
+            id: 'rule-1',
+            user_id: 'user-1',
+            series_id: 'series-1',
+            mode: 'fixed',
+            version_no: 1,
+            definition_version: 1,
+            frequency: 'week',
+            interval: 2,
+            weekdays: [4],
+            anchor_date: '2026-12-07',
+            end_date: null,
+            date_field: 'planned_date',
+            timezone: 'UTC',
+            unfinished_policy: 'replace',
+            calendar_policy: 'clamp',
+            generation_from: '2026-12-10',
+            generation_until: null,
+            created_at: '',
+        });
+        fixture.detectChanges();
+        const saved = vi.fn();
+        fixture.componentInstance.managementSave.subscribe(saved);
+
+        expect(dialog().querySelector('[aria-labelledby="repeat-basis-label"]')).toBeNull();
+        expect(dialog().textContent).toContain('Existing outstanding occurrences and their expiry dates stay unchanged.');
+        setDate('repeat-first-occurrence', '2026-12-10');
+        expect(button('Save future rule').disabled).toBe(false);
+        button('Save future rule').click();
+
+        expect(saved).toHaveBeenCalledWith({
+            rule: expect.objectContaining({
+                mode: 'fixed',
+                anchorDate: '2026-12-07',
+                weekdays: [4],
+            }),
+            firstOccurrenceDate: '2026-12-10',
+            completionHeadAvailable: false,
+        });
+    });
 });

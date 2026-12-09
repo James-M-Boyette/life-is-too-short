@@ -13,6 +13,22 @@
         </button>
     </header>
 
+    @if (task().recurring_series_id) {
+        <nav class="recurring-preview__states" aria-label="Synthetic series state preview">
+            <span>Mock series state:</span>
+            @for (state of previewStates; track state) {
+                <button type="button" (click)="choosePreviewState(state)">{{
+                    state | titlecase
+                }}</button>
+            }
+            @if (currentRule()?.mode === 'after_completion') {
+                <button type="button" (click)="toggleCompletionHead()">
+                    Completion head: {{ completionHeadAvailable() ? 'available' : 'headless' }}
+                </button>
+            }
+        </nav>
+    }
+
     <section class="recurring-preview__notice" aria-label="Preview safety">
         <strong>Mock conversion only.</strong>
         Saving updates this card in local page state. No Supabase or database request is made.
@@ -22,8 +38,20 @@
         <app-task-list
             [tasks]="tasks()"
             [recurrenceEnabled]="true"
-            (repeatRequested)="openRepeat($event)" />
+            [recurrenceSnapshot]="recurrenceSnapshot()"
+            [hasPendingSeriesOperation]="hasNoPendingOperation"
+            (repeatRequested)="openRepeat($event)"
+            (recurringActionRequested)="requestRecurringAction($event)"
+            (scheduleRequested)="openLocalSchedule($event)"
+            (toggleDone)="taskCompleted($event)" />
     </section>
+
+    @if (restoreInformation()) {
+        <section class="recurring-preview__success" role="status">
+            Occurrence restored. Other occurrences and the repetition schedule are unchanged.
+            <button type="button" (click)="dismissRestoreInformation()">Dismiss</button>
+        </section>
+    }
 
     @if (conversionSummary(); as summary) {
         <p class="recurring-preview__success" role="status">
@@ -34,9 +62,78 @@
 
     @if (repeatEditorVisible()) {
         <app-repeat-editor
-            [task]="task()"
+            [task]="managementTask() ?? task()"
             [today]="'2026-12-08'"
+            [managementMode]="editorMode()"
+            [initialRule]="currentRule()"
+            [completionHeadAvailable]="completionHeadAvailable()"
             (save)="completeLocalConversion($event)"
+            (managementSave)="saveLocalManagement($event)"
             (cancel)="closeRepeatEditor()" />
+    }
+
+    @if (scheduleTask(); as scheduledTask) {
+        <section class="recurring-preview__scheduler" aria-label="Local scheduling preview">
+            <app-task-scheduler
+                [task]="scheduledTask"
+                [persistedTask]="scheduledTask"
+                [today]="'2026-12-08'"
+                (selectDate)="scheduleLocally($event)"
+                (dismiss)="closeLocalSchedule()" />
+        </section>
+    }
+
+    @if (confirmation(); as action) {
+        <div class="recurring-preview__confirmation-backdrop">
+            <section
+                class="recurring-preview__confirmation"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="preview-confirmation-title">
+                <h2 id="preview-confirmation-title">
+                    @if (action === 'keep-reschedule') {
+                        Keep this occurrence outstanding?
+                    } @else if (action === 'skip') {
+                        Skip this occurrence?
+                    } @else if (action === 'pause') {
+                        Pause repetition?
+                    } @else if (action === 'end') {
+                        End repetition permanently?
+                    } @else {
+                        Local retry preview
+                    }
+                </h2>
+                <p>
+                    @if (action === 'keep-reschedule') {
+                        This mock confirmation keeps the occurrence outstanding. Its original
+                        recurrence schedule stays unchanged.
+                    } @else if (action === 'skip' && currentRule()?.mode === 'after_completion') {
+                        Skip is not Complete; this completion-based preview advances to the next
+                        occurrence.
+                    } @else if (action === 'skip') {
+                        Skip archives only this occurrence and does not mark it Complete.
+                    } @else if (action === 'pause') {
+                        Future generation pauses. Existing occurrences and their schedule stay
+                        unchanged.
+                    } @else if (action === 'end') {
+                        Ending is permanent. Existing occurrences stay unchanged.
+                    } @else {
+                        A real request retry is represented only in the application, never here.
+                    }
+                </p>
+                <button type="button" (click)="cancelLocalAction()">Cancel</button>
+                <button
+                    type="button"
+                    (click)="
+                        action === 'keep-reschedule' ? confirmLocalKeep() : confirmLocalAction()
+                    ">
+                    @if (action === 'keep-reschedule') {
+                        Keep outstanding
+                    } @else {
+                        Confirm mock action
+                    }
+                </button>
+            </section>
+        </div>
     }
 </main>

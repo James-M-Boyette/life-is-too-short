@@ -13,6 +13,7 @@ import type {
     RecurrenceFrequency,
 } from '@/features/tasks/recurrence/recurrence-date.model';
 import type { RecurringTaskConversionRule } from '@/features/tasks/recurrence/recurrence-conversion.model';
+import type { RecurringRuleVersion } from '@/features/tasks/recurrence/recurrence-read.model';
 import { formatLocalDate, parseLocalDate } from '@/shared/utils/date.util';
 
 const weekdays: readonly {
@@ -74,10 +75,18 @@ export class RepeatEditorComponent implements OnInit {
     readonly canRetry = input(false);
     readonly retryOnly = input(false);
     readonly visible = input(true);
+    readonly managementMode = input<'convert' | 'revise' | 'resume'>('convert');
+    readonly initialRule = input<RecurringRuleVersion | null>(null);
+    readonly completionHeadAvailable = input(false);
 
     readonly save = output<RecurringTaskConversionRule>();
     readonly retry = output<void>();
     readonly cancel = output<void>();
+    readonly managementSave = output<{
+        readonly rule: RecurringTaskConversionRule;
+        readonly firstOccurrenceDate: string;
+        readonly completionHeadAvailable: boolean;
+    }>();
 
     protected readonly mode = signal<'fixed' | 'after_completion'>('fixed');
     protected readonly frequency = signal<RecurrenceFrequency>('day');
@@ -85,6 +94,7 @@ export class RepeatEditorComponent implements OnInit {
     protected readonly selectedWeekdays = signal<readonly IsoWeekday[]>([]);
     protected readonly field = signal<TaskDateField | null>(null);
     protected readonly startDate = signal('');
+    protected readonly firstOccurrenceDate = signal('');
     protected readonly endsOnDate = signal(false);
     protected readonly endDate = signal<string | null>(null);
     protected readonly unfinishedPolicy = signal<'replace' | 'keep'>('replace');
@@ -118,6 +128,9 @@ export class RepeatEditorComponent implements OnInit {
         );
     });
     protected readonly startCalendarDate = computed(() => parseLocalDate(this.startDate()));
+    protected readonly firstOccurrenceCalendarDate = computed(() =>
+        parseLocalDate(this.firstOccurrenceDate()),
+    );
     protected readonly endCalendarDate = computed(() =>
         this.endDate() ? parseLocalDate(this.endDate()) : null,
     );
@@ -135,9 +148,17 @@ export class RepeatEditorComponent implements OnInit {
         () =>
             this.mode() === 'fixed' &&
             this.frequency() === 'week' &&
-            !!this.startDate() &&
+            !!(this.managementMode() === 'convert'
+                ? this.startDate()
+                : this.firstOccurrenceDate()) &&
             this.selectedWeekdays().length > 0 &&
-            !this.selectedWeekdays().includes(isoWeekday(this.startDate())),
+            !this.selectedWeekdays().includes(
+                isoWeekday(
+                    this.managementMode() === 'convert'
+                        ? this.startDate()
+                        : this.firstOccurrenceDate(),
+                ),
+            ),
     );
     protected readonly startDateNotice = computed(() => {
         const date = this.startDate();
@@ -167,6 +188,15 @@ export class RepeatEditorComponent implements OnInit {
         return (
             !!this.field() &&
             isValidDate(start) &&
+            (this.managementMode() === 'convert' ||
+                this.mode() !== 'fixed' ||
+                (isValidDate(this.firstOccurrenceDate()) &&
+                    this.firstOccurrenceDate() >= this.today())) &&
+            (this.managementMode() !== 'resume' ||
+                this.mode() !== 'after_completion' ||
+                this.completionHeadAvailable() ||
+                (isValidDate(this.firstOccurrenceDate()) &&
+                    this.firstOccurrenceDate() >= this.today())) &&
             (!this.endsOnDate() || (!!end && isValidDate(end) && end >= start)) &&
             !this.dateChoiceRequired() &&
             !this.weeklySelectionRequired() &&
@@ -217,7 +247,21 @@ export class RepeatEditorComponent implements OnInit {
     );
 
     ngOnInit(): void {
-        this.setInitialField();
+        const rule = this.initialRule();
+        if (this.managementMode() !== 'convert' && rule) {
+            this.mode.set(rule.mode);
+            this.frequency.set(rule.frequency);
+            this.interval.set(rule.interval);
+            this.selectedWeekdays.set([...(rule.weekdays ?? [])]);
+            this.field.set(rule.date_field);
+            this.startDate.set(rule.anchor_date);
+            this.firstOccurrenceDate.set('');
+            this.endsOnDate.set(rule.end_date !== null);
+            this.endDate.set(rule.end_date);
+            if (rule.unfinished_policy) this.unfinishedPolicy.set(rule.unfinished_policy);
+        } else {
+            this.setInitialField();
+        }
     }
 
     protected chooseField(field: TaskDateField | null): void {
@@ -275,6 +319,10 @@ export class RepeatEditorComponent implements OnInit {
         this.endDate.set(value instanceof Date ? formatLocalDate(value) : null);
     }
 
+    protected changeFirstOccurrenceDate(value: Date | null): void {
+        this.firstOccurrenceDate.set(value instanceof Date ? (formatLocalDate(value) ?? '') : '');
+    }
+
     protected submit(): void {
         if (this.blocked() || !this.valid() || !this.field()) return;
         const shared = {
@@ -285,14 +333,26 @@ export class RepeatEditorComponent implements OnInit {
             dateField: this.field()!,
             timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
         };
-        if (this.mode() === 'after_completion') {
-            this.save.emit({ mode: 'after_completion', ...shared });
+        const rule: RecurringTaskConversionRule =
+            this.mode() === 'after_completion'
+                ? { mode: 'after_completion', ...shared }
+                : {
+                      mode: 'fixed',
+                      ...shared,
+                      ...(this.frequency() === 'week' ? { weekdays: this.selectedWeekdays() } : {}),
+                      unfinishedPolicy: this.unfinishedPolicy(),
+                  };
+        if (this.managementMode() === 'convert') {
+            this.save.emit(rule);
         } else {
-            this.save.emit({
-                mode: 'fixed',
-                ...shared,
-                ...(this.frequency() === 'week' ? { weekdays: this.selectedWeekdays() } : {}),
-                unfinishedPolicy: this.unfinishedPolicy(),
+            this.managementSave.emit({
+                rule,
+                firstOccurrenceDate:
+                    this.mode() === 'fixed' ||
+                    (this.managementMode() === 'resume' && !this.completionHeadAvailable())
+                        ? this.firstOccurrenceDate()
+                        : this.startDate(),
+                completionHeadAvailable: this.completionHeadAvailable(),
             });
         }
     }
