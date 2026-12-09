@@ -65,7 +65,8 @@ def run(lab):
 
     today = admin.scalar("SELECT (clock_timestamp() AT TIME ZONE 'UTC')::date::text")
 
-    def series_fixture(anchor=None, until=None, owner=A, policy='keep', version=1, generation_from=None):
+    def series_fixture(anchor=None, until=None, owner=A, policy='keep', version=1, generation_from=None,
+                       date_field='planned_date'):
         anchor = anchor or today
         sid, rid, root = ident(), ident(), ident()
         gen_from = generation_from or f"{anchor}T00:00:00Z"
@@ -76,7 +77,7 @@ def run(lab):
                 VALUES('{sid}','{owner}','active','fixed','Exact slot template','**copied**','{rid}',4,'{rid}',0);
             INSERT INTO public.recurring_rule_versions(id,user_id,series_id,version_no,mode,frequency,interval,anchor_date,
                 date_field,timezone,unfinished_policy,generation_from,generation_until)
-                VALUES('{rid}','{owner}','{sid}',{version},'fixed','day',1,'{anchor}','planned_date','UTC','{policy}',
+                VALUES('{rid}','{owner}','{sid}',{version},'fixed','day',1,'{anchor}','{date_field}','UTC','{policy}',
                     '{gen_from}'::timestamptz,{generation_until});
             INSERT INTO public.tasks(id,user_id,title,description,planned_date,project_position,planned_position,
                 recurring_series_id,recurrence_rule_id,recurrence_index,original_scheduled_date,original_available_at,
@@ -105,6 +106,7 @@ def run(lab):
             assert admin.scalar(f"SELECT NOT has_function_privilege('{role}','{RPC}','EXECUTE') AND NOT has_function_privilege('{role}','{PRIVATE}','EXECUTE')") == 't'
     assert admin.scalar("SELECT NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls AND NOT rolcanlogin FROM pg_roles WHERE rolname='recurrence_materializer'") == 't'
     assert admin.scalar("SELECT NOT pg_has_role('authenticated','recurrence_materializer','SET') AND NOT has_table_privilege('recurrence_materializer','public.tasks','UPDATE') AND NOT has_column_privilege('recurrence_materializer','public.tasks','title','SELECT')") == 't'
+    assert admin.scalar("SELECT has_column_privilege('recurrence_materializer','recurrence_private.reconciliation_turns','boundary_blocked_at','SELECT') AND NOT has_table_privilege('recurrence_materializer','recurrence_private.reconciliation_turns','UPDATE')") == 't'
     fixture(f"GRANT EXECUTE ON FUNCTION {RPC},public.catch_up_recurring_tasks(integer,integer),public.pause_recurring_series(uuid,uuid,bigint) TO authenticated")
     passed('dedicated non-login role, owner context, fixed search path, bounded timeout, narrow task grants and closed default RPC execution')
 
@@ -146,6 +148,49 @@ def run(lab):
     assert row('public.tasks', task['id']) == before_task
     assert row('public.recurring_series', sid)['generation_revision'] == replay['current_series_revision']
     passed('an existing slot resolves to its canonical UUID without state, provenance, or revision mutation')
+
+    # Simulate a timezone database update changing the current boundary. The
+    # immutable task value is deliberately perturbed using test-only trigger
+    # bypass to model a boundary different from the value frozen at creation.
+    frozen_sid, frozen_rid, _ = series_fixture()
+    frozen_revision = row('public.recurring_series', frozen_sid)['generation_revision']
+    frozen_result = call(frozen_sid, frozen_rid, 1, revision=frozen_revision)
+    frozen_before = row('public.tasks', frozen_result['task_id'])
+    frozen_request = ident()
+    frozen_probe = fixture(f"""BEGIN;
+        CREATE OR REPLACE FUNCTION recurrence_private.resolve_boundary(local_date date,zone text)
+        RETURNS timestamptz LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path=''
+        AS $$ BEGIN RAISE EXCEPTION 'boundary drift probe'; END $$;
+        SELECT set_config('request.jwt.claim.sub','{A}',true);
+        SET LOCAL ROLE authenticated;
+        SELECT public.ensure_recurring_occurrence('{frozen_sid}','{frozen_rid}',1,'{frozen_request}',1);
+        ROLLBACK;""")
+    resolved_frozen = json.loads(next(line for line in frozen_probe.splitlines() if line.startswith('{')))
+    frozen_after_fixture = row('public.tasks', frozen_result['task_id'])
+    assert resolved_frozen['resolution'] == 'existing_slot' and resolved_frozen['task_id'] == frozen_result['task_id']
+    assert row('public.tasks', frozen_result['task_id']) == frozen_after_fixture
+    assert frozen_after_fixture['original_available_at'] == frozen_before['original_available_at']
+    passed('existing-slot resolution does not recompute frozen availability from current timezone-boundary data')
+
+    due_sid, due_rid, _ = series_fixture(date_field='due_date')
+    due_revision = row('public.recurring_series', due_sid)['generation_revision']
+    due_result = call(due_sid, due_rid, 1, revision=due_revision)
+    due_task = row('public.tasks', due_result['task_id'])
+    assert due_task['due_date'] == due_task['original_scheduled_date'] and due_task['planned_date'] is None
+    passed('Due-field materialization writes the obligation date and leaves the Planned field empty')
+
+    blocked_sid, blocked_rid, _ = series_fixture()
+    blocked_revision = row('public.recurring_series', blocked_sid)['generation_revision']
+    blocked_request = ident()
+    blocked_existing = call(blocked_sid, blocked_rid, 1, request=blocked_request, revision=blocked_revision)
+    fixture(f"INSERT INTO recurrence_private.reconciliation_turns(series_id,user_id,last_attempt,boundary_blocked_at) VALUES('{blocked_sid}','{A}',clock_timestamp(),clock_timestamp())")
+    error(f"SELECT public.ensure_recurring_occurrence('{blocked_sid}','{blocked_rid}',2,'{ident()}',{blocked_revision + 1})", '55000')
+    resolved_while_blocked = call(blocked_sid, blocked_rid, 1, revision=1)
+    replay_while_blocked = user.scalar(f"SELECT public.ensure_recurring_occurrence('{blocked_sid}','{blocked_rid}',1,'{blocked_request}',{blocked_revision})")
+    assert json.loads(replay_while_blocked)['receipt_replayed'] is True
+    assert resolved_while_blocked['resolution'] == 'existing_slot' and resolved_while_blocked['task_id'] == blocked_existing['task_id']
+    assert admin.scalar(f"SELECT count(*) FROM public.tasks WHERE recurring_series_id='{blocked_sid}'") == '2'
+    passed('quarantine rejects fresh slot creation while existing-slot identity remains readable')
 
     replace_sid, replace_rid, _ = series_fixture(policy='replace')
     replace_revision = row('public.recurring_series', replace_sid)['generation_revision']

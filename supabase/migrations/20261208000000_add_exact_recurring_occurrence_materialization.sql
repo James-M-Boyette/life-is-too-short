@@ -27,6 +27,8 @@ GRANT SELECT ON recurrence_private.action_receipts TO recurrence_materializer;
 GRANT INSERT(user_id,request_id,operation,series_id,task_id,request,applied_revision,affected_task_ids)
     ON recurrence_private.action_receipts TO recurrence_materializer;
 GRANT SELECT(rule_id,next_index,user_id,series_id) ON recurrence_private.generation_progress TO recurrence_materializer;
+GRANT SELECT(series_id,user_id,boundary_blocked_at)
+    ON recurrence_private.reconciliation_turns TO recurrence_materializer;
 
 CREATE POLICY materializer_series_read ON public.recurring_series FOR SELECT TO recurrence_materializer
     USING(user_id=(SELECT recurrence_private.request_owner()));
@@ -45,6 +47,8 @@ CREATE POLICY materializer_receipt_read ON recurrence_private.action_receipts FO
 CREATE POLICY materializer_receipt_insert ON recurrence_private.action_receipts FOR INSERT TO recurrence_materializer
     WITH CHECK(user_id=(SELECT recurrence_private.request_owner()) AND operation='ensure');
 CREATE POLICY materializer_progress_read ON recurrence_private.generation_progress FOR SELECT TO recurrence_materializer
+    USING(user_id=(SELECT recurrence_private.request_owner()));
+CREATE POLICY materializer_blocked_read ON recurrence_private.reconciliation_turns FOR SELECT TO recurrence_materializer
     USING(user_id=(SELECT recurrence_private.request_owner()));
 
 GRANT EXECUTE ON FUNCTION recurrence_private.request_owner(),recurrence_private.resolve_boundary(date,text),
@@ -126,7 +130,6 @@ BEGIN
         IF FOUND THEN
             nominal:=recurrence_private.fixed_slot_date(rule.anchor_date,rule.frequency,rule.interval,rule.weekdays,p_slot_index,rule.end_date);
             IF nominal IS NULL OR existing_task.original_scheduled_date IS DISTINCT FROM nominal
-               OR existing_task.original_available_at IS DISTINCT FROM recurrence_private.resolve_boundary(nominal,rule.timezone)
                OR existing_task.recurrence_calendar_anchor_date IS DISTINCT FROM rule.anchor_date
                OR existing_task.recurrence_policy IS DISTINCT FROM rule.unfinished_policy
                OR existing_task.generated_from_task_id IS NOT NULL OR existing_task.recurrence_advanced_at IS NOT NULL THEN
@@ -142,6 +145,10 @@ BEGIN
             END IF;
             IF series.state<>'active' THEN
                 RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='Only an Active fixed series can create an occurrence';
+            END IF;
+            IF EXISTS(SELECT FROM recurrence_private.reconciliation_turns t
+                WHERE t.series_id=series.id AND t.user_id=owner_id AND t.boundary_blocked_at IS NOT NULL) THEN
+                RAISE EXCEPTION USING ERRCODE='55000',MESSAGE='RECURRENCE_BOUNDARY_REPAIR_REQUIRED';
             END IF;
             IF NOT recurrence_private.valid_timezone(rule.timezone) THEN
                 RAISE EXCEPTION USING ERRCODE='22023',MESSAGE='Invalid recurrence timezone';
