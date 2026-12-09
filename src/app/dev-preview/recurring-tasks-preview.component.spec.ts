@@ -15,6 +15,18 @@ describe('RecurringTasksPreviewComponent', () => {
         fixture.detectChanges();
     });
 
+    async function chooseProjectedMenuAction(label: string): Promise<void> {
+        (fixture.nativeElement.querySelector('.projected-row .more-actions-btn') as HTMLButtonElement).click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        const item = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"] a'))
+            .find((candidate) => candidate.textContent?.includes(label));
+        if (!item) throw new Error(`Projected menu item not found: ${label}`);
+        item.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+    }
+
     it('opens the real repeat editor from the task menu and previews conversion locally', async () => {
         const moreActions = fixture.nativeElement.querySelector('.more-actions-btn') as HTMLButtonElement;
         moreActions.click();
@@ -144,5 +156,196 @@ describe('RecurringTasksPreviewComponent', () => {
         expect(fixture.nativeElement.textContent).toContain(
             'A successful Resume creates the first pending occurrence on this date',
         );
+    });
+
+    it('shows fixed projections and materializes before applying an occurrence action', async () => {
+        fixture.componentInstance['completeLocalConversion']({
+            mode: 'fixed',
+            frequency: 'week',
+            interval: 1,
+            weekdays: [4],
+            anchorDate: '2026-12-08',
+            endDate: null,
+            dateField: 'planned_date',
+            timeZone: 'UTC',
+            unfinishedPolicy: 'replace',
+        });
+        fixture.detectChanges();
+
+        const projectionList = fixture.nativeElement.querySelector(
+            '.recurring-preview__projection app-task-list',
+        );
+        expect(projectionList.textContent).toContain('Projected · Planned');
+        expect(fixture.nativeElement.querySelectorAll('app-projected-occurrence-row')).toHaveLength(1);
+
+        (projectionList.querySelector('.complete-toggle') as HTMLButtonElement).click();
+        fixture.detectChanges();
+
+        expect(fixture.nativeElement.querySelectorAll('app-projected-occurrence-row')).toHaveLength(0);
+        expect(fixture.nativeElement.textContent).toContain('Completed occurrence shown');
+        expect(fixture.nativeElement.textContent).not.toContain('successor occurrence');
+        expect(fixture.componentInstance['materializedTask']()?.recurrence_outcome).toBe('completed');
+    });
+
+    it('keeps an uncertain slot retryable with the same projected Skip intention', async () => {
+        fixture.componentInstance['completeLocalConversion']({
+            mode: 'fixed',
+            frequency: 'week',
+            interval: 1,
+            weekdays: [4],
+            anchorDate: '2026-12-08',
+            endDate: null,
+            dateField: 'planned_date',
+            timeZone: 'UTC',
+            unfinishedPolicy: 'replace',
+        });
+        fixture.componentInstance['chooseProjectionMode']('uncertain');
+        fixture.detectChanges();
+
+        await chooseProjectedMenuAction('Skip occurrence');
+        fixture.detectChanges();
+        expect(fixture.nativeElement.textContent).toContain('mock response was lost');
+        expect(fixture.nativeElement.querySelectorAll('app-projected-occurrence-row')).toHaveLength(1);
+
+        Array.from(
+            fixture.nativeElement.querySelectorAll(
+                '.recurring-preview__projection > button',
+            ) as NodeListOf<HTMLButtonElement>,
+        )
+            .find((button) => button.textContent?.trim() === 'Retry original materialization')!
+            .click();
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('[role="dialog"]')?.textContent).toContain(
+            'Skip this occurrence?',
+        );
+        fixture.nativeElement.querySelector('[role="dialog"] button:last-child')!.click();
+        fixture.detectChanges();
+        expect(fixture.componentInstance['materializedTask']()?.recurrence_outcome).toBe('skipped');
+    });
+
+    it('pauses future projections without materializing and keeps existing obligations visible', async () => {
+        fixture.componentInstance['completeLocalConversion']({
+            mode: 'fixed',
+            frequency: 'week',
+            interval: 1,
+            weekdays: [4],
+            anchorDate: '2026-12-08',
+            endDate: null,
+            dateField: 'planned_date',
+            timeZone: 'UTC',
+            unfinishedPolicy: 'replace',
+        });
+        fixture.detectChanges();
+        await chooseProjectedMenuAction('Pause repetition');
+        fixture.detectChanges();
+        fixture.nativeElement.querySelector('[role="dialog"] button:last-child')!.click();
+        fixture.detectChanges();
+
+        expect(fixture.componentInstance['seriesState']()).toBe('paused');
+        expect(fixture.componentInstance['materializedTask']()).toBeNull();
+        expect(fixture.componentInstance['task']().recurring_series_id).toBe('ui-preview-series-1');
+        expect(fixture.nativeElement.querySelectorAll('app-projected-occurrence-row')).toHaveLength(0);
+    });
+
+    it('does not project future successors for a completion-based rule', () => {
+        fixture.componentInstance['completeLocalConversion']({
+            mode: 'after_completion',
+            frequency: 'week',
+            interval: 1,
+            anchorDate: '2026-12-08',
+            endDate: null,
+            dateField: 'planned_date',
+            timeZone: 'UTC',
+        });
+        fixture.detectChanges();
+
+        expect(fixture.nativeElement.textContent).toContain(
+            'Completion-based rules show existing obligations only',
+        );
+        expect(fixture.nativeElement.querySelectorAll('app-projected-occurrence-row')).toHaveLength(0);
+    });
+
+    it('materializes before forwarding Edit and Reschedule to the persisted task controls', async () => {
+        fixture.componentInstance['completeLocalConversion']({
+            mode: 'fixed',
+            frequency: 'week',
+            interval: 1,
+            weekdays: [4],
+            anchorDate: '2026-12-08',
+            endDate: null,
+            dateField: 'planned_date',
+            timeZone: 'UTC',
+            unfinishedPolicy: 'replace',
+        });
+        fixture.detectChanges();
+        await chooseProjectedMenuAction('Edit task');
+
+        expect(fixture.componentInstance['materializedTask']()).not.toBeNull();
+        expect(fixture.nativeElement.querySelector('app-task-content-editor')).toBeTruthy();
+
+        fixture.componentInstance['resetPreview']();
+        fixture.componentInstance['completeLocalConversion']({
+            mode: 'fixed',
+            frequency: 'week',
+            interval: 1,
+            weekdays: [4],
+            anchorDate: '2026-12-08',
+            endDate: null,
+            dateField: 'planned_date',
+            timeZone: 'UTC',
+            unfinishedPolicy: 'replace',
+        });
+        fixture.detectChanges();
+        (fixture.nativeElement.querySelector('.projected-row .schedule-task-btn') as HTMLButtonElement).click();
+        fixture.detectChanges();
+
+        expect(fixture.componentInstance['materializedTask']()).not.toBeNull();
+        expect(fixture.nativeElement.querySelector('app-task-scheduler')).toBeTruthy();
+    });
+
+    it('shows rule-cutover removal of unmaterialized slots while retaining persisted task rows', () => {
+        fixture.componentInstance['completeLocalConversion']({
+            mode: 'fixed',
+            frequency: 'week',
+            interval: 1,
+            weekdays: [4],
+            anchorDate: '2026-12-08',
+            endDate: null,
+            dateField: 'planned_date',
+            timeZone: 'UTC',
+            unfinishedPolicy: 'replace',
+        });
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelectorAll('app-projected-occurrence-row')).toHaveLength(1);
+        fixture.nativeElement.querySelector('.recurring-preview__projection > button').click();
+        fixture.detectChanges();
+
+        expect(fixture.nativeElement.querySelectorAll('app-projected-occurrence-row')).toHaveLength(0);
+        expect(fixture.nativeElement.querySelector('app-task-row')).toBeTruthy();
+        expect(fixture.nativeElement.textContent).toContain('rule cutover removed the old unmaterialized projection');
+    });
+
+    it('switches the synthetic occurrence between Today and Upcoming date sections', () => {
+        fixture.componentInstance['completeLocalConversion']({
+            mode: 'fixed',
+            frequency: 'week',
+            interval: 1,
+            weekdays: [4],
+            anchorDate: '2026-12-08',
+            endDate: null,
+            dateField: 'planned_date',
+            timeZone: 'UTC',
+            unfinishedPolicy: 'replace',
+        });
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('.recurring-preview__projection h3').textContent).toContain('Upcoming');
+        expect(fixture.componentInstance['projectedOccurrences']()[0].originalScheduledDate).toBe('2026-12-10');
+
+        fixture.nativeElement
+            .querySelector('.recurring-preview__projection-modes[aria-label="Projected task date"] button')
+            .click();
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('.recurring-preview__projection h3').textContent).toContain('Today');
+        expect(fixture.componentInstance['projectedOccurrences']()[0].originalScheduledDate).toBe('2026-12-09');
     });
 });

@@ -6,6 +6,7 @@ import { By } from '@angular/platform-browser';
 import { CdkDrag, CdkDropList } from '@angular/cdk/drag-drop';
 import { vi } from 'vitest';
 import type { Task } from '@/features/tasks/models/tasks.model';
+import type { ProjectedOccurrence } from '@/features/tasks/recurrence/recurrence-read.model';
 
 describe('TaskListComponent', () => {
     let component: TaskListComponent;
@@ -101,6 +102,44 @@ describe('TaskListComponent', () => {
         for (const host of fixture.nativeElement.querySelectorAll('app-task-row')) {
             expect(getComputedStyle(host).display).toBe('contents');
         }
+    });
+
+    it('renders projections as non-task rows outside the CDK task ordering data', () => {
+        const persisted = { id: 'persisted', title: 'Persisted' } as Task;
+        const projection: ProjectedOccurrence = {
+            kind: 'projection',
+            seriesId: 'series-1',
+            ruleVersionId: 'rule-1',
+            slotIndex: 3,
+            slotKey: '["series-1","rule-1",3]',
+            dateField: 'planned_date',
+            originalScheduledDate: '2026-11-08',
+            availableOn: { date: '2026-11-08', timeZone: 'UTC' },
+            expiresOn: null,
+            title: 'Projected task',
+            description: null,
+            projectId: null,
+        };
+        fixture.componentRef.setInput('tasks', [persisted]);
+        fixture.componentRef.setInput('projections', [projection]);
+        fixture.componentRef.setInput('draggable', true);
+        fixture.detectChanges();
+
+        const dropList = fixture.debugElement.query(By.directive(CdkDropList))
+            .injector.get(CdkDropList<Task[]>);
+        const actionRequested = vi.fn();
+        component.projectedActionRequested.subscribe(actionRequested);
+        fixture.nativeElement
+            .querySelector('app-projected-occurrence-row button')
+            .click();
+        fixture.detectChanges();
+
+        expect(dropList.data).toEqual([persisted]);
+        expect(fixture.debugElement.queryAll(By.directive(CdkDrag))).toHaveLength(1);
+        expect(fixture.nativeElement.textContent).toContain('Projected task');
+        expect(actionRequested).toHaveBeenCalledWith(
+            expect.objectContaining({ projection, action: 'complete' }),
+        );
     });
 
     it('blocks internal sorting across sections and emits subgroup-relative reorder indices and neighbors', () => {

@@ -215,7 +215,7 @@ describe('RepeatEditorComponent', () => {
         expect(dialog().querySelector('.repeat-editor__notice')?.textContent).toContain(
             'will move its Planned date from December 10, 2026 to December 14, 2026',
         );
-        expect(fixture.componentInstance.task().due_date).toBeNull();
+        expect(fixture.componentInstance.task()?.due_date).toBeNull();
     });
 
     it('submits manually entered start and end dates from the date-picker model', () => {

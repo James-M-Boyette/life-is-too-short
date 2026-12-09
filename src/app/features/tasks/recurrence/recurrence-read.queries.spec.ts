@@ -219,6 +219,22 @@ describe('coherent recurrence working-set RPC reader', () => {
         expect(result.resourceLimits.workingSetTaskLimit).toBeNull();
     });
 
+    it('uses an owner-scoped management cursor while retaining the coherent snapshot contract', async () => {
+        const after = 'series-fixed';
+        const { client, rpc } = rpcClient(response());
+        const result = await readRecurrenceAwareSnapshot(client, owner, {
+            projectionHorizon: horizon,
+            managementAfter: after,
+        });
+
+        expect(rpc).toHaveBeenCalledExactlyOnceWith(
+            'read_recurring_task_working_set',
+            expect.objectContaining({ p_management_after: after }),
+        );
+        expect(result.consistency.status).toBe('consistent');
+        expect(result.managementPage.series.every((series) => series.id > after)).toBe(true);
+    });
+
     it('passes adapter-produced canonical slot identities into projection deduplication', async () => {
         const value = response({
             materialized_slots: [

@@ -53,6 +53,7 @@ function snapshotQuery(response: unknown, continuation = false) {
 describe('TasksStore', () => {
     let store: TasksStore;
     let userId: ReturnType<typeof signal<string | null>>;
+    let authSessionGeneration: ReturnType<typeof signal<number>>;
     let single: ReturnType<typeof vi.fn>;
     let from: ReturnType<typeof vi.fn>;
     let update: ReturnType<typeof vi.fn>;
@@ -71,6 +72,7 @@ describe('TasksStore', () => {
         rpc = vi.fn();
         single = vi.fn();
         userId = signal<string | null>(null);
+        authSessionGeneration = signal(0);
 
         const channel = {
             on: vi.fn(),
@@ -104,7 +106,7 @@ describe('TasksStore', () => {
                 { provide: TASK_SYNC_CONFIG, useValue: { mode: 'postgres-changes', recurrenceReadEnabled: false, safetyRefreshMs: 120_000 } },
                 {
                     provide: AuthStore,
-                    useValue: { userId },
+                    useValue: { userId, sessionGeneration: authSessionGeneration },
                 },
                 {
                     provide: SUPABASE_CLIENT,
@@ -130,6 +132,15 @@ describe('TasksStore', () => {
         userId.set(id); TestBed.tick();
         loaded.resolve({ data: [], error: null }); await loaded.promise; await vi.waitFor(() => expect(store.loading()).toBe(false));
     }
+
+    it('invalidates same-owner pending task state only when the auth session identity changes', async () => {
+        await authenticateForCreation();
+        store.tasks.set([createTask()]);
+        authSessionGeneration.set(1);
+        TestBed.tick();
+
+        expect(store.tasks()).toEqual([]);
+    });
 
     async function authenticateApiOnly() {
         const config = TestBed.inject(TASK_SYNC_CONFIG);

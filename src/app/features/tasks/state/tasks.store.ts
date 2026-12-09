@@ -134,6 +134,9 @@ export class TasksStore {
     /** Immutable server response; `tasks` may additionally contain newer local optimistic overlays. */
     readonly recurrenceServerSnapshot = this.recurrenceServerSnapshotState.asReadonly();
     private readonly recurrenceProjectionReferenceInstantState = signal<string | null>(null);
+    private readonly recurrenceProjectionStatusState = signal<
+        'disabled' | 'loading' | 'ready' | 'unavailable'
+    >('disabled');
     private readonly supabase = inject(SUPABASE_CLIENT);
     readonly loading = signal(false); // Are we fetching them?
     readonly creating = signal(false); // Are we in the process of creating a new task (showing the form)?
@@ -146,6 +149,7 @@ export class TasksStore {
     private readonly taskRevisions = new Map<string, number>();
     private sessionGeneration = 0;
     private latestRefreshRequest = 0;
+    private recurringManagementCursor: string | null = null;
     /** Identity of the last fully applied snapshot, used to retire acknowledged requests safely. */
     private latestPublishedSnapshot: CoherentRecurringPublication | null = null;
     readonly error = signal<string | null>(null); // Did fetching or mutating fail?
@@ -170,6 +174,11 @@ export class TasksStore {
             return null;
         }
         return evaluateFixedOccurrenceProjections(snapshot, referenceInstant);
+    });
+    readonly fixedOccurrenceProjectionStatus = computed(() => {
+        const state = this.recurrenceProjectionStatusState();
+        if (state !== 'ready') return state;
+        return this.fixedOccurrenceProjections()?.status === 'unavailable' ? 'unavailable' : state;
     });
     private wakeSync: (() => void) | null = null;
     private syncConnectionFailed = false;
@@ -297,9 +306,14 @@ export class TasksStore {
         // Baseline refresh + realtime subscription lifecycle
         effect((onCleanup) => {
             const userId = this.auth.userId();
+            // Same-owner session replacement must invalidate pending writes too. Routine
+            // TOKEN_REFRESHED and same-session visibility SIGNED_IN do not change this value.
+            const authSessionGeneration = this.auth.sessionGeneration?.() ?? 0;
+            void authSessionGeneration;
 
             // Invalidate requests started under the previous session.
             this.sessionGeneration++;
+            this.recurringManagementCursor = null;
             this.recurringOperations.resetForSession(this.sessionGeneration);
 
             this.taskMutationQueues.clear();
@@ -325,6 +339,13 @@ export class TasksStore {
             this.tasks.set([]);
             this.recurrenceServerSnapshotState.set(null);
             this.recurrenceProjectionReferenceInstantState.set(null);
+            this.recurrenceProjectionStatusState.set(
+                this.syncConfig.recurrenceReadEnabled &&
+                    this.syncConfig.mode === 'api-only' &&
+                    userId
+                    ? 'loading'
+                    : 'disabled',
+            );
             this.latestPublishedSnapshot = null;
             // If no user, mark realtime as disconnected
             if (!userId) {
@@ -600,12 +621,23 @@ export class TasksStore {
     }
 
     async refreshTasks(): Promise<boolean> {
+        return this.refreshTasksAtManagementCursor(this.recurringManagementCursor);
+    }
+
+    async refreshRecurringManagementPage(after: string | null): Promise<boolean> {
+        if (!this.syncConfig.recurrenceReadEnabled || this.syncConfig.mode !== 'api-only') {
+            throw new Error('Recurring series management requires the API-only recurrence reader.');
+        }
+        return this.refreshTasksAtManagementCursor(after);
+    }
+
+    private async refreshTasksAtManagementCursor(after: string | null): Promise<boolean> {
         this.backgroundAbort?.abort(new Error('Task synchronization superseded by manual refresh'));
         const generation = this.sessionGeneration;
         const userId = this.auth.userId();
         const controller = new AbortController();
         const timeoutMessage = 'Task refresh timed out. Check your connection and try again.';
-        const snapshot = this.refreshSnapshot(false, controller.signal);
+        const snapshot = this.refreshSnapshot(false, controller.signal, after);
         const request = this.latestRefreshRequest;
         try {
             const result = await this.withSnapshotDeadline(snapshot, controller, timeoutMessage);
@@ -620,6 +652,8 @@ export class TasksStore {
             ) {
                 this.error.set(timeoutMessage);
                 this.loading.set(false);
+                if (this.syncConfig.recurrenceReadEnabled)
+                    this.recurrenceProjectionStatusState.set('unavailable');
                 this.wakeSync?.();
             }
             throw error;
@@ -651,6 +685,7 @@ export class TasksStore {
     private async refreshSnapshot(
         background: boolean,
         signal: AbortSignal,
+        managementAfter: string | null = this.recurringManagementCursor,
     ): Promise<{ applied: boolean; protected: boolean }> {
         const generationAtStart = this.sessionGeneration;
         const userIdAtStart = this.auth.userId();
@@ -669,6 +704,10 @@ export class TasksStore {
         if (!background) {
             this.loading.set(true);
             this.error.set(null);
+        }
+        if (this.syncConfig.recurrenceReadEnabled) {
+            this.recurrenceProjectionStatusState.set('loading');
+            this.recurrenceProjectionReferenceInstantState.set(null);
         }
 
         try {
@@ -693,6 +732,7 @@ export class TasksStore {
                     userIdAtStart,
                     {
                         projectionHorizon: { fromDate, throughDate: addLocalDays(fromDate, 89) },
+                        managementAfter,
                         signal,
                     },
                 );
@@ -784,9 +824,11 @@ export class TasksStore {
                 return this.sortDesc([...merged.values()]);
             });
             this.recurrenceServerSnapshotState.set(recurrenceSnapshot);
+            if (recurrenceSnapshot) this.recurringManagementCursor = managementAfter;
             this.recurrenceProjectionReferenceInstantState.set(
                 recurrenceSnapshot ? projectionReferenceInstant : null,
             );
+            this.recurrenceProjectionStatusState.set(recurrenceSnapshot ? 'ready' : 'disabled');
             this.latestPublishedSnapshot = userIdAtStart
                 ? {
                       ownerId: userIdAtStart,
@@ -803,6 +845,8 @@ export class TasksStore {
             return { applied: true, protected: protectedTasks };
         } catch (error: unknown) {
             if (ownsRefresh()) {
+                if (this.syncConfig.recurrenceReadEnabled)
+                    this.recurrenceProjectionStatusState.set('unavailable');
                 const message = error instanceof Error ? error.message : 'Failed to load tasks';
                 if (background)
                     this.syncError.set(
@@ -1570,6 +1614,10 @@ export class TasksStore {
         await this.runRecurringOutcomeIntent(taskId, 'skip');
     }
 
+    async completeRecurringOccurrence(taskId: string): Promise<void> {
+        await this.runRecurringOutcomeIntent(taskId, 'complete');
+    }
+
     async convertTaskToRecurring(taskId: string, rule: RecurringTaskConversionRule): Promise<void> {
         await this.runRecurringConversionIntent(taskId, rule);
     }
@@ -1622,24 +1670,93 @@ export class TasksStore {
     pendingRecurringTaskRecoveries(): readonly RecurringTaskRecovery[] {
         const ownerId = this.auth.userId();
         if (!ownerId) return [];
-        return this.recurringOperations.pendingRequestsForOwner(ownerId).flatMap((request) => {
-            if (
-                request.operation === 'complete' ||
-                request.operation === 'skip' ||
-                request.operation === 'restore' ||
-                request.operation === 'reschedule' ||
-                request.operation === 'convert'
-            ) {
-                return [
-                    {
-                        taskId: request.taskId,
-                        operation: request.operation,
-                        status: request.status,
-                    },
-                ];
-            }
-            return [];
-        });
+        const snapshot = this.recurrenceServerSnapshot();
+        const seriesTitle = (seriesId: string) =>
+            [...(snapshot?.series ?? []), ...(snapshot?.managementPage.series ?? [])].find(
+                (series) => series.id === seriesId && series.user_id === ownerId,
+            )?.template_title ?? null;
+        return this.recurringOperations
+            .pendingRequestsForOwner(ownerId)
+            .flatMap<RecurringTaskRecovery>((request) => {
+                if (
+                    request.operation === 'complete' ||
+                    request.operation === 'skip' ||
+                    request.operation === 'restore' ||
+                    request.operation === 'reschedule' ||
+                    request.operation === 'convert'
+                ) {
+                    const serverTask = snapshot?.tasks.find((task) => task.id === request.taskId);
+                    const slot = snapshot?.materializedSlots.find(
+                        (candidate) => candidate.taskId === request.taskId,
+                    );
+                    const visibleTask = this.tasks().find(
+                        (task) => task.id === request.taskId && task.user_id === ownerId,
+                    );
+                    const requestSeriesId =
+                        request.operation === 'complete' ||
+                        request.operation === 'skip' ||
+                        request.operation === 'restore' ||
+                        request.operation === 'reschedule'
+                            ? request.seriesId
+                            : slot?.seriesId;
+                    return [
+                        {
+                            kind: 'task' as const,
+                            taskId: request.taskId,
+                            operation: request.operation,
+                            status: request.status,
+                            taskTitle: serverTask?.title ?? visibleTask?.title ?? null,
+                            seriesTitle: requestSeriesId ? seriesTitle(requestSeriesId) : null,
+                            nominalDate:
+                                slot?.originalScheduledDate ??
+                                (
+                                    serverTask as
+                                        | Partial<{ original_scheduled_date: string }>
+                                        | undefined
+                                )?.original_scheduled_date ??
+                                null,
+                        },
+                    ];
+                }
+                if (request.operation === 'ensure') {
+                    return [
+                        {
+                            kind: 'materialization' as const,
+                            seriesId: request.seriesId,
+                            ruleId: request.ruleId,
+                            slotIndex: request.slotIndex,
+                            status: request.status,
+                            seriesTitle: seriesTitle(request.seriesId),
+                            nominalDate: request.originalScheduledDate,
+                        },
+                    ];
+                }
+                if (
+                    request.operation === 'pause' ||
+                    request.operation === 'end' ||
+                    request.operation === 'revise_fixed' ||
+                    request.operation === 'revise_completion' ||
+                    request.operation === 'resume_fixed' ||
+                    request.operation === 'resume_completion'
+                ) {
+                    return [
+                        {
+                            kind: 'series' as const,
+                            seriesId: request.seriesId,
+                            operation:
+                                request.operation === 'pause' || request.operation === 'end'
+                                    ? 'state'
+                                    : request.operation === 'revise_fixed' ||
+                                        request.operation === 'revise_completion'
+                                      ? 'revision'
+                                      : 'resume',
+                            status: request.status,
+                            seriesTitle: seriesTitle(request.seriesId),
+                        },
+                    ];
+                }
+                return [];
+            });
     }
 
     hasPendingRecurringOccurrenceReschedule(taskId: string): boolean {

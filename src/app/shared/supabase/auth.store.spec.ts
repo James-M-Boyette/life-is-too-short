@@ -12,7 +12,11 @@ import { SUPABASE_CLIENT } from './supabase.client';
 @Component({ template: '' })
 class Destination {}
 
-const session = (id: string) => ({ user: { id } }) as Session;
+const session = (id: string, sessionId = 'session-' + id) => ({
+    user: { id },
+    access_token: `header.${btoa(JSON.stringify({ session_id: sessionId }))}.signature`,
+    refresh_token: 'refresh-' + sessionId,
+}) as Session;
 
 describe('AuthStore initialization and callback', () => {
     let emit: (event: AuthChangeEvent, value: Session | null) => void;
@@ -78,13 +82,15 @@ describe('AuthStore initialization and callback', () => {
         expect(store.sessionGeneration()).toBe(2);
     });
 
-    it('tracks same-account sign-in attempts but ignores routine token refreshes', () => {
+    it('ignores visibility SIGNED_IN and token refresh notifications for the same session identity', () => {
         const store = TestBed.inject(AuthStore);
         emit('SIGNED_IN', session('A'));
         expect(store.sessionGeneration()).toBe(1);
         emit('TOKEN_REFRESHED', session('A'));
         expect(store.sessionGeneration()).toBe(1);
         emit('SIGNED_IN', session('A'));
+        expect(store.sessionGeneration()).toBe(1);
+        emit('SIGNED_IN', session('A', 'session-A-reauthenticated'));
         expect(store.sessionGeneration()).toBe(2);
     });
 

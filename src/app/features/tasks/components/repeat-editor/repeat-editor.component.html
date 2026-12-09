@@ -12,7 +12,7 @@
     [breakpoints]="{ '640px': 'calc(100vw - 1rem)' }"
     (onHide)="cancel.emit()">
     <div class="repeat-editor" [attr.aria-busy]="pending()">
-        <p class="repeat-editor__task">{{ task().title }}</p>
+        <p class="repeat-editor__task">{{ task()?.title ?? taskTitle() }}</p>
 
         @if (managementMode() === 'convert') {
             <div class="repeat-editor__group" role="group" aria-labelledby="repeat-basis-label">

@@ -77,3 +77,8 @@
     --task-drag-cursor: grabbing;
     cursor: grabbing;
 }
+.projection-status {
+    margin: 0.5rem 0;
+    color: var(--text-color-secondary);
+    font-size: 0.875rem;
+}

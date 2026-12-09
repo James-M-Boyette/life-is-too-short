@@ -42,6 +42,7 @@
 
         <app-task-row
             [task]="task"
+            [materializedAction]="materializedActionFor(task)"
             [contentFeedback]="contentFeedback()[task.id] ?? null"
             [projects]="projects()"
             [disabled]="taskActionsDisabled(task)"
@@ -55,8 +56,50 @@
             (contentSaved)="contentSaved.emit($event)"
             (projectChange)="projectChange.emit($event)"
             (repeatRequested)="repeatRequested.emit($event)"
-            (recurringActionRequested)="recurringActionRequested.emit($event)" />
+            (recurringActionRequested)="recurringActionRequested.emit($event)"
+            (materializedActionHandled)="materializedTaskActionHandled.emit($event)" />
     } @empty {
-        <li class="empty-message">{{ emptyMessage() }}</li>
+        @if (
+            !projections().length &&
+            projectionStatus() !== 'loading' &&
+            projectionStatus() !== 'unavailable'
+        ) {
+            <li class="empty-message">{{ emptyMessage() }}</li>
+        }
+    }
+    @if (projectionGroups().length) {
+        @for (group of projectionGroups(); track group.id) {
+            @if (group.projections.length) {
+                <li class="list__group-heading" role="presentation">
+                    <h3>
+                        {{ group.label }}
+                        <span class="list__group-count">{{ group.projections.length }}</span>
+                        <span class="sr-only">projected occurrences</span>
+                    </h3>
+                </li>
+                @for (projection of group.projections; track projection.slotKey) {
+                    <app-projected-occurrence-row
+                        [projection]="projection"
+                        [disabled]="disabled()"
+                        [canManageSeries]="seriesCanBeManaged(projection)"
+                        (actionRequested)="projectedActionRequested.emit($event)"
+                        (seriesActionRequested)="projectedSeriesActionRequested.emit($event)" />
+                }
+            }
+        }
+    } @else {
+        @for (projection of projections(); track projection.slotKey) {
+            <app-projected-occurrence-row
+                [projection]="projection"
+                [disabled]="disabled()"
+                [canManageSeries]="seriesCanBeManaged(projection)"
+                (actionRequested)="projectedActionRequested.emit($event)"
+                (seriesActionRequested)="projectedSeriesActionRequested.emit($event)" />
+        }
     }
 </ul>
+@if (projectionStatus() === 'loading') {
+    <p class="projection-status" role="status">Updating recurring schedule…</p>
+} @else if (projectionStatus() === 'unavailable') {
+    <p class="projection-status" role="status">Recurring schedule temporarily unavailable.</p>
+}

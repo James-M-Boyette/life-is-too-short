@@ -67,7 +67,8 @@ function humanDate(date: string): string {
     styleUrl: './repeat-editor.component.scss',
 })
 export class RepeatEditorComponent implements OnInit {
-    readonly task = input.required<Task>();
+    readonly task = input<Task | null>(null);
+    readonly taskTitle = input('');
     readonly today = input.required<string>();
     readonly pending = input(false);
     readonly disabled = input(false);
@@ -157,9 +158,10 @@ export class RepeatEditorComponent implements OnInit {
                 (this.mode() === 'fixed' || this.completionHeadState() === 'headless'));
         return occurrenceRequired && this.firstOccurrenceDate() > end;
     });
-    protected readonly hasBothDates = computed(
-        () => !!this.task().planned_date && !!this.task().due_date,
-    );
+    protected readonly hasBothDates = computed(() => {
+        const task = this.task();
+        return !!task?.planned_date && !!task.due_date;
+    });
     protected readonly dateChoiceRequired = computed(() => this.hasBothDates() && !this.field());
     protected readonly weeklySelectionRequired = computed(
         () =>
@@ -188,7 +190,7 @@ export class RepeatEditorComponent implements OnInit {
         const date = this.startDate();
         const field = this.field();
         if (!date || !field) return null;
-        const existing = this.task()[field];
+        const existing = this.task()?.[field] ?? null;
         if (existing === date) return null;
         return existing
             ? 'Making this recurring will move its ' +
@@ -304,7 +306,7 @@ export class RepeatEditorComponent implements OnInit {
         if (this.blocked() || !field) return;
         this.field.set(field);
         if (this.managementMode() === 'convert') {
-            this.startDate.set(this.task()[field] ?? this.today());
+            this.startDate.set(this.task()?.[field] ?? this.today());
         }
         this.ensureWeeklyDefault();
     }
@@ -424,6 +426,11 @@ export class RepeatEditorComponent implements OnInit {
 
     private setInitialField(): void {
         const task = this.task();
+        if (!task) {
+            this.field.set(null);
+            this.startDate.set(this.today());
+            return;
+        }
         if (task.planned_date && task.due_date) {
             this.field.set(null);
             this.startDate.set(this.today());

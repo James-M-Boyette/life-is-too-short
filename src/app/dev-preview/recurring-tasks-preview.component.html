@@ -46,6 +46,59 @@
             (toggleDone)="taskCompleted($event)" />
     </section>
 
+    <section
+        class="recurring-preview__projection"
+        aria-label="Today and Upcoming projection preview">
+        <h2>Today and Upcoming</h2>
+        <p>
+            Synthetic fixed slots appear here as projections. Selecting an occurrence action first
+            materializes its natural slot, then applies the action to the local persisted task.
+        </p>
+        <div class="recurring-preview__projection-modes" aria-label="Mock materialization response">
+            <span>Materialization response:</span>
+            <button type="button" (click)="chooseProjectionMode('success')">Success</button>
+            <button type="button" (click)="chooseProjectionMode('uncertain')">Uncertain</button>
+        </div>
+        <div class="recurring-preview__projection-modes" aria-label="Projected task date">
+            <span>Preview date:</span>
+            <button type="button" (click)="projectionScope.set('today')">Today</button>
+            <button type="button" (click)="projectionScope.set('upcoming')">Upcoming</button>
+        </div>
+        @if (currentRule()?.mode === 'fixed' && seriesState() === 'active') {
+            <button type="button" (click)="simulateRuleCutover()"> Simulate rule cutover </button>
+        }
+        @if (currentRule()?.mode === 'after_completion') {
+            <p class="recurring-preview__hint">
+                Completion-based rules show existing obligations only; no future successor is
+                predicted.
+            </p>
+        }
+        <h3>{{ projectionScope() | titlecase }} · {{ projectionDate() | date: 'mediumDate' }}</h3>
+        <app-task-list
+            [tasks]="materializedTask() ? [materializedTask()!] : []"
+            [projections]="projectedOccurrences()"
+            [projectionStatus]="'ready'"
+            [materializedTaskAction]="materializedAction()"
+            [recurrenceEnabled]="true"
+            [recurrenceSnapshot]="recurrenceSnapshot()"
+            [hasPendingSeriesOperation]="hasNoPendingOperation"
+            (projectedActionRequested)="projectedActionRequested($event)"
+            (projectedSeriesActionRequested)="projectedSeriesActionRequested($event)"
+            (materializedTaskActionHandled)="clearMaterializedAction($event)"
+            (toggleDone)="taskCompleted($event)"
+            (scheduleRequested)="openLocalSchedule($event)"
+            (recurringActionRequested)="requestRecurringAction($event)"
+            emptyMessage="No materialized occurrences." />
+        @if (projectionMessage(); as message) {
+            <p role="status">{{ message }}</p>
+        }
+        @if (projectionRun() === 'uncertain') {
+            <button type="button" (click)="retryProjectionMaterialization()">
+                Retry original materialization
+            </button>
+        }
+    </section>
+
     @if (restoreInformation()) {
         <section class="recurring-preview__success" role="status">
             Occurrence restored. Other occurrences and the repetition schedule are unchanged.
