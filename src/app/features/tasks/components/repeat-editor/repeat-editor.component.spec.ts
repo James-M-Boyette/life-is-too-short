@@ -211,11 +211,18 @@ describe('RepeatEditorComponent', () => {
     it('offers the weekday shortcut only for fixed daily conversion and hides weekday guidance for completion recurrence', async () => {
         mountTask(task());
         await fixture.whenStable();
+        fixture.componentInstance['changeInterval'](3);
         button('Repeat on specific weekdays instead').click();
         fixture.detectChanges();
         await fixture.whenStable();
         expect(dialog().querySelector('[aria-label="Days of the week"]')).toBeTruthy();
         expect(fixture.componentInstance['frequency']()).toBe('week');
+        expect(fixture.componentInstance['interval']()).toBe(1);
+
+        fixture.componentInstance['changeInterval'](4);
+        fixture.componentInstance['changeFrequency']('month');
+        fixture.componentInstance['changeFrequency']('week');
+        expect(fixture.componentInstance['interval']()).toBe(4);
 
         selectButton('Completion date');
         expect(dialog().querySelector('[aria-label="Days of the week"]')).toBeNull();
@@ -232,6 +239,38 @@ describe('RepeatEditorComponent', () => {
         expect(dialog().querySelector('#repeat-summary-heading')?.textContent).toContain(
             'Schedule summary',
         );
+    });
+
+    it('preserves the conversion start boundary across completion and fixed mode changes', () => {
+        mountTask(task({ planned_date: null }));
+        fixture.componentInstance['changeFrequency']('week');
+        fixture.componentInstance['toggleWeekday'](2);
+        setDate('repeat-start-date', '2026-12-11');
+        fixture.componentInstance['toggleWeekday'](5);
+        fixture.detectChanges();
+        expect(fixture.componentInstance['startDate']()).toBe('2026-12-15');
+
+        fixture.componentInstance['setMode']('after_completion');
+        expect(fixture.componentInstance['startDate']()).toBe('2026-12-11');
+        fixture.componentInstance['changeFrequency']('day');
+        fixture.componentInstance['changeFrequency']('week');
+        expect(fixture.componentInstance['startDate']()).toBe('2026-12-11');
+
+        const saved = vi.fn();
+        fixture.componentInstance.save.subscribe(saved);
+        fixture.componentInstance['submit']();
+        expect(saved).toHaveBeenCalledWith(
+            expect.objectContaining({
+                mode: 'after_completion',
+                anchorDate: '2026-12-11',
+                frequency: 'week',
+            }),
+        );
+        expect(saved.mock.calls[0][0]).not.toHaveProperty('weekdays');
+
+        fixture.componentInstance['setMode']('fixed');
+        expect(fixture.componentInstance['startDate']()).toBe('2026-12-15');
+        expect(fixture.componentInstance['selectedWeekdays']()).toEqual([2]);
     });
 
     it('recalculates the initial weekly date when the interval changes', async () => {

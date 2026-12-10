@@ -321,6 +321,10 @@ export class RepeatEditorComponent implements OnInit {
     protected setMode(mode: 'fixed' | 'after_completion'): void {
         if (this.blocked()) return;
         this.mode.set(mode);
+        if (this.managementMode() === 'convert') {
+            if (mode === 'after_completion') this.startDate.set(this.conversionStartBoundary());
+            else this.synchronizeConversionWeeklyStart();
+        }
         this.ensureWeeklyDefault();
     }
 
@@ -382,6 +386,7 @@ export class RepeatEditorComponent implements OnInit {
     protected chooseSpecificWeekdays(): void {
         if (this.blocked()) return;
         this.frequency.set('week');
+        this.interval.set(1);
         this.selectedWeekdays.set([]);
         this.synchronizeConversionWeeklyStart();
     }

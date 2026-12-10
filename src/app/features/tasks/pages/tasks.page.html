@@ -1,8 +1,4 @@
-<section
-    class="tasks-page"
-    [class.tasks-page--recurring]="view() === 'recurring'"
-    tabindex="-1"
-    aria-label="Tasks">
+<section class="tasks-page" tabindex="-1" aria-label="Tasks">
     <!-- App Header -->
     <!-- TODO: MOVE THIS to a seperate component and inject into parent -->
     <app-tasks-header
@@ -128,297 +124,88 @@
         </section>
     }
 
-    @if (view() === 'today') {
-        <div class="today-toolbar">
-            <div class="today-toolbar__description">
-                @if (isTodayPlanning()) {
-                    <span class="today-toolbar__title">Plan your day</span>
-                    <span class="today-toolbar__subtitle">
-                        Move tasks between Today, Unscheduled and Overdue.
-                    </span>
-                } @else {
-                    <span class="today-toolbar__title">Only today's priorities</span>
-                    <span class="today-toolbar__subtitle">
-                        Stay focused on what matters right now.
-                    </span>
-                }
-            </div>
-
-            <div class="today-toolbar__modes" role="group" aria-label="Today layout">
-                <button
-                    type="button"
-                    class="today-toolbar__mode"
-                    [class.today-toolbar__mode--active]="!isTodayPlanning()"
-                    [attr.aria-pressed]="!isTodayPlanning()"
-                    (click)="setTodayLayout('focus')">
-                    <tabler-icon
-                        [icon]="icons.listCheck"
-                        [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
-                    Focus
-                </button>
-
-                <button
-                    type="button"
-                    class="today-toolbar__mode"
-                    [class.today-toolbar__mode--active]="isTodayPlanning()"
-                    [attr.aria-pressed]="isTodayPlanning()"
-                    (click)="setTodayLayout('planning')">
-                    <tabler-icon
-                        [icon]="icons.layoutGrid"
-                        [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
-                    Plan
-                </button>
-            </div>
-        </div>
-
-        <section
-            class="today-board"
-            [class.today-board--focus]="!isTodayPlanning()"
-            [class.today-board--planning]="isTodayPlanning()"
-            aria-label="Today's task board">
-            <section class="today-board__column" aria-labelledby="today-heading">
-                <div class="today-board__column-header">
-                    <h2 id="today-heading">
-                        Today ({{ todayTasks().length + todayProjections().length }})
-                    </h2>
+    @if (view() !== 'recurring') {
+        @if (view() === 'today') {
+            <div class="today-toolbar">
+                <div class="today-toolbar__description">
                     @if (isTodayPlanning()) {
-                        <p-button
-                            label="Clear Today's Schedule"
-                            size="small"
-                            [text]="true"
-                            [loading]="clearingToday()"
-                            [disabled]="
-                                tasksStore.mutating() ||
-                                bulkScheduleBusy() ||
-                                clearableTodayTasks().length === 0
-                            "
-                            (onClick)="clearTodaySchedule()">
-                            <ng-template #icon>
-                                <tabler-icon
-                                    [icon]="icons.calendarMinus"
-                                    [size]="16"
-                                    [svgAttributes]="{
-                                        'aria-hidden': 'true',
-                                        focusable: 'false',
-                                    }" />
-                            </ng-template>
-                        </p-button>
+                        <span class="today-toolbar__title">Plan your day</span>
+                        <span class="today-toolbar__subtitle">
+                            Move tasks between Today, Unscheduled and Overdue.
+                        </span>
+                    } @else {
+                        <span class="today-toolbar__title">Only today's priorities</span>
+                        <span class="today-toolbar__subtitle">
+                            Stay focused on what matters right now.
+                        </span>
                     }
                 </div>
 
-                @if (isTodayPlanning() && clearTodayError(); as message) {
-                    <p role="alert">{{ message }}</p>
-                }
-
-                <button
-                    pButton
-                    type="button"
-                    class="add-task-button"
-                    (click)="
-                        openTaskDialog({
-                            projectId: null,
-                            plannedDate: calendarClock.today(),
-                        })
-                    ">
-                    <tabler-icon
-                        [icon]="icons.plus"
-                        pButtonIcon
-                        [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
-                    <span pButtonLabel>Add Task</span>
-                </button>
-
-                <app-task-list
-                    [recurrenceEnabled]="recurrenceEnabled"
-                    [recurrenceSnapshot]="tasksStore.recurrenceServerSnapshot()"
-                    [hasPendingSeriesOperation]="hasPendingSeriesOperation"
-                    [tasks]="todayTasks()"
-                    [projections]="todayProjections()"
-                    [projectionGroups]="todayProjectionGroups()"
-                    [projectionStatus]="projectionStatus()"
-                    [materializedTaskAction]="activeMaterializedTaskAction()"
-                    [groups]="todayTaskGroups()"
-                    [planningTransition]="{
-                        sourceGroupId: 'due-today-unplanned',
-                        targetGroupId: 'planned-today',
-                        plannedDate: calendarClock.today(),
-                    }"
-                    [projects]="projectsStore.projectTree()"
-                    [contentFeedback]="contentFeedback()"
-                    [disabled]="tasksStore.mutating()"
-                    [draggable]="draggingAvailable()"
-                    [sortable]="true"
-                    (taskReordered)="onTaskReordered($event)"
-                    dropListId="board-today"
-                    [connectedDropLists]="todayDropLists"
-                    [destinationDate]="calendarClock.today()"
-                    (taskDropped)="onTaskDropped($event)"
-                    emptyMessage="Nothing for today."
-                    (projectChange)="changeTaskProject($event)"
-                    (scheduleRequested)="openSchedule($event)"
-                    (repeatRequested)="openRepeat($event)"
-                    (recurringActionRequested)="requestRecurringAction($event)"
-                    (projectedActionRequested)="requestProjectedOccurrenceAction($event)"
-                    (projectedSeriesActionRequested)="requestProjectedSeriesAction($event)"
-                    (materializedTaskActionHandled)="clearMaterializedTaskAction($event)"
-                    (toggleDone)="toggleTask($event)"
-                    (remove)="confirmDeleteTask($event)"
-                    (contentSaved)="saveContent($event)" />
-            </section>
-
-            @if (!isTodayPlanning()) {
-                <aside class="today-board__prompt">
-                    <tabler-icon
-                        [icon]="icons.calendar"
-                        [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
-
-                    <h2>Need to reorganize?</h2>
-
-                    <p>
-                        Review unscheduled and overdue tasks, and decide what belongs on today's
-                        list.
-                    </p>
+                <div class="today-toolbar__modes" role="group" aria-label="Today layout">
+                    <button
+                        type="button"
+                        class="today-toolbar__mode"
+                        [class.today-toolbar__mode--active]="!isTodayPlanning()"
+                        [attr.aria-pressed]="!isTodayPlanning()"
+                        (click)="setTodayLayout('focus')">
+                        <tabler-icon
+                            [icon]="icons.listCheck"
+                            [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+                        Focus
+                    </button>
 
                     <button
-                        pButton
                         type="button"
-                        class="today-board__plan-button"
+                        class="today-toolbar__mode"
+                        [class.today-toolbar__mode--active]="isTodayPlanning()"
+                        [attr.aria-pressed]="isTodayPlanning()"
                         (click)="setTodayLayout('planning')">
-                        <span pButtonLabel>Plan my day</span>
+                        <tabler-icon
+                            [icon]="icons.layoutGrid"
+                            [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+                        Plan
                     </button>
-                </aside>
-            }
+                </div>
+            </div>
 
-            @if (isTodayPlanning()) {
-                <section class="today-board__column" aria-labelledby="unscheduled-heading">
+            <section
+                class="today-board"
+                [class.today-board--focus]="!isTodayPlanning()"
+                [class.today-board--planning]="isTodayPlanning()"
+                aria-label="Today's task board">
+                <section class="today-board__column" aria-labelledby="today-heading">
                     <div class="today-board__column-header">
-                        <h2 id="unscheduled-heading"
-                            >Unscheduled ({{ unscheduledTasks().length }})</h2
-                        >
-                        <p-button
-                            label="Reschedule for today"
-                            size="small"
-                            [text]="true"
-                            [loading]="reschedulingUnscheduled()"
-                            [disabled]="
-                                tasksStore.mutating() ||
-                                bulkScheduleBusy() ||
-                                unscheduledTasks().length === 0
-                            "
-                            (onClick)="rescheduleUnscheduledToToday()">
-                            <ng-template #icon>
-                                <tabler-icon
-                                    [icon]="icons.calendar"
-                                    [size]="16"
-                                    [svgAttributes]="{
-                                        'aria-hidden': 'true',
-                                        focusable: 'false',
-                                    }" />
-                            </ng-template>
-                        </p-button>
-                    </div>
-
-                    @if (unscheduledRescheduleError(); as message) {
-                        <p role="alert">{{ message }}</p>
-                    }
-
-                    @if (draggingAvailable()) {
-                        <p class="schedule-drop-hint"
-                            >Drop to clear the planned date; due dates still apply.</p
-                        >
-                    }
-
-                    <app-task-list
-                        [recurrenceEnabled]="recurrenceEnabled"
-                        [recurrenceSnapshot]="tasksStore.recurrenceServerSnapshot()"
-                        [hasPendingSeriesOperation]="hasPendingSeriesOperation"
-                        [tasks]="unscheduledTasks()"
-                        [projects]="projectsStore.projectTree()"
-                        [contentFeedback]="contentFeedback()"
-                        [disabled]="tasksStore.mutating()"
-                        [draggable]="draggingAvailable()"
-                        dropListId="board-unscheduled"
-                        [connectedDropLists]="todayDropLists"
-                        [destinationDate]="null"
-                        (taskDropped)="onTaskDropped($event)"
-                        [sortable]="true"
-                        (taskReordered)="onTaskReordered($event)"
-                        emptyMessage="No unscheduled tasks."
-                        (projectChange)="changeTaskProject($event)"
-                        (scheduleRequested)="openSchedule($event)"
-                        (repeatRequested)="openRepeat($event)"
-                        (recurringActionRequested)="requestRecurringAction($event)"
-                        (toggleDone)="toggleTask($event)"
-                        (remove)="confirmDeleteTask($event)"
-                        (contentSaved)="saveContent($event)" />
-                </section>
-
-                <section class="today-board__column" aria-labelledby="overdue-heading">
-                    <div class="today-board__column-header">
-                        <h2 id="overdue-heading">Overdue ({{ overdueTasks().length }})</h2>
-                        <p-button
-                            label="Reschedule for today"
-                            size="small"
-                            [text]="true"
-                            [loading]="reschedulingOverdue()"
-                            [disabled]="
-                                tasksStore.mutating() ||
-                                bulkScheduleBusy() ||
-                                overdueTasks().length === 0
-                            "
-                            (onClick)="rescheduleOverdueToToday()">
-                            <ng-template #icon>
-                                <tabler-icon
-                                    [icon]="icons.calendar"
-                                    [size]="16"
-                                    [svgAttributes]="{
-                                        'aria-hidden': 'true',
-                                        focusable: 'false',
-                                    }" />
-                            </ng-template>
-                        </p-button>
-                    </div>
-                    @if (overdueRescheduleError(); as message) {
-                        <p role="alert">{{ message }}</p>
-                    }
-
-                    <app-task-list
-                        [recurrenceEnabled]="recurrenceEnabled"
-                        [recurrenceSnapshot]="tasksStore.recurrenceServerSnapshot()"
-                        [hasPendingSeriesOperation]="hasPendingSeriesOperation"
-                        [tasks]="overdueTasks()"
-                        [projects]="projectsStore.projectTree()"
-                        [contentFeedback]="contentFeedback()"
-                        [disabled]="tasksStore.mutating()"
-                        [draggable]="draggingAvailable()"
-                        dropListId="board-overdue"
-                        [connectedDropLists]="todayDropLists"
-                        [acceptsDrops]="false"
-                        (taskDropped)="onTaskDropped($event)"
-                        emptyMessage="Nothing overdue."
-                        (projectChange)="changeTaskProject($event)"
-                        (scheduleRequested)="openSchedule($event)"
-                        (repeatRequested)="openRepeat($event)"
-                        (recurringActionRequested)="requestRecurringAction($event)"
-                        (toggleDone)="toggleTask($event)"
-                        (remove)="confirmDeleteTask($event)"
-                        (contentSaved)="saveContent($event)" />
-                </section>
-            }
-        </section>
-    } @else if (view() === 'upcoming') {
-        <section class="upcoming-board" aria-label="Upcoming task board">
-            @for (day of upcomingDays(); track day.date; let i = $index) {
-                <section
-                    class="upcoming-board__column"
-                    [attr.aria-labelledby]="'upcoming-' + day.date">
-                    <h2 [id]="'upcoming-' + day.date">
-                        @if (day.label === 'Today' || day.label === 'Tomorrow') {
-                            {{ day.label }} —
+                        <h2 id="today-heading">
+                            Today ({{ todayTasks().length + todayProjections().length }})
+                        </h2>
+                        @if (isTodayPlanning()) {
+                            <p-button
+                                label="Clear Today's Schedule"
+                                size="small"
+                                [text]="true"
+                                [loading]="clearingToday()"
+                                [disabled]="
+                                    tasksStore.mutating() ||
+                                    bulkScheduleBusy() ||
+                                    clearableTodayTasks().length === 0
+                                "
+                                (onClick)="clearTodaySchedule()">
+                                <ng-template #icon>
+                                    <tabler-icon
+                                        [icon]="icons.calendarMinus"
+                                        [size]="16"
+                                        [svgAttributes]="{
+                                            'aria-hidden': 'true',
+                                            focusable: 'false',
+                                        }" />
+                                </ng-template>
+                            </p-button>
                         }
+                    </div>
 
-                        {{ day.displayDate | date: 'EEE, MMM d' }}
-                        ({{ day.tasks.length + day.projections.length }})
-                    </h2>
+                    @if (isTodayPlanning() && clearTodayError(); as message) {
+                        <p role="alert">{{ message }}</p>
+                    }
 
                     <button
                         pButton
@@ -427,7 +214,7 @@
                         (click)="
                             openTaskDialog({
                                 projectId: null,
-                                plannedDate: day.date,
+                                plannedDate: calendarClock.today(),
                             })
                         ">
                         <tabler-icon
@@ -441,21 +228,28 @@
                         [recurrenceEnabled]="recurrenceEnabled"
                         [recurrenceSnapshot]="tasksStore.recurrenceServerSnapshot()"
                         [hasPendingSeriesOperation]="hasPendingSeriesOperation"
-                        [tasks]="day.tasks"
-                        [projections]="day.projections"
+                        [tasks]="todayTasks()"
+                        [projections]="todayProjections()"
+                        [projectionGroups]="todayProjectionGroups()"
                         [projectionStatus]="projectionStatus()"
                         [materializedTaskAction]="activeMaterializedTaskAction()"
+                        [groups]="todayTaskGroups()"
+                        [planningTransition]="{
+                            sourceGroupId: 'due-today-unplanned',
+                            targetGroupId: 'planned-today',
+                            plannedDate: calendarClock.today(),
+                        }"
                         [projects]="projectsStore.projectTree()"
                         [contentFeedback]="contentFeedback()"
                         [disabled]="tasksStore.mutating()"
                         [draggable]="draggingAvailable()"
                         [sortable]="true"
                         (taskReordered)="onTaskReordered($event)"
-                        [dropListId]="'board-upcoming-' + i"
-                        [connectedDropLists]="upcomingDropLists"
-                        [destinationDate]="day.date"
+                        dropListId="board-today"
+                        [connectedDropLists]="todayDropLists"
+                        [destinationDate]="calendarClock.today()"
                         (taskDropped)="onTaskDropped($event)"
-                        emptyMessage="No tasks scheduled."
+                        emptyMessage="Nothing for today."
                         (projectChange)="changeTaskProject($event)"
                         (scheduleRequested)="openSchedule($event)"
                         (repeatRequested)="openRepeat($event)"
@@ -467,152 +261,371 @@
                         (remove)="confirmDeleteTask($event)"
                         (contentSaved)="saveContent($event)" />
                 </section>
-            }
-        </section>
-    } @else {
-        <section class="task-group open-group">
-            @if (tasksStore.loading()) {
-                <p>Loading…</p>
-            } @else {
-                <h2>Open ({{ openTasks().length }})</h2>
 
-                <div class="add-task-wrapper">
-                    <button
-                        pButton
-                        type="button"
-                        class="add-task-button"
-                        (click)="
-                            openTaskDialog({
-                                projectId: view() === 'project' ? (projectId() ?? null) : null,
-                                plannedDate: null,
-                            })
-                        ">
+                @if (!isTodayPlanning()) {
+                    <aside class="today-board__prompt">
                         <tabler-icon
-                            [icon]="icons.plus"
-                            pButtonIcon
+                            [icon]="icons.calendar"
                             [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
-                        <span pButtonLabel>Add Task</span>
-                    </button>
-                </div>
 
-                <app-task-list
-                    [recurrenceEnabled]="recurrenceEnabled"
-                    [recurrenceSnapshot]="tasksStore.recurrenceServerSnapshot()"
-                    [hasPendingSeriesOperation]="hasPendingSeriesOperation"
-                    [tasks]="openTasks()"
-                    [projects]="projectsStore.projectTree()"
-                    [contentFeedback]="contentFeedback()"
-                    [disabled]="tasksStore.mutating()"
-                    [draggable]="
-                        draggingAvailable() && (view() === 'inbox' || view() === 'project')
-                    "
-                    [sortable]="view() === 'inbox' || view() === 'project'"
-                    orderField="project_position"
-                    [dropListId]="view() === 'inbox' ? 'tasks-inbox' : 'tasks-project'"
-                    (taskReordered)="onTaskReordered($event)"
-                    emptyMessage="No open tasks."
-                    (projectChange)="changeTaskProject($event)"
-                    (scheduleRequested)="openSchedule($event)"
-                    (repeatRequested)="openRepeat($event)"
-                    (recurringActionRequested)="requestRecurringAction($event)"
-                    (toggleDone)="toggleTask($event)"
-                    (remove)="confirmDeleteTask($event)"
-                    (contentSaved)="saveContent($event)" />
-            }
+                        <h2>Need to reorganize?</h2>
+
+                        <p>
+                            Review unscheduled and overdue tasks, and decide what belongs on today's
+                            list.
+                        </p>
+
+                        <button
+                            pButton
+                            type="button"
+                            class="today-board__plan-button"
+                            (click)="setTodayLayout('planning')">
+                            <span pButtonLabel>Plan my day</span>
+                        </button>
+                    </aside>
+                }
+
+                @if (isTodayPlanning()) {
+                    <section class="today-board__column" aria-labelledby="unscheduled-heading">
+                        <div class="today-board__column-header">
+                            <h2 id="unscheduled-heading"
+                                >Unscheduled ({{ unscheduledTasks().length }})</h2
+                            >
+                            <p-button
+                                label="Reschedule for today"
+                                size="small"
+                                [text]="true"
+                                [loading]="reschedulingUnscheduled()"
+                                [disabled]="
+                                    tasksStore.mutating() ||
+                                    bulkScheduleBusy() ||
+                                    unscheduledTasks().length === 0
+                                "
+                                (onClick)="rescheduleUnscheduledToToday()">
+                                <ng-template #icon>
+                                    <tabler-icon
+                                        [icon]="icons.calendar"
+                                        [size]="16"
+                                        [svgAttributes]="{
+                                            'aria-hidden': 'true',
+                                            focusable: 'false',
+                                        }" />
+                                </ng-template>
+                            </p-button>
+                        </div>
+
+                        @if (unscheduledRescheduleError(); as message) {
+                            <p role="alert">{{ message }}</p>
+                        }
+
+                        @if (draggingAvailable()) {
+                            <p class="schedule-drop-hint"
+                                >Drop to clear the planned date; due dates still apply.</p
+                            >
+                        }
+
+                        <app-task-list
+                            [recurrenceEnabled]="recurrenceEnabled"
+                            [recurrenceSnapshot]="tasksStore.recurrenceServerSnapshot()"
+                            [hasPendingSeriesOperation]="hasPendingSeriesOperation"
+                            [tasks]="unscheduledTasks()"
+                            [projects]="projectsStore.projectTree()"
+                            [contentFeedback]="contentFeedback()"
+                            [disabled]="tasksStore.mutating()"
+                            [draggable]="draggingAvailable()"
+                            dropListId="board-unscheduled"
+                            [connectedDropLists]="todayDropLists"
+                            [destinationDate]="null"
+                            (taskDropped)="onTaskDropped($event)"
+                            [sortable]="true"
+                            (taskReordered)="onTaskReordered($event)"
+                            emptyMessage="No unscheduled tasks."
+                            (projectChange)="changeTaskProject($event)"
+                            (scheduleRequested)="openSchedule($event)"
+                            (repeatRequested)="openRepeat($event)"
+                            (recurringActionRequested)="requestRecurringAction($event)"
+                            (toggleDone)="toggleTask($event)"
+                            (remove)="confirmDeleteTask($event)"
+                            (contentSaved)="saveContent($event)" />
+                    </section>
+
+                    <section class="today-board__column" aria-labelledby="overdue-heading">
+                        <div class="today-board__column-header">
+                            <h2 id="overdue-heading">Overdue ({{ overdueTasks().length }})</h2>
+                            <p-button
+                                label="Reschedule for today"
+                                size="small"
+                                [text]="true"
+                                [loading]="reschedulingOverdue()"
+                                [disabled]="
+                                    tasksStore.mutating() ||
+                                    bulkScheduleBusy() ||
+                                    overdueTasks().length === 0
+                                "
+                                (onClick)="rescheduleOverdueToToday()">
+                                <ng-template #icon>
+                                    <tabler-icon
+                                        [icon]="icons.calendar"
+                                        [size]="16"
+                                        [svgAttributes]="{
+                                            'aria-hidden': 'true',
+                                            focusable: 'false',
+                                        }" />
+                                </ng-template>
+                            </p-button>
+                        </div>
+                        @if (overdueRescheduleError(); as message) {
+                            <p role="alert">{{ message }}</p>
+                        }
+
+                        <app-task-list
+                            [recurrenceEnabled]="recurrenceEnabled"
+                            [recurrenceSnapshot]="tasksStore.recurrenceServerSnapshot()"
+                            [hasPendingSeriesOperation]="hasPendingSeriesOperation"
+                            [tasks]="overdueTasks()"
+                            [projects]="projectsStore.projectTree()"
+                            [contentFeedback]="contentFeedback()"
+                            [disabled]="tasksStore.mutating()"
+                            [draggable]="draggingAvailable()"
+                            dropListId="board-overdue"
+                            [connectedDropLists]="todayDropLists"
+                            [acceptsDrops]="false"
+                            (taskDropped)="onTaskDropped($event)"
+                            emptyMessage="Nothing overdue."
+                            (projectChange)="changeTaskProject($event)"
+                            (scheduleRequested)="openSchedule($event)"
+                            (repeatRequested)="openRepeat($event)"
+                            (recurringActionRequested)="requestRecurringAction($event)"
+                            (toggleDone)="toggleTask($event)"
+                            (remove)="confirmDeleteTask($event)"
+                            (contentSaved)="saveContent($event)" />
+                    </section>
+                }
+            </section>
+        } @else if (view() === 'upcoming') {
+            <section class="upcoming-board" aria-label="Upcoming task board">
+                @for (day of upcomingDays(); track day.date; let i = $index) {
+                    <section
+                        class="upcoming-board__column"
+                        [attr.aria-labelledby]="'upcoming-' + day.date">
+                        <h2 [id]="'upcoming-' + day.date">
+                            @if (day.label === 'Today' || day.label === 'Tomorrow') {
+                                {{ day.label }} —
+                            }
+
+                            {{ day.displayDate | date: 'EEE, MMM d' }}
+                            ({{ day.tasks.length + day.projections.length }})
+                        </h2>
+
+                        <button
+                            pButton
+                            type="button"
+                            class="add-task-button"
+                            (click)="
+                                openTaskDialog({
+                                    projectId: null,
+                                    plannedDate: day.date,
+                                })
+                            ">
+                            <tabler-icon
+                                [icon]="icons.plus"
+                                pButtonIcon
+                                [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+                            <span pButtonLabel>Add Task</span>
+                        </button>
+
+                        <app-task-list
+                            [recurrenceEnabled]="recurrenceEnabled"
+                            [recurrenceSnapshot]="tasksStore.recurrenceServerSnapshot()"
+                            [hasPendingSeriesOperation]="hasPendingSeriesOperation"
+                            [tasks]="day.tasks"
+                            [projections]="day.projections"
+                            [projectionStatus]="projectionStatus()"
+                            [materializedTaskAction]="activeMaterializedTaskAction()"
+                            [projects]="projectsStore.projectTree()"
+                            [contentFeedback]="contentFeedback()"
+                            [disabled]="tasksStore.mutating()"
+                            [draggable]="draggingAvailable()"
+                            [sortable]="true"
+                            (taskReordered)="onTaskReordered($event)"
+                            [dropListId]="'board-upcoming-' + i"
+                            [connectedDropLists]="upcomingDropLists"
+                            [destinationDate]="day.date"
+                            (taskDropped)="onTaskDropped($event)"
+                            emptyMessage="No tasks scheduled."
+                            (projectChange)="changeTaskProject($event)"
+                            (scheduleRequested)="openSchedule($event)"
+                            (repeatRequested)="openRepeat($event)"
+                            (recurringActionRequested)="requestRecurringAction($event)"
+                            (projectedActionRequested)="requestProjectedOccurrenceAction($event)"
+                            (projectedSeriesActionRequested)="requestProjectedSeriesAction($event)"
+                            (materializedTaskActionHandled)="clearMaterializedTaskAction($event)"
+                            (toggleDone)="toggleTask($event)"
+                            (remove)="confirmDeleteTask($event)"
+                            (contentSaved)="saveContent($event)" />
+                    </section>
+                }
+            </section>
+        } @else {
+            <section class="task-group open-group">
+                @if (tasksStore.loading()) {
+                    <p>Loading…</p>
+                } @else {
+                    <h2>Open ({{ openTasks().length }})</h2>
+
+                    <div class="add-task-wrapper">
+                        <button
+                            pButton
+                            type="button"
+                            class="add-task-button"
+                            (click)="
+                                openTaskDialog({
+                                    projectId: view() === 'project' ? (projectId() ?? null) : null,
+                                    plannedDate: null,
+                                })
+                            ">
+                            <tabler-icon
+                                [icon]="icons.plus"
+                                pButtonIcon
+                                [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+                            <span pButtonLabel>Add Task</span>
+                        </button>
+                    </div>
+
+                    <app-task-list
+                        [recurrenceEnabled]="recurrenceEnabled"
+                        [recurrenceSnapshot]="tasksStore.recurrenceServerSnapshot()"
+                        [hasPendingSeriesOperation]="hasPendingSeriesOperation"
+                        [tasks]="openTasks()"
+                        [projects]="projectsStore.projectTree()"
+                        [contentFeedback]="contentFeedback()"
+                        [disabled]="tasksStore.mutating()"
+                        [draggable]="
+                            draggingAvailable() && (view() === 'inbox' || view() === 'project')
+                        "
+                        [sortable]="view() === 'inbox' || view() === 'project'"
+                        orderField="project_position"
+                        [dropListId]="view() === 'inbox' ? 'tasks-inbox' : 'tasks-project'"
+                        (taskReordered)="onTaskReordered($event)"
+                        emptyMessage="No open tasks."
+                        (projectChange)="changeTaskProject($event)"
+                        (scheduleRequested)="openSchedule($event)"
+                        (repeatRequested)="openRepeat($event)"
+                        (recurringActionRequested)="requestRecurringAction($event)"
+                        (toggleDone)="toggleTask($event)"
+                        (remove)="confirmDeleteTask($event)"
+                        (contentSaved)="saveContent($event)" />
+                }
+            </section>
+        }
+
+        <section class="task-group completed-group">
+            <h2>
+                <button
+                    type="button"
+                    class="completed-toggle"
+                    [attr.aria-expanded]="showCompleted()"
+                    aria-controls="completed-task-list"
+                    (click)="showCompleted.set(!showCompleted())">
+                    <tabler-icon
+                        [icon]="showCompleted() ? icons.chevronDown : icons.chevronRight"
+                        [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+
+                    Completed ({{ completedTasks().length }})
+                </button>
+            </h2>
+
+            <div id="completed-task-list" role="region" aria-label="Completed tasks">
+                @if (showCompleted()) {
+                    <section class="completed-subgroup" aria-labelledby="completed-today-heading">
+                        <h3 id="completed-today-heading"
+                            >Today ({{ completedGroups().today.length }})</h3
+                        >
+
+                        <app-task-list
+                            [recurrenceEnabled]="recurrenceEnabled"
+                            [recurrenceSnapshot]="tasksStore.recurrenceServerSnapshot()"
+                            [hasPendingSeriesOperation]="hasPendingSeriesOperation"
+                            [tasks]="completedGroups().today"
+                            [projects]="projectsStore.projectTree()"
+                            [contentFeedback]="contentFeedback()"
+                            [disabled]="tasksStore.mutating()"
+                            emptyMessage="No tasks completed today yet."
+                            (projectChange)="changeTaskProject($event)"
+                            (scheduleRequested)="openSchedule($event)"
+                            (repeatRequested)="openRepeat($event)"
+                            (recurringActionRequested)="requestRecurringAction($event)"
+                            (toggleDone)="toggleTask($event)"
+                            (remove)="confirmDeleteTask($event)"
+                            (contentSaved)="saveContent($event)" />
+                    </section>
+
+                    <section class="completed-subgroup" aria-labelledby="completed-earlier-heading">
+                        <h3 id="completed-earlier-heading"
+                            >Earlier ({{ completedGroups().earlier.length }})</h3
+                        >
+
+                        <app-task-list
+                            [recurrenceEnabled]="recurrenceEnabled"
+                            [recurrenceSnapshot]="tasksStore.recurrenceServerSnapshot()"
+                            [hasPendingSeriesOperation]="hasPendingSeriesOperation"
+                            [tasks]="completedGroups().earlier"
+                            [projects]="projectsStore.projectTree()"
+                            [contentFeedback]="contentFeedback()"
+                            [disabled]="tasksStore.mutating()"
+                            emptyMessage="No earlier completed tasks."
+                            (projectChange)="changeTaskProject($event)"
+                            (scheduleRequested)="openSchedule($event)"
+                            (repeatRequested)="openRepeat($event)"
+                            (recurringActionRequested)="requestRecurringAction($event)"
+                            (toggleDone)="toggleTask($event)"
+                            (remove)="confirmDeleteTask($event)"
+                            (contentSaved)="saveContent($event)" />
+                    </section>
+                }
+            </div>
         </section>
     }
-
-    <section class="task-group completed-group">
-        <h2>
-            <button
-                type="button"
-                class="completed-toggle"
-                [attr.aria-expanded]="showCompleted()"
-                aria-controls="completed-task-list"
-                (click)="showCompleted.set(!showCompleted())">
-                <tabler-icon
-                    [icon]="showCompleted() ? icons.chevronDown : icons.chevronRight"
-                    [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
-
-                Completed ({{ completedTasks().length }})
-            </button>
-        </h2>
-
-        <div id="completed-task-list" role="region" aria-label="Completed tasks">
-            @if (showCompleted()) {
-                <section class="completed-subgroup" aria-labelledby="completed-today-heading">
-                    <h3 id="completed-today-heading"
-                        >Today ({{ completedGroups().today.length }})</h3
-                    >
-
-                    <app-task-list
-                        [recurrenceEnabled]="recurrenceEnabled"
-                        [recurrenceSnapshot]="tasksStore.recurrenceServerSnapshot()"
-                        [hasPendingSeriesOperation]="hasPendingSeriesOperation"
-                        [tasks]="completedGroups().today"
-                        [projects]="projectsStore.projectTree()"
-                        [contentFeedback]="contentFeedback()"
-                        [disabled]="tasksStore.mutating()"
-                        emptyMessage="No tasks completed today yet."
-                        (projectChange)="changeTaskProject($event)"
-                        (scheduleRequested)="openSchedule($event)"
-                        (repeatRequested)="openRepeat($event)"
-                        (recurringActionRequested)="requestRecurringAction($event)"
-                        (toggleDone)="toggleTask($event)"
-                        (remove)="confirmDeleteTask($event)"
-                        (contentSaved)="saveContent($event)" />
-                </section>
-
-                <section class="completed-subgroup" aria-labelledby="completed-earlier-heading">
-                    <h3 id="completed-earlier-heading"
-                        >Earlier ({{ completedGroups().earlier.length }})</h3
-                    >
-
-                    <app-task-list
-                        [recurrenceEnabled]="recurrenceEnabled"
-                        [recurrenceSnapshot]="tasksStore.recurrenceServerSnapshot()"
-                        [hasPendingSeriesOperation]="hasPendingSeriesOperation"
-                        [tasks]="completedGroups().earlier"
-                        [projects]="projectsStore.projectTree()"
-                        [contentFeedback]="contentFeedback()"
-                        [disabled]="tasksStore.mutating()"
-                        emptyMessage="No earlier completed tasks."
-                        (projectChange)="changeTaskProject($event)"
-                        (scheduleRequested)="openSchedule($event)"
-                        (repeatRequested)="openRepeat($event)"
-                        (recurringActionRequested)="requestRecurringAction($event)"
-                        (toggleDone)="toggleTask($event)"
-                        (remove)="confirmDeleteTask($event)"
-                        (contentSaved)="saveContent($event)" />
-                </section>
-            }
-        </div>
-    </section>
 </section>
 
-@if (view() === 'recurring' && recurrenceEnabled && recurringManagementPage(); as managementPage) {
-    <app-recurring-series-management
-        [page]="managementPage"
-        [pageNumber]="seriesPageIndex() + 1"
-        [previousAvailable]="seriesPageIndex() > 0"
-        [busy]="tasksStore.mutating() || seriesPageLoading()"
-        [hasPendingOperation]="hasPendingSeriesOperation"
-        (actionRequested)="requestManagedSeriesAction($event)"
-        (nextPageRequested)="nextRecurringSeriesPage()"
-        (previousPageRequested)="previousRecurringSeriesPage()" />
-    @if (seriesPageLoading()) {
-        <p role="status">Loading more repetition schedules…</p>
+@if (view() === 'recurring' && recurrenceEnabled) {
+    @if (seriesPageError(); as pageError) {
+        <div role="alert">
+            <p>{{ pageError }}</p>
+            <p-button
+                label="Retry loading repetition schedules"
+                [text]="true"
+                [disabled]="tasksStore.mutating() || seriesPageLoading()"
+                (onClick)="retryRecurringSeriesPage()" />
+        </div>
     }
-}
-@if (view() === 'recurring' && seriesPageError(); as pageError) {
-    <div role="alert">
-        <p>{{ pageError }}</p>
-        <p-button
-            label="Retry loading repetition schedules"
-            [text]="true"
-            [disabled]="tasksStore.mutating() || seriesPageLoading()"
-            (onClick)="retryRecurringSeriesPage()" />
-    </div>
+    @if (recurringManagementPage(); as managementPage) {
+        <app-recurring-series-management
+            [page]="managementPage"
+            [pageNumber]="seriesPageIndex() + 1"
+            [previousAvailable]="seriesPageIndex() > 0"
+            [busy]="tasksStore.mutating() || seriesPageLoading()"
+            [hasPendingOperation]="hasPendingSeriesOperation"
+            (actionRequested)="requestManagedSeriesAction($event)"
+            (nextPageRequested)="nextRecurringSeriesPage()"
+            (previousPageRequested)="previousRecurringSeriesPage()" />
+        @if (seriesPageLoading()) {
+            <p role="status">Loading more repetition schedules…</p>
+        }
+    } @else if (tasksStore.loading()) {
+        <p role="status">Loading repetition schedules…</p>
+    } @else if (tasksStore.error() || tasksStore.syncError()) {
+        <p role="status">Repetition schedules are unavailable until the task list refreshes.</p>
+    } @else {
+        <div role="status">
+            <p>Repetition schedules are not currently available.</p>
+            <p-button
+                label="Refresh repetition schedules"
+                [text]="true"
+                [disabled]="tasksStore.mutating()"
+                (onClick)="refreshTaskList()" />
+        </div>
+    }
 }
 @if (view() === 'recurring' && !recurrenceEnabled) {
     <p role="status">Recurring task management is unavailable in this environment.</p>

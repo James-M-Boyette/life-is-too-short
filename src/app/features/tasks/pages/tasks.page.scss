@@ -56,10 +56,6 @@ section.tasks-page {
     }
 }
 
-section.tasks-page--recurring > :not(app-tasks-header) {
-    display: none;
-}
-
 .project-page-more {
     min-width: 2.75rem;
     min-height: 2.75rem;

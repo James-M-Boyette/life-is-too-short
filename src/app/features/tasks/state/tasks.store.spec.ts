@@ -3819,15 +3819,24 @@ describe('TasksStore', () => {
     });
 
     it('keeps the series guard when another occurrence in the series is submitted concurrently', async () => {
+        const firstOccurrenceDate = getLocalDateString();
+        const secondOccurrenceDate = addLocalDays(firstOccurrenceDate, 1);
         await authenticateApiOnly();
-        const firstTask = recurringTask('pending');
+        const firstTask = {
+            ...recurringTask('pending'),
+            planned_date: firstOccurrenceDate,
+            original_scheduled_date: firstOccurrenceDate,
+            original_available_at: `${firstOccurrenceDate}T00:00:00Z`,
+            recurrence_calendar_anchor_date: firstOccurrenceDate,
+        } as Task;
         const secondTask = {
             ...recurringTask('pending'),
             id: '44444444-4444-4444-8444-444444444444',
             recurrence_index: 1,
-            original_scheduled_date: '2026-12-09',
-            original_available_at: '2026-12-09T00:00:00Z',
-            recurrence_calendar_anchor_date: '2026-12-09',
+            planned_date: secondOccurrenceDate,
+            original_scheduled_date: secondOccurrenceDate,
+            original_available_at: `${secondOccurrenceDate}T00:00:00Z`,
+            recurrence_calendar_anchor_date: firstOccurrenceDate,
         } as Task;
         const bothPending = {
             ...recurringMetadata(firstTask),
@@ -3839,7 +3848,7 @@ describe('TasksStore', () => {
                     recurrence_index: 0,
                     outcome: 'pending',
                     recurrence_advanced_at: null,
-                    original_scheduled_date: '2026-12-08',
+                    original_scheduled_date: firstOccurrenceDate,
                 },
                 {
                     task_id: secondTask.id,
@@ -3848,7 +3857,7 @@ describe('TasksStore', () => {
                     recurrence_index: 1,
                     outcome: 'pending',
                     recurrence_advanced_at: null,
-                    original_scheduled_date: '2026-12-09',
+                    original_scheduled_date: secondOccurrenceDate,
                 },
             ],
         };
@@ -3863,7 +3872,10 @@ describe('TasksStore', () => {
             'Another outcome for this series is already in progress.',
         );
         mockOutcomeReceipt('complete');
-        const completedFirst = recurringTask('completed', 6);
+        const completedFirst = {
+            ...withOccurrenceDate(recurringTask('completed', 6), firstOccurrenceDate),
+            recurrence_calendar_anchor_date: firstOccurrenceDate,
+        } as Task;
         const finalMetadata = {
             ...bothPending,
             series: [{ ...recurringSeries, generation_revision: 5 }],
@@ -3875,7 +3887,7 @@ describe('TasksStore', () => {
                     recurrence_index: 0,
                     outcome: 'completed',
                     recurrence_advanced_at: null,
-                    original_scheduled_date: '2026-12-08',
+                    original_scheduled_date: firstOccurrenceDate,
                 },
                 bothPending.slots[1],
             ],
@@ -3915,7 +3927,7 @@ describe('TasksStore', () => {
                     recurrence_index: 1,
                     outcome: 'skipped',
                     recurrence_advanced_at: null,
-                    original_scheduled_date: '2026-12-09',
+                    original_scheduled_date: secondOccurrenceDate,
                 },
             ],
         };

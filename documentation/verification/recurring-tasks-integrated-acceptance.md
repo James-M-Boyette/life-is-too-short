@@ -110,13 +110,22 @@ The Repeat editor now labels its summary, presents it on a restrained neutral su
 
 The reusable acceptance environment remains at `http://127.0.0.1:4202`, with its existing synthetic account and task rows preserved. The running Angular process (PID 240792) and disposable Supabase stack were left in place. Read-only HTTP requests to `/` and `/tasks/recurring` returned 200 after the changes. This UI refinement makes no database, grant, migration, hosted, production, worker, or activation changes.
 
-### Owner-feedback verification
+### Initial owner-feedback verification (before review corrections)
 
 - Focused repeat-editor and TasksPage tests: **120 passed** across two files. Focused AppShell, sidebar, and TaskRow coverage also passed earlier (62 tests); all five affected areas are included in the full suite below.
 - Full no-watch Angular suite: **870 passed, 3 skipped** across 43 passing files and 3 skipped files. The skips are the existing opt-in local integration tests; this assignment did not run them or mutate the retained synthetic data.
 - Prettier check for `src/**/*.{ts,html,scss,css}` and the updated verification/roadmap/status documents: **passed**. `git diff --check`: **passed**. The repository's existing `AGENTS.md` fails Prettier when checked at the base commit too; its added section follows the document's existing Markdown style, and unrelated formatting was not applied.
 - Production, `ui-preview`, and `local-recurrence` Angular builds: **passed**. No configured budgets were changed. Production reports the existing 4.31 kB AppSidebar and 7.36 kB TaskRow style warnings, plus 4.66 kB for the updated Repeat Editor and 4.04 kB for the TasksPage; all remain below the configured 8 kB error ceiling. The new page selector adds a small warning-budget overage; there is no build error.
 - The isolated application is still serving on port 4202 from the original process. No browser session was opened, and the successful local HTTP checks do not count as visual, keyboard, mobile, or physical-device acceptance.
+
+### Owner-feedback review corrections (December 10)
+
+- The concurrency regression that failed GitHub Actions on December 10 used Dec 8 and Dec 9 slots while the read contract validates a current, horizon-bounded projection. It now derives consecutive fixture dates from `getLocalDateString()` and `addLocalDays()`, with matching task and slot provenance. The regression passed with process timezone `UTC` (Dec 10 fixture date) and `America/New_York` (Dec 9 fixture date); production snapshot validation is unchanged. The adjacent recurrence store, TasksPage and Repeat Editor specs were also run in both timezones.
+- TasksPage now uses structural `@if (view() !== 'recurring')` around ordinary task groups, so `app-task-list` is never instantiated on Recurring Tasks. Shared task and series recovery, task-load errors, refresh controls, scheduling feedback and confirmation dialogs remain outside that conditional. A missing management snapshot shows a loading, unavailable, or retryable error state; a failed later page keeps the last successful page identified as Page 1 and displays the page-load error and retry.
+- The fixed-weekday shortcut resets the interval to one. The ordinary frequency dropdown still preserves a manually selected multi-week interval.
+- Initial conversion now restores the stable user-selected start boundary when switching to Completion date mode. Weekday selections remain an editable draft, are omitted from completion-based conversion requests, and fixed weekly mode recalculates its first eligible occurrence from the retained boundary. Rule revision and Resume behavior are unchanged.
+- Verification: focused store, TasksPage and Repeat Editor suites passed in both timezones (**361 tests each run**). Full no-watch Angular suite passed (**874 passed, 3 skipped; 43 passing files, 3 skipped files**). Formatting, production, `ui-preview`, and `local-recurrence` builds passed. Production retained the 7.36 kB TaskRow, 4.31 kB AppSidebar and 4.66 kB Repeat Editor style warnings; no budget changed. The removed TasksPage selector no longer produces a style warning in this build.
+- The existing process is still listening on `127.0.0.1:4202` (PID 240792); read-only requests to `/` and `/tasks/recurring` returned HTTP 200, and the served TasksPage JavaScript bundle contains the new recurring-view fallback. The retained disposable database and synthetic data were not accessed or modified during this correction. No browser was opened.
 
 ## Browser/manual acceptance still needed
 
