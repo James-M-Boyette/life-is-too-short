@@ -62,11 +62,13 @@ interface ZonedWallTime {
 export function evaluateFixedOccurrenceProjections(
     snapshot: RecurrenceAwareWorkingSet,
     asOfInstant: string,
-    evaluationThroughDate = snapshot.projectionHorizon.throughDate,
+    requestedEvaluationThroughDate?: string,
 ): FixedProjectionEvaluation {
     if (!isConsistentSnapshot(snapshot)) return unavailable('unverified-snapshot');
+    if (!isValidHorizon(snapshot)) return unavailable('invalid-horizon');
+    const evaluationThroughDate =
+        requestedEvaluationThroughDate ?? snapshot.projectionHorizon.throughDate;
     if (
-        !isValidHorizon(snapshot) ||
         !isIsoDate(evaluationThroughDate) ||
         evaluationThroughDate < snapshot.projectionHorizon.fromDate ||
         evaluationThroughDate > snapshot.projectionHorizon.throughDate

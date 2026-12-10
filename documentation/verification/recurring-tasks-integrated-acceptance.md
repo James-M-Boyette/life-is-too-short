@@ -1,6 +1,6 @@
 # Recurring tasks — integrated local acceptance and release readiness
 
-**Status, December 10, 2026:** PR #144 merged to updated `main` at `5adbe6a`; current local release-readiness results are recorded in the [Final Local Release Readiness report](recurring-tasks-final-release-readiness.md). The retained, uniquely named local Supabase stack still runs the approved recurrence manifest, and actual Angular `AuthStore`/`TasksStore` integration remains available. Hosted Supabase was not accessed, migrated or activated. Default and production recurrence configuration remain unchanged.
+**Status, December 10, 2026:** PR #144 merged to updated `main` at `5adbe6a`; current local release-readiness results are recorded in the [Final Local Release Readiness report](recurring-tasks-final-release-readiness.md). The retained, uniquely named local Supabase stack still runs the approved recurrence manifest, and actual Angular `AuthStore`/`TasksStore` integration remains available. Hosted Supabase was not accessed, migrated or activated. Production builds explicitly select the API-only, recurrence-off production environment. Worker acceptance remains blocked pending isolated port binding or owner-configured firewall restrictions.
 
 ## Environment and isolation
 

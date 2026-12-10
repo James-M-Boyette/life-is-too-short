@@ -577,6 +577,31 @@ describe('evaluateFixedOccurrenceProjections', () => {
         });
     });
 
+    it('returns unavailable for absent or malformed horizon metadata without throwing', () => {
+        expect(() =>
+            evaluateFixedOccurrenceProjections({} as RecurrenceAwareWorkingSet, reference),
+        ).not.toThrow();
+        expect(evaluateFixedOccurrenceProjections({} as RecurrenceAwareWorkingSet, reference)).toMatchObject({
+            status: 'unavailable',
+            reason: 'unverified-snapshot',
+            projections: [],
+        });
+
+        const snapshot = makeSnapshot();
+        expect(
+            evaluateFixedOccurrenceProjections(
+                { ...snapshot, projectionHorizon: undefined } as unknown as RecurrenceAwareWorkingSet,
+                reference,
+            ),
+        ).toMatchObject({ status: 'unavailable', reason: 'invalid-horizon', projections: [] });
+        expect(
+            evaluateFixedOccurrenceProjections(
+                { ...snapshot, projectionHorizon: null } as unknown as RecurrenceAwareWorkingSet,
+                reference,
+            ),
+        ).toMatchObject({ status: 'unavailable', reason: 'invalid-horizon', projections: [] });
+    });
+
     it('rejects inconsistent snapshots, malformed horizons, and invalid reference instants', () => {
         const snapshot = makeSnapshot();
         expect(
