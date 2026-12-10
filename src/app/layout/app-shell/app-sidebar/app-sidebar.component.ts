@@ -19,6 +19,7 @@ import {
     IconDots,
     IconPencil,
     IconPlus,
+    IconRepeat,
     IconTrash,
     TablerIconComponent,
 } from '@tabler/icons-angular';
@@ -53,6 +54,7 @@ export class AppSidebarComponent {
     readonly projects = input<ProjectNode[]>([]);
     readonly available = input(true);
     readonly mobile = input(false);
+    readonly recurrenceEnabled = input(false);
     readonly expandProjectRequest = input<{
         projectId: string;
     } | null>(null);
@@ -151,6 +153,7 @@ export class AppSidebarComponent {
         chevronDown: IconChevronDown,
         chevronRight: IconChevronRight,
         dots: IconDots,
+        repeat: IconRepeat,
     };
 
     constructor() {

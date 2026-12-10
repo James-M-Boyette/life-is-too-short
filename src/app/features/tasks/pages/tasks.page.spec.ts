@@ -1723,6 +1723,7 @@ describe('TasksPage', () => {
 
     it('keeps a paused headless series discoverable and pages the bounded management contract', async () => {
         syncConfig.recurrenceReadEnabled = true;
+        fixture.componentRef.setInput('view', 'recurring');
         setRecurringSnapshot('fixed', 'paused');
         tasks.set([]);
         const current = recurrenceServerSnapshot()!;
@@ -1767,6 +1768,34 @@ describe('TasksPage', () => {
         await fixture.whenStable();
         expect(refreshRecurringManagementPage).toHaveBeenLastCalledWith(null);
         expect(manager.textContent).toContain('Page 1');
+    });
+
+    it('keeps the management interface off ordinary task pages when recurrence is enabled', () => {
+        syncConfig.recurrenceReadEnabled = true;
+        setRecurringSnapshot('fixed', 'active');
+        fixture.detectChanges();
+
+        expect(fixture.nativeElement.querySelector('app-recurring-series-management')).toBeNull();
+        expect(fixture.nativeElement.textContent).not.toContain('Loading more repetition schedules');
+    });
+
+    it('keeps the dedicated Recurring Tasks route harmless while recurrence is disabled', () => {
+        fixture.componentRef.setInput('view', 'recurring');
+        fixture.detectChanges();
+
+        const openGroup = fixture.nativeElement.querySelector('.open-group') as HTMLElement;
+        expect(openGroup).toBeTruthy();
+        let pageContent = openGroup;
+        while (
+            pageContent.parentElement &&
+            !pageContent.parentElement.classList.contains('tasks-page')
+        )
+            pageContent = pageContent.parentElement;
+        expect(getComputedStyle(pageContent).display).toBe('none');
+        expect(fixture.nativeElement.textContent).toContain(
+            'Recurring task management is unavailable in this environment.',
+        );
+        expect(fixture.nativeElement.querySelector('app-recurring-series-management')).toBeNull();
     });
 
     it('invalidates pending materialized action handoffs on route, session, and page destruction', async () => {

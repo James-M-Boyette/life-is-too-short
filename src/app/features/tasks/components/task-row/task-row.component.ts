@@ -274,8 +274,7 @@ export class TaskRowComponent {
                 command: () => this.emitRecurringAction('skip'),
             });
         }
-        const seriesItems: MenuItem[] = [
-            { label: 'Repetition', tablerIcon: IconRepeat, disabled: true },
+        const seriesActions: MenuItem[] = [
             ...(this.hasPendingSeriesOperationAvailable()
                 ? [
                       {
@@ -329,7 +328,13 @@ export class TaskRowComponent {
                   ]
                 : []),
         ];
-        return [...taskItems, { separator: true }, ...seriesItems];
+        if (seriesActions.length === 0) return taskItems;
+        return [
+            ...taskItems,
+            { separator: true },
+            { label: 'Repetition', tablerIcon: IconRepeat, disabled: true },
+            ...seriesActions,
+        ];
     }
 
     private emitRecurringAction(action: RecurringTaskActionRequest['action']): void {

@@ -17,7 +17,12 @@
                     <div class="series-management__details">
                         <span class="series-management__title">{{ item.template_title }}</span>
                         <span class="series-management__meta">
-                            <span class="series-management__state">{{ item.state }}</span>
+                            <span
+                                class="series-management__state"
+                                [class.series-management__state--active]="item.state === 'active'"
+                                [class.series-management__state--paused]="item.state === 'paused'">
+                                {{ item.state === 'active' ? 'Active' : 'Paused' }}
+                            </span>
                             <span aria-hidden="true">·</span>
                             <span>{{ scheduleDescription(item) }}</span>
                         </span>

@@ -718,6 +718,7 @@ describe('TaskRowComponent More actions', () => {
         expect(document.querySelector('[role="menu"]')?.textContent).not.toContain('Resume repetition');
         expect(document.querySelector('[role="menu"]')?.textContent).not.toContain('End repetition');
         expect(document.querySelector('[role="menu"]')?.textContent).toContain('Skip occurrence');
+        expect(document.querySelector('[role="menu"]')?.textContent).not.toContain('Repetition');
     });
 
     it('withholds Skip and Complete for an expired Replace occurrence', async () => {

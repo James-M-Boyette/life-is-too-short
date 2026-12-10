@@ -36,6 +36,19 @@
             routerLinkActive="active">
             Upcoming
         </a>
+
+        @if (recurrenceEnabled()) {
+            <a
+                (click)="onNavigationClick($event)"
+                routerLink="/tasks/recurring"
+                routerLinkActive="active"
+                ariaCurrentWhenActive="page">
+                <tabler-icon
+                    [icon]="icons.repeat"
+                    [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+                Recurring Tasks
+            </a>
+        }
     </section>
 
     <section class="project-navigation">

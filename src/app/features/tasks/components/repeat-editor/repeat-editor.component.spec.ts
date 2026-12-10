@@ -113,7 +113,7 @@ describe('RepeatEditorComponent', () => {
         expect(dialog().querySelector('.repeat-editor__summary')?.textContent).toContain('Due');
     });
 
-    it('uses singular and plural frequency labels and keeps weekly weekday selection explicit', async () => {
+    it('uses singular and plural frequency labels and describes fixed weekly weekday selection', async () => {
         mountTask(task());
         await fixture.whenStable();
         const interval = dialog().querySelector('#repeat-interval') as HTMLInputElement;
@@ -140,10 +140,10 @@ describe('RepeatEditorComponent', () => {
         fixture.detectChanges();
         await fixture.whenStable();
         expect(
-            Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).map((option) =>
-                option.textContent?.trim(),
+            Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).some((option) =>
+                option.textContent?.trim().startsWith('weeks'),
             ),
-        ).toContain('weeks');
+        ).toBe(true);
 
         interval.value = '1';
         interval.dispatchEvent(new Event('input', { bubbles: true }));
@@ -155,25 +155,125 @@ describe('RepeatEditorComponent', () => {
         );
         const weekOption = Array.from(
             document.querySelectorAll<HTMLElement>('[role="option"]'),
-        ).find((option) => option.textContent?.trim() === 'week');
+        ).find((option) => option.textContent?.includes('week'));
         expect(weekOption).toBeTruthy();
+        expect(weekOption!.textContent).toContain('Choose specific weekdays');
         weekOption!.click();
         fixture.detectChanges();
         await fixture.whenStable();
 
-        expect(dialog().querySelector('[aria-label="Thursday"]')?.getAttribute('aria-pressed')).toBe(
-            'true',
-        );
+        expect(dialog().querySelector('[aria-label="Thursday"]')?.getAttribute('aria-pressed')).toBe('false');
         expect(dialog().querySelector('.repeat-editor__help')?.textContent).toBe(
             'Select one or more weekdays.',
         );
+        expect(button('Make recurring').disabled).toBe(true);
+    });
 
-        (dialog().querySelector('[aria-label="Thursday"]') as HTMLButtonElement).click();
+    it('moves the initial weekly start from a stable boundary as selected weekdays change', async () => {
+        mountTask(task({ planned_date: null }));
+        await fixture.whenStable();
+        const frequencySelect = fixture.debugElement.query(
+            (element) => element.componentInstance instanceof Select,
+        );
+        frequencySelect.componentInstance.value = 'week';
+        fixture.componentInstance['changeFrequency']('week');
         fixture.detectChanges();
-        (dialog().querySelector('[aria-label="Monday"]') as HTMLButtonElement).click();
+
+        const starts = () => {
+            const picker = fixture.debugElement
+                .queryAll((element) => element.componentInstance instanceof DatePicker)
+                .find((element) => element.nativeElement.getAttribute('inputid') === 'repeat-start-date')!;
+            return fixture.componentInstance['startDate']();
+        };
+        const weekday = (name: string) => dialog().querySelector(`[aria-label="${name}"]`) as HTMLButtonElement;
+
+        weekday('Saturday').click();
         fixture.detectChanges();
-        expect(dialog().querySelector('.repeat-editor__validation')?.textContent).toContain(
-            'starting date must be one of the selected weekdays',
+        expect(starts()).toBe('2026-12-12');
+        weekday('Monday').click();
+        fixture.detectChanges();
+        expect(starts()).toBe('2026-12-12');
+        weekday('Saturday').click();
+        fixture.detectChanges();
+        expect(starts()).toBe('2026-12-14');
+
+        setDate('repeat-start-date', '2026-12-10');
+        expect(starts()).toBe('2026-12-10');
+        expect(weekday('Monday').getAttribute('aria-pressed')).toBe('true');
+        expect(weekday('Thursday').getAttribute('aria-pressed')).toBe('true');
+
+        fixture.componentInstance['changeFrequency']('day');
+        expect(starts()).toBe('2026-12-10');
+        fixture.componentInstance['changeFrequency']('week');
+        expect(starts()).toBe('2026-12-10');
+    });
+
+    it('offers the weekday shortcut only for fixed daily conversion and hides weekday guidance for completion recurrence', async () => {
+        mountTask(task());
+        await fixture.whenStable();
+        button('Repeat on specific weekdays instead').click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        expect(dialog().querySelector('[aria-label="Days of the week"]')).toBeTruthy();
+        expect(fixture.componentInstance['frequency']()).toBe('week');
+
+        selectButton('Completion date');
+        expect(dialog().querySelector('[aria-label="Days of the week"]')).toBeNull();
+        const select = fixture.debugElement.query(
+            (element) => element.componentInstance instanceof Select,
+        );
+        expect(
+            (select.componentInstance.options as { value: string; description: string | null }[])
+                .find((option) => option.value === 'week')?.description,
+        ).toBeNull();
+        expect(dialog().querySelector('h2.repeat-editor__task')?.textContent?.trim()).toBe(
+            'Water the garden',
+        );
+        expect(dialog().querySelector('#repeat-summary-heading')?.textContent).toContain(
+            'Schedule summary',
+        );
+    });
+
+    it('recalculates the initial weekly date when the interval changes', async () => {
+        mountTask(task({ planned_date: null }));
+        await fixture.whenStable();
+        fixture.componentInstance['changeFrequency']('week');
+        fixture.componentInstance['toggleWeekday'](1);
+        fixture.componentInstance['changeInterval'](2);
+        fixture.detectChanges();
+        expect(fixture.componentInstance['startDate']()).toBe('2026-12-21');
+    });
+
+    it('recalculates the initial weekly start when the selected Planned or Due field changes', () => {
+        mountTask(task({ planned_date: '2026-12-10', due_date: '2026-12-12' }));
+        selectButton('Planned');
+        fixture.componentInstance['changeFrequency']('week');
+        fixture.componentInstance['toggleWeekday'](4);
+        fixture.detectChanges();
+        expect(fixture.componentInstance['startDate']()).toBe('2026-12-10');
+
+        selectButton('Due');
+        expect(fixture.componentInstance['startDate']()).toBe('2026-12-17');
+    });
+
+    it('shows a Schedule summary with natural-language detail', () => {
+        mountTask(task());
+        const summary = dialog().querySelector('.repeat-editor__summary')!;
+        expect(summary.textContent).toContain('Schedule summary');
+        expect(summary.textContent).toContain('Every day');
+        expect(summary.textContent).toContain('Starts December 10, 2026');
+        expect(summary.textContent).toContain('Future occurrences have no automatic Due date.');
+        expect(button('Make recurring').disabled).toBe(false);
+    });
+
+    it('keeps weekday validation actionable after removing every selected weekday', () => {
+        mountTask(task({ planned_date: null }));
+        fixture.componentInstance['changeFrequency']('week');
+        fixture.componentInstance['toggleWeekday'](3);
+        fixture.componentInstance['toggleWeekday'](3);
+        fixture.detectChanges();
+        expect(dialog().querySelector('.repeat-editor__instruction')?.textContent).toContain(
+            'Choose at least one weekday',
         );
         expect(button('Make recurring').disabled).toBe(true);
     });

@@ -1,4 +1,8 @@
-<section class="tasks-page" tabindex="-1" aria-label="Tasks">
+<section
+    class="tasks-page"
+    [class.tasks-page--recurring]="view() === 'recurring'"
+    tabindex="-1"
+    aria-label="Tasks">
     <!-- App Header -->
     <!-- TODO: MOVE THIS to a seperate component and inject into parent -->
     <app-tasks-header
@@ -586,7 +590,7 @@
     </section>
 </section>
 
-@if (recurringManagementPage(); as managementPage) {
+@if (view() === 'recurring' && recurrenceEnabled && recurringManagementPage(); as managementPage) {
     <app-recurring-series-management
         [page]="managementPage"
         [pageNumber]="seriesPageIndex() + 1"
@@ -600,7 +604,7 @@
         <p role="status">Loading more repetition schedules…</p>
     }
 }
-@if (seriesPageError(); as pageError) {
+@if (view() === 'recurring' && seriesPageError(); as pageError) {
     <div role="alert">
         <p>{{ pageError }}</p>
         <p-button
@@ -609,6 +613,9 @@
             [disabled]="tasksStore.mutating() || seriesPageLoading()"
             (onClick)="retryRecurringSeriesPage()" />
     </div>
+}
+@if (view() === 'recurring' && !recurrenceEnabled) {
+    <p role="status">Recurring task management is unavailable in this environment.</p>
 }
 
 @if (activeRepeatTask(); as task) {
