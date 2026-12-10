@@ -1,6 +1,6 @@
 # Product Roadmap — Life Is Too Short
 
-*Reviewed December 10, 2026 against updated main `479c995` (PR #145 merged). Hosted recurrence preflight is prepared on `codex/recurring-tasks-hosted-preflight`; direct hosted inspection is blocked before connection, with owner-supplied findings clearly labeled in the report. A fresh public application-data backup has passed an isolated restore followed by the eight predecessor and thirteen recurrence migrations. This does not verify hosted state or full Supabase recovery. This is intended sequencing, not a fixed schedule or list of missing features.*
+*Reviewed December 10, 2026 against updated main `479c995` (PR #145 merged). Hosted recurrence preflight is prepared on `codex/recurring-tasks-hosted-preflight`; direct agent-hosted inspection remains blocked, while the owner has completed substantial read-only inspection whose findings are separately labeled. A fresh public application-data backup has passed an isolated restore followed by the eight predecessor and thirteen recurrence migrations, with dump-controlled trigger suppression and independent row fidelity checks. This does not verify hosted state or full Supabase recovery. This is intended sequencing, not a fixed schedule or list of missing features.*
 
 ## Completed code foundation (merged, acceptance still ongoing)
 
