@@ -3,27 +3,27 @@
   "approvedMigrationFiles": [
     {
       "name": "20261008000000_baseline.sql",
-      "sha256": "4666482242077ff4609aef50e3a31736bd2289c26868f9676f137f024627af74"
+      "sha256": "d7b6ac9d583a3abd3192efb4b61600d3c3a4bcf53866bf79583ebd88089a196f"
     },
     {
       "name": "20261008015654_add_delete_project_function.sql",
-      "sha256": "365c87c25dcfa0025aa0173bd6621354ca1765066b06f86a58eb6c2603751fb1"
+      "sha256": "ce09999d9c752114981f32f6f8dc8a2f66651345c62ff596e19b906766e4e6dd"
     },
     {
       "name": "20261024000602_add_task_dates.sql",
-      "sha256": "c8f840992d054324cf2cbd726a4e0427d8d3c13c575dbd70b65dc59045155c1e"
+      "sha256": "aa04118c0fcd1a9d39284f02f9e3e979ca1e8806ccd51777be30fc2903a9a92d"
     },
     {
       "name": "20261029010526_add_task_ordering.sql",
-      "sha256": "151117ff3bf5f10e878a7be5453df526a48c1ff0fb74e221f225944c20cdf94a"
+      "sha256": "65b8cf470a80f06663b71f1004b41929d29c8ff463cd7bf0b2f3102cb7621595"
     },
     {
       "name": "20261109020000_enforce_project_hierarchy_integrity.sql",
-      "sha256": "bb873f034e2ba2465f407bcfce8752a8b7cabb3dbdd7355fda6cabdf1216f55b"
+      "sha256": "97192d055e00026dea82d44e4c51544855593d8f270b1dda85776aed74ccca06"
     },
     {
       "name": "20261109040000_restrict_application_privileges.sql",
-      "sha256": "139a6e1e175a1d28eb94315c17f4b0d110b9dd2ce1cc09dde5455d3db584b2f6"
+      "sha256": "44b8744314d4d1f04028c18a431021c493c68b108f963161e1f10ff9a83a3b92"
     },
     {
       "name": "20261109050000_remove_raw_task_publication.sql",
@@ -31,59 +31,59 @@
     },
     {
       "name": "20261202000000_add_task_completed_at.sql",
-      "sha256": "8852d9cc089f1996293d1f2e9da7f149d31b71f4b05d42ae5d809f944c638279"
+      "sha256": "ebb793cea5efcc5d60ae8f7c80b2b9f6da7774f9b7ddfdf9fea92e2afaa3e61e"
     },
     {
       "name": "20261203000000_add_recurring_task_schema.sql",
-      "sha256": "5d3951d01edbc32974f14393d5ac50199785e8204d47be6eca43d81bcc676b6e"
+      "sha256": "ad1da7446bb72e8ad698e20a28f185461ae37e9a79d3335c3063116ad29c2078"
     },
     {
       "name": "20261203010000_add_recurring_task_conversion.sql",
-      "sha256": "a0404c9e6f804a89b2ce54ded50920ee2354e0a9d21723bb0dbafefa9d8e76a6"
+      "sha256": "c41dbf584bebc945c899ff70170af02917b4e182bcf1b79696e0339f62afe239"
     },
     {
       "name": "20261203020000_add_recurring_task_outcomes.sql",
-      "sha256": "b87768c6ddc710c3a4316c7b897ac4914b362d8ad5aab71027ffc587dc4fbff8"
+      "sha256": "b16781b9d11223617026b5f93e0e446c023849d00cec685b4df31f7841032631"
     },
     {
       "name": "20261203030000_add_recurring_task_rescheduling.sql",
-      "sha256": "1a9b76197b6d2d1c174b2b5ddf888ec817c0976fef47cea9b2ddd9f00377154b"
+      "sha256": "0331a4f7f98c3ddc697f115e9022d29af550a2ff06e0ec02f9c391a8099e265e"
     },
     {
       "name": "20261203040000_add_recurring_task_reconciliation.sql",
-      "sha256": "c94bbb92c6c2359b62590fadc4133b8dfc05705ced40e405809b58c82dc3f5b2"
+      "sha256": "8f3edb1ca39d6ac28225318ea0ecc164745672e8dfee3db193c6d9212a1a082c"
     },
     {
       "name": "20261203050000_add_recurring_series_state.sql",
-      "sha256": "56aa2c2e040af3b9e0520b9cf19877a44ca98a5fcbb444cb0d220407ba9afd9a"
+      "sha256": "bb009a59ce6b20138ee605789af6f28144f52ea0b87f25f5c79a0232b0e379ce"
     },
     {
       "name": "20261203060000_add_fixed_recurring_rule_revision.sql",
-      "sha256": "5f0fce94b9f3e11059a5d07161db7f8675dcfd42f33fc9a37c54fcb300ff3fe0"
+      "sha256": "0308bd2c66a1a67b5edf6fef11cbb759f0b8b6d0ef9156dfe69b2bde8874f4e5"
     },
     {
       "name": "20261203070000_reconcile_closed_recurring_windows.sql",
-      "sha256": "3bd760ebc97237560fefb679533828c04d20288e1018b820fcfc6ae9e3ea0cc4"
+      "sha256": "65b6f61fb2f369faa58d5c6726bc8aa53c62305afe20107f9d3061f56d9b66b2"
     },
     {
       "name": "20261203080000_add_fixed_recurring_series_resume.sql",
-      "sha256": "7e44f2d0eedc090bc9e4f57b8f612aff033711de99a15a7be2a13463e9e2ca1f"
+      "sha256": "0c22cfac0aa2c92264778957fc8fbd270a62871facd2b05548a265a4ae4c91ec"
     },
     {
       "name": "20261203090000_add_completion_recurring_rule_revision.sql",
-      "sha256": "af7dc13962b662358b6f3d5997a852a82fd94435dbf9b1bf482015bf679d6737"
+      "sha256": "7dcc449cfa269a296e4838957ff7b253360e83ea87eb0e17342fcd7852ba0d8e"
     },
     {
       "name": "20261207000000_add_completion_recurring_series_resume.sql",
-      "sha256": "3226a0d417b8b7b000fdb62afb60261e385fb7fa343d17401ecfb906a85d2351"
+      "sha256": "0351f86e8f15b416970d5e0885aa21e2276a7383c7c612eee68e6b286a744c8f"
     },
     {
       "name": "20261207010000_add_recurring_working_set_read.sql",
-      "sha256": "9612ea8c138fd50dc6d7d330591443f87e3c33b09a5d1bd8cb7a92d1862820ee"
+      "sha256": "daf10f6257df4771252e981583d5ee2638d440a7e934d4c5c39e65de20fed499"
     },
     {
       "name": "20261208000000_add_exact_recurring_occurrence_materialization.sql",
-      "sha256": "54b025c02ad31e93e1d1127d46ba657ec6283de691447b7e4f79abaf9588ea57"
+      "sha256": "57346af1f3ca50c2c8f5280a38ae578fa1c686ab7d9c1a40d6651957d95aeb5a"
     }
   ],
   "preRecurrenceMigrationNames": [
@@ -114,7 +114,7 @@
   "excludedMigrationFiles": [
     {
       "name": "20261109060000_add_private_task_broadcast.sql",
-      "sha256": "5168a90d00978c67e6eba25927ec40ccddbcf5645bd3f401145c39b13ed7dfec"
+      "sha256": "7817aff0ee0490b986da830bc79ef695a12ca2154432c031cc362370b2d06e88"
     }
   ]
 }

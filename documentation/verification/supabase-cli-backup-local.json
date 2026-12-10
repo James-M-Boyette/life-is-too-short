@@ -6,7 +6,7 @@
   "dump_bytes": 4369,
   "container_isolation": {
     "network_internal": true,
-    "network_mode": "0fbd82d21ea15cfe918264d568cce2f367f2a3245ba8376d1f798066d6f91ecb",
+    "network_mode": "fe50309ed72bb3e68c2c190a79447bf8f24dbfa251e60071a6898247fe716bd7",
     "container_exposed_ports_without_host_bindings": {
       "5432/tcp": null
     },

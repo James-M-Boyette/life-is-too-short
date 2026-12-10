@@ -49,6 +49,19 @@ function Get-ExpectedTables([string]$Mode) {
     return @($base + $recurrence)
 }
 
+function Get-CanonicalFileSha256([string]$Path) {
+    $content = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8)
+    $canonicalContent = $content.Replace("`r`n", "`n").Replace("`r", "`n")
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = [System.Text.UTF8Encoding]::new($false).GetBytes($canonicalContent)
+        return ([BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-', '').ToLowerInvariant()
+    }
+    finally {
+        $sha.Dispose()
+    }
+}
+
 function Get-ApprovedMigrationManifest {
     if (!(Test-Path -LiteralPath $script:MigrationManifestPath -PathType Leaf)) {
         throw 'The explicit approved migration manifest is missing.'
@@ -93,7 +106,7 @@ function Get-ApprovedMigrationManifest {
 
     foreach ($entry in @($approved + $excluded)) {
         $path = Join-Path $migrationDirectory $entry.name
-        $actualHash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+        $actualHash = Get-CanonicalFileSha256 $path
         if ($actualHash -cne [string]$entry.sha256) {
             throw "Migration source differs from the reviewed hash: $($entry.name)."
         }

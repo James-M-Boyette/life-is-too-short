@@ -72,7 +72,10 @@ def main():
         migrations = []
         for entry in entries:
             migration = ROOT / 'supabase/migrations' / entry['name']
-            if not migration.is_file() or hashlib.sha256(migration.read_bytes()).hexdigest() != entry['sha256']:
+            if not migration.is_file():
+                raise RuntimeError('A migration differs from the exact approved source manifest')
+            canonical_source = migration.read_bytes().replace(b'\r\n', b'\n').replace(b'\r', b'\n')
+            if hashlib.sha256(canonical_source).hexdigest() != entry['sha256']:
                 raise RuntimeError('A migration differs from the exact approved source manifest')
             migrations.append(migration)
         for migration in migrations:

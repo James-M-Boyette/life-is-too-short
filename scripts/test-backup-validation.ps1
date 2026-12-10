@@ -145,11 +145,23 @@ try {
     & git -C $testRepository init --quiet
     & git -C $testRepository config user.email 'backup-test@example.invalid'
     & git -C $testRepository config user.name 'Synthetic Backup Test'
+    & git -C $testRepository config core.autocrlf true
     & git -C $testRepository add -- package.json pnpm-lock.yaml scripts supabase/migrations
     & git -C $testRepository commit --quiet -m 'synthetic source checkout'
     Assert-That ($LASTEXITCODE -eq 0) 'Failed to create the isolated synthetic source commit.'
 
+    Get-ChildItem -LiteralPath $testMigrations -Filter '*.sql' -File | ForEach-Object {
+        $content = [System.IO.File]::ReadAllText($_.FullName, [System.Text.Encoding]::UTF8)
+        $canonicalContent = $content.Replace("`r`n", "`n").Replace("`r", "`n")
+        [System.IO.File]::WriteAllText($_.FullName, $canonicalContent.Replace("`n", "`r`n"), [System.Text.UTF8Encoding]::new($false))
+    }
+    & git -C $testRepository add -- supabase/migrations
+    Assert-That ($LASTEXITCODE -eq 0) 'Failed to stage line-ending-normalized migration sources in the synthetic checkout.'
     . (Join-Path $testScripts 'backup-prod.ps1') -ExpectedProjectRef $expectedRef -ExpectedSchemaMode 'recurrence-installed' -VerifyBackupDirectory (Join-Path $syntheticOutputRoot 'not-used')
+    $crlfManifest = Get-ApprovedMigrationManifest
+    Assert-That ($crlfManifest.approved.Count -eq 21) 'A clean CRLF Windows checkout failed the reviewed migration hash check.'
+    $script:checks += 1
+    Write-Host 'PASS: canonical migration hashes accept clean CRLF Windows checkouts'
 
     function Confirm-ExpectedProjectRef([string]$ExpectedRef) {
         if ($ExpectedRef -cne $script:fakeConfirmation) {
