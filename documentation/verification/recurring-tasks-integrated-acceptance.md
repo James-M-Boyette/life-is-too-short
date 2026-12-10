@@ -1,85 +1,135 @@
 # Recurring tasks — integrated local acceptance and release readiness
 
-**Status, December 9, 2026:** acceptance work is on `codex/recurring-tasks-integrated-acceptance`, based on updated main `3237725` (Phase 8C merged in PR #141). The two owner-reported corrections below are implemented and locally verified. This report is deliberately a release-readiness record: the native database checks and synthetic Angular preview do not establish full browser-to-TasksStore-to-database acceptance. Hosted Supabase was not accessed, migrated, or activated.
+**Status, December 9, 2026:** PR #142 was merged to `main` at `a29bbb7`; this acceptance work is on `codex/recurring-tasks-real-local-acceptance`. A retained, uniquely named local Supabase stack now runs the approved recurrence manifest, and the actual Angular `AuthStore`/`TasksStore` integration suite passes against its Auth and PostgREST endpoints. Hosted Supabase was not accessed, migrated, or activated. The default and production configurations remain unchanged.
 
-## Corrections from owner review
+## Environment and isolation
 
-1. The Edit repetition first-occurrence helper and guidance now live inside the calendar control wrapper. The wrapper occupies the control column on desktop and the full stacked column at the mobile breakpoint in [RepeatEditor styles](../../src/app/features/tasks/components/repeat-editor/repeat-editor.component.scss#L32). The editor test protects that grouping. The preview continues to show a source task with Planned December 8 and companion Due December 11, but a newly materialized Planned December 10 task clears both date fields before assigning the selected recurrence date ([preview materializer](../../src/app/dev-preview/recurring-tasks-preview.component.ts#L283)). The synthetic test asserts both sides. The native materialization harness now seeds the source task with a companion Due date and asserts that the real PostgREST-created task has `due_date = null` ([native acceptance harness](../../scripts/test-recurring-conversion-supabase.mjs#L356)). This applies to generated occurrences; conversion preserves the existing task's companion date as required by the database contract.
-2. The out-of-group fallback task row now remains a valid scheduling location. Visibility checks use the actual rendered Today Focus versus Planning groups, and the fallback row receives its own stable scheduling context ([TasksPage visibility and location](../../src/app/features/tasks/pages/tasks.page.ts#L1603), [scheduler context](../../src/app/features/tasks/pages/tasks.page.ts#L1896)). A focused test opens scheduling for an overdue materialized occurrence from Today Focus, then verifies it returns to the ordinary Planning group.
+[`scripts/recurring-tasks-local-acceptance.mjs`](../../scripts/recurring-tasks-local-acceptance.mjs) owns the disposable project `lits-recurrence-98752a75` at `http://127.0.0.1:58421`. It uses a unique work directory and reserved loopback ports; it does not read `.env`, link a hosted project, adopt the developer's normal Supabase project, or stop that project. The tracked Angular `local-recurrence` configuration replaces only `environment.ts` with an ignored, generated local file containing the loopback URL and synthetic anonymous key, `production: false`, API-only synchronization, and recurrence enabled. It uses the real application routes, components, AuthStore and TasksStore. Temporary RPC grants exist only in this disposable database. The exact migration manifest is checked against file names and SHA-256 before installation; `20261109060000_add_private_task_broadcast.sql` is explicitly excluded.
 
-## Test matrix
+The manifest contains, in order:
 
-| Area | Status | Evidence and limit |
-| --- | --- | --- |
-| Repeat editor helper layout structure and local preview conversion | **Passed** | Focused editor, preview, and TasksPage suites: 122 tests passed. CSS is covered by source/DOM structure; no browser geometry check was performed. |
-| Planned recurrence materialization clears companion Due date | **Passed** | Synthetic source task has `due_date = 2026-12-11`; preview creates the planned December 10 occurrence with `due_date = null`. Native disposable Supabase harness passes the same assertion through authenticated PostgREST. |
-| Fallback Edit/Reschedule task remains actionable outside its visible date group | **Passed** | TasksPage test exercises the fallback row's scheduler while in Today Focus and its return to the rendered Planning group. Existing preview test covers Edit/Reschedule handoff. |
-| Existing recurrence migration/API contracts | **Passed (prior native evidence plus focused rerun)** | Existing isolated `--materialization` harness completed its selected migration and native Auth/PostgREST acceptance checks, including lifecycle grants remaining closed outside temporary disposable grants, owner isolation, anonymous denial, idempotency, and exact slot materialization. Existing reports remain the detailed evidence for individual lifecycle operations. |
-| Full Angular-to-Supabase Auth/TasksStore recurrence lifecycle matrix | **Not Run** | No opt-in recurrence-enabled TasksStore test suite currently exercises the full UI/store/RPC flow against this disposable stack. Direct native RPC acceptance and mocked TasksStore tests are separate evidence and are not represented as integrated acceptance. |
-| Duplicate/concurrent materialization and concurrent lifecycle mutations through TasksStore | **Not Run in browser/store** | Database concurrency evidence remains in the lifecycle/materialization reports; no integrated Angular concurrency run was performed in this acceptance correction. |
-| Management cursor preservation across component recreation and failed/superseded reads | **Passed at source/test level** | The cursor is exposed from the accepted store snapshot; page navigation resets on route change, mismatched page metadata is hidden, and an unapplied read surfaces a retryable error. Existing bounded-pagination TasksPage test passes. Browser recreation/error interaction was not exercised. |
-| Actual timeout/resource/working-set and management-page transfer measurements | **Not Run** | Requires authenticated representative workloads and effective server timeout verification. Do not activate based on the client abort deadline alone. |
-| Browser desktop/mobile, keyboard/focus containment, projection flicker, network recovery | **Not Run** | `ui-preview` remains mocked and isolated. No browser was launched. Use the owner manual checklist below; physical iPhone/Safari remains separate. |
-| Hosted schema, grants, deployment, worker, Broadcast or activation | **Not Run / not authorized** | No hosted credential, URL, database object, job, or deployment was accessed or changed. |
+1. `20261008000000_baseline.sql`
+2. `20261008015654_add_delete_project_function.sql`
+3. `20261024000602_add_task_dates.sql`
+4. `20261029010526_add_task_ordering.sql`
+5. `20261109020000_enforce_project_hierarchy_integrity.sql`
+6. `20261109040000_restrict_application_privileges.sql`
+7. `20261109050000_remove_raw_task_publication.sql`
+8. `20261202000000_add_task_completed_at.sql`
+9. `20261203000000_add_recurring_task_schema.sql`
+10. `20261203010000_add_recurring_task_conversion.sql`
+11. `20261203020000_add_recurring_task_outcomes.sql`
+12. `20261203030000_add_recurring_task_rescheduling.sql`
+13. `20261203040000_add_recurring_task_reconciliation.sql`
+14. `20261203050000_add_recurring_series_state.sql`
+15. `20261203060000_add_fixed_recurring_rule_revision.sql`
+16. `20261203070000_reconcile_closed_recurring_windows.sql`
+17. `20261203080000_add_fixed_recurring_series_resume.sql`
+18. `20261203090000_add_completion_recurring_rule_revision.sql`
+19. `20261207000000_add_completion_recurring_series_resume.sql`
+20. `20261207010000_add_recurring_working_set_read.sql`
+21. `20261208000000_add_exact_recurring_occurrence_materialization.sql`
 
-## Verification run
+The harness verifies the installed migration ledger and loopback API before granting local client RPC execution. Local startup creates one synthetic owner login; credentials are generated and stored only in ignored `tmp/recurring-local-acceptance.json` and printed by `start` or `status`. The two integration-test accounts and their task data are deleted after each test run. The owner's acceptance account/data remain until explicit teardown.
 
-- Focused Repeat Editor, TasksPage and UI preview coverage: **122 passed**; full Angular suite after the final template/CSS correction: **861 passed, 2 skipped** across 43 passing and 2 skipped files. The skips are existing opt-in local integration tests.
-- Prettier source check: passed. `git diff --check`: passed.
-- Production build: passed. Existing component-style warnings remain for TaskRow (7.36 kB) and AppSidebar (4.31 kB); RepeatEditor is below the 4 kB warning budget after this correction. No budget changed.
-- `ui-preview` build: passed.
-- Native local Supabase `--materialization` harness: passed on its isolated PostgreSQL 17.11 stack, including the companion Due-date assertion, owner isolation, anonymous denial, receipt replay, and owned-stack teardown.
-- Node `v24.22.3` and repository-installed Angular/Prettier binaries were used directly because the global Node shim has no active version configured. No dependency or lockfile changed.
+### PowerShell commands
 
-## Reproducible local checks
-
-Use the repository's pinned dependencies and Node 24.22.3 when installed. These commands never read `.env` or the ignored personal development environment.
-
-Run the focused isolated native migration/API acceptance (the script creates a unique project on its reserved 583xx ports and stops/removes only that project in its `finally` cleanup):
+Run from the repository root. The first command starts or reports only the owned stack. It prints the synthetic login. Use it as the actual application on port 4202:
 
 ```powershell
-& 'C:\Users\james\AppData\Local\Author Software\nvm\installs\v24.22.3\node.exe' scripts/test-recurring-conversion-supabase.mjs --materialization
+& 'C:\Users\james\AppData\Local\Author Software\nvm\installs\v24.22.3\node.exe' scripts/recurring-tasks-local-acceptance.mjs start
+& 'C:\Users\james\AppData\Local\Author Software\nvm\installs\v24.22.3\node.exe' node_modules/@angular/cli/bin/ng.js serve --configuration local-recurrence --host 127.0.0.1 --port 4202
 ```
 
-Run the synthetic UI preview separately on loopback. It uses the real Angular components and styles with local in-memory/mock persistence. Do not sign in; no hosted endpoint is configured in its environment. The route is `/__ui-preview/recurring-tasks`.
+Open [http://127.0.0.1:4202/login](http://127.0.0.1:4202/login), sign in with the credentials printed by the first command, and use the normal app. Synthetic persisted rows survive browser refresh and sign-out/sign-in while the stack remains running. The existing mocked preview remains separate on port 4201:
 
 ```powershell
 & 'C:\Users\james\AppData\Local\Author Software\nvm\installs\v24.22.3\node.exe' node_modules/@angular/cli/bin/ng.js serve --configuration ui-preview --host 127.0.0.1 --port 4201
 ```
 
-Open `http://127.0.0.1:4201/__ui-preview/recurring-tasks`. Stop the Angular process with Ctrl+C. The native harness is ephemeral and self-cleans; it is not a persistent owner-test database. The existing ordinary-task `test-tasks-sync-local.mjs` harness is not a substitute: its full-chain mode includes the deferred Broadcast migration and is not used for this recurrence acceptance run.
+Run the real store/database integration test against the owned stack with:
 
-## Manual browser acceptance remaining
+```powershell
+& 'C:\Users\james\AppData\Local\Author Software\nvm\installs\v24.22.3\node.exe' scripts/recurring-tasks-local-acceptance.mjs test
+```
 
-Using only the isolated synthetic preview on `127.0.0.1`, review desktop and a representative narrow viewport:
+After closing the Angular process, teardown removes only this uniquely named stack, its disposable data, local credentials and generated environment:
 
-- Open Repeat from the task menu; edit frequency, weekdays, start/end dates, date field and unfinished policy. Confirm helper text aligns under the controls on desktop and stacks above/with controls on mobile; verify no horizontal overflow and touch targets remain usable.
-- Materialize the Planned December 10 projection from the source task with Due December 11. Confirm the persisted preview occurrence displays Planned December 10 and no inherited Due date; perform the same check against the disposable native acceptance output when needed.
-- Exercise projected and persisted task menus, Edit/Reschedule handoffs, Pause/Resume/End dialogs, management Previous/Next and retry after a simulated error.
-- Tab through menus/dialogs/date pickers, verify focus containment/restoration and Escape/cancel behavior, then inspect projection refresh transitions and recovery descriptions.
+```powershell
+& 'C:\Users\james\AppData\Local\Author Software\nvm\installs\v24.22.3\node.exe' scripts/recurring-tasks-local-acceptance.mjs stop
+```
 
-This is not physical iPhone/Safari acceptance and the mocked preview cannot establish network/database behavior.
+Do not run `pnpm supabaseStop` for this environment: the manager validates and addresses the exact owned project. No production or standard-development Supabase configuration is changed.
 
-## Current release gates
+## Actual Angular/Auth/TasksStore/PostgREST acceptance matrix
 
-- Reconcile the exact production migration manifest against hosted state through an authorized read-only preflight. Include required predecessors and recurrence migrations; deliberately exclude `20261109060000_add_private_task_broadcast.sql`. Do not use general `supabase db push`.
-- Obtain a backup and tested recovery plan before separately authorized DDL/grants. Preserve recurrence rows, immutable rules, receipts, original-slot identities, and history on rollback; rollback disables new writes/worker work and keeps a compatible read/management client.
-- Independently review ownership/RLS, SECURITY INVOKER read semantics, lifecycle RPC grants, direct-write restrictions, role memberships, and authenticated/anonymous/cross-owner denial. Keep grants revoked until client and backend are accepted together.
-- Verify effective PostgreSQL statement timeout and response/resource bounds under representative authenticated working sets and management metadata sizes. Measure request payloads, execution plans and latency. The 30-second client abort is not a server resource limit.
-- Complete actual application/store/Auth/PostgREST recurrence workflows and concurrent session/materialization cases with an exact-manifest disposable stack before activation.
-- Roll out the approved API-only synchronization configuration deliberately. Keep recurrence default-off/production-off until schema and grants are installed and verified. Address old cached clients and multiple tabs; never let raw Postgres Changes bypass coherent recurrence reads.
-- Review worker/job installation and closed-app reconciliation under a separately approved local/hosted worker mechanism. Broadcast is deliberately deferred. Define monitoring, error thresholds, and a rollback sequence that preserves recurrence history before activation.
-- Compare PostgreSQL and browser timezone evaluation against the recurrence golden cases. Server timezone/expiry decisions remain authoritative; browser behavior has not been fully acceptance-tested here.
-- Obtain physical iPhone/Safari and accessibility acceptance separately.
+Evidence below is from `src/app/features/tasks/state/recurring-tasks.integration.local.spec.ts`, run with real `AuthStore`, `TasksStore`, authenticated local clients, and the installed selected schema. It is not a browser end-to-end test.
 
-## Future Quality-of-Life candidates (not part of this correction)
+| Scenario | Status | Evidence / boundary |
+| --- | --- | --- |
+| Ordinary create, content and due-date edit, complete, restore, delete with recurrence enabled | **Passed** | Real TasksStore CRUD and task-table path. |
+| Fixed conversion, completion conversion, coherent working-set refresh, fixed projections and exact-slot materialization | **Passed** | Authenticated RPCs and store projection. Duplicate store materialization and two independently authenticated API clients racing one slot both resolve to a single canonical task ID. |
+| Planned and Due association, multi-weekday/every-other-week schedule, Replace and Keep | **Passed** | Due-only generated occurrences remain Due-only. A fixed Planned source with companion Due date retains that date on conversion; a newly generated Planned occurrence has no inherited Due date. |
+| Complete, Skip, Restore, reschedule, explicit Keep confirmation, rule revisions, Pause and End | **Passed** | Existing store methods and database receipts; an explicit Keep confirmation updates the occurrence override. |
+| Uncertain committed mutation and explicit retry | **Passed** | Test transport drops the Skip response only after the local server returns; explicit receipt-first retry recovers the original request. |
+| Fixed Resume; completion Resume with retained head and legitimate headless restart | **Passed** | Real RPCs and coherent store snapshots. |
+| Today/Upcoming projection computation and management without visible occurrences | **Passed (store level)** | Projection state is computed from the coherent read; paused/headless series remain in management metadata. Rendered browser navigation/presentation was **Not Run**. |
+| Account isolation, sign-out/session replacement, synthetic-owner isolation | **Passed** | Second account sees no first-account task rows through RLS and receives an empty store snapshot; anonymous working-set RPC execution is denied. Reauthentication restores only the original account's data. |
+| Projection budget and management pagination | **Passed** | 51 active daily series report `projection-limit-exceeded`; management reports 50 rows plus a cursor, then one row on page two. |
+| API-only synchronization | **Passed** | Runtime test asserts API-only config and that no Realtime connection is active. |
+| Browser desktop/mobile, keyboard/focus, dialogs, visible navigation, refresh flicker and recovery feedback | **Not Run** | No browser was launched. Use the manual checklist below; this report does not equate TestBed/store acceptance with browser acceptance. |
+
+### Local server, performance and worker evidence
+
+- The installed `read_recurring_task_working_set` catalog entry reports `statement_timeout=25s`. A temporary local authenticated RPC probe with a 100 ms per-function timeout cancelled `pg_sleep` with SQLSTATE `57014` in 130 ms; the temporary function was dropped and verified absent. This validates PostgreSQL per-function timeout enforcement, not a worst-case 25-second working-set execution.
+- Authenticated complete working-set measurements from the local API were: 100 tasks, 87,504 response bytes, 4.43 ms; 1,000 tasks, 871,505 bytes, 22.35 ms; 5,000 tasks, 4,357,505 bytes, 136.50 ms. These are one Windows/loopback synthetic run, not production-network estimates or a query-plan analysis.
+- A 4-series/8-rule/36-slot response with 29 archived skipped slots was 29,142 bytes and 2.87 ms. A 51-series, 50-row management page was 59,182 bytes; its one-row next page was 1,267 bytes; two-page total elapsed time was 28.90 ms. Timing varies across runs.
+- One bounded no-JWT reconciliation batch ran as the migration-defined `recurrence_reconciler` owner with an in-transaction local `SET` membership. It found no due series and made no task changes. The temporary membership was revoked in the same transaction and verified absent. Prior dedicated PostgreSQL recurrence verification covers actual worker reconciliation/backlog behavior; this run did not install a scheduler or prove scheduled closed-app execution. Scheduled-worker availability/installation remains **Not Run / blocked pending a separately approved mechanism**.
+- The function advertises a 32 MiB response ceiling, 90-day horizon, 100-series management page maximum, and a complete working-set task limit of `NULL`; exceeding the response ceiling is an error rather than a partial response. This run did not measure the 32 MiB boundary, a saturated worst-case rule/history payload, or `EXPLAIN (ANALYZE, BUFFERS)` plans. Those remain workload acceptance gates.
+- Projection evaluation enforces its existing local budget and returns an explicit unavailable/limit state for the 51-series test; it does not silently truncate projections.
+
+## Verification run
+
+- Opt-in local Auth/TasksStore/PostgREST suite: **1 passed** against the retained stack. Final output: 4 series, 8 rules, 36 slots, 29 archived skips; working-set and management measurements above. The runner deletes its two test accounts and their data after completion.
+- Full no-watch Angular suite: **861 passed, 3 skipped** (43 passing files, 3 skipped files). The skips are opt-in local integration tests; the recurrence integration was run separately as above.
+- Prettier check across `src/**/*.{ts,html,scss,css}` and changed implementation/spec/report documents: **passed**. `git diff --check`: **passed**.
+- Production build: **passed**. Existing style warnings remain at AppSidebar 4.31 kB and TaskRow 7.36 kB against the 4 kB warning threshold; no budget changed.
+- `ui-preview` build and `local-recurrence` actual-app build: **passed**.
+- No dependency installation or lockfile change was needed; the checked-in dependency tree and pinned Node 24.22.3 executables were used. Hosted Supabase and a browser were not used.
+
+## Corrections retained from owner review
+
+1. The Edit repetition first-occurrence helper is placed under the date-picker control column on desktop and spans the stacked mobile control area ([Repeat Editor styles](../../src/app/features/tasks/components/repeat-editor/repeat-editor.component.scss#L32)). A newly materialized Planned occurrence does not inherit the source task's companion Due date; synthetic preview and real database acceptance assert this. Conversion of an existing task preserves its companion date per the accepted database contract.
+2. The materialized fallback task row supports scheduling outside its original date group. Visibility follows the rendered Today Focus versus Planning groups and the fallback row has a stable scheduler context ([TasksPage](../../src/app/features/tasks/pages/tasks.page.ts#L1603), [scheduler context](../../src/app/features/tasks/pages/tasks.page.ts#L1896)). Focused TasksPage tests cover its scheduling workflow.
+
+## Browser/manual acceptance still needed
+
+Use only the isolated application at `127.0.0.1:4202` and the synthetic login above. Keep the mocked preview on 4201 separate. Do not use the owner's existing Chrome profile.
+
+- Create a task, use its menu to convert it to a recurring task, then visit Today and Upcoming and verify the fixed projection, planned/due association and occurrence action menus.
+- Materialize a projected slot, edit it, reschedule it and complete/skip it; verify one row per slot after refresh.
+- Exercise Pause, Resume, End, management pagination and recovery feedback, including a series with no visible occurrence.
+- Test start/end date-picker typing and calendar selection, keyboard order, focus containment/restoration, Escape/cancel, network failure messages, responsive layout and horizontal overflow.
+- Sign out/in and reload to verify the synthetic persisted state remains. Stop the Angular process before using the teardown command if finished.
+- Physical iPhone/Safari, VoiceOver and touch acceptance remains separate.
+
+## Remaining release gates and limitations
+
+- No hosted endpoint, credentials, schema, grants, worker or deployment were accessed. Exact hosted migration-history preflight is still required through separately authorized read-only access; deliberately exclude the deferred Broadcast migration.
+- The temporary local client grants are not production grants. Before release, independently review final hosted effective privileges, function ownership, RLS/owner denial, direct-write restrictions, and migration-role behavior. Obtain and test backup/recovery before DDL or grant changes.
+- The 25-second function timeout and 32 MiB error ceiling are confirmed at source/catalog level, and generic server timeout execution was tested locally. Worst-case working-set latency, resource/query plans, and proximity to response cap remain unmeasured.
+- No scheduled worker was installed. The empty bounded worker call and prior database tests are not proof of production scheduler availability, interruption recovery, or closed-app timing. Verify the approved worker mechanism before activation; do not install it under this assignment.
+- PostgreSQL/browser timezone parity, actual desktop/mobile browser behavior, physical device/accessibility review, old cached clients/multiple tabs, monitoring and rollback rehearsal remain outstanding.
+- Recurrence stays disabled by default and in production; production activation, hosted grants, migrations and worker setup need separately authorized review.
+
+## Future Quality-of-Life candidates (not implemented)
 
 - Rename management dialog headings and buttons in user-facing language.
 - Reconsider presenting Rule anchor as a primary input versus deriving it internally.
 - Visually distinguish recurrence menu group headings from disabled actions.
 - Replace internal recurrence terminology with clear user explanations.
-- Preserve owner-approved candidates from earlier phases: persistent relative series ordering, occurrence ordering overrides, optional time-of-day groups, pinning/exact scheduled times, and scheduled Pause/resumption controls. Automatic resumption needs separate product, security, and database review.
+- Persistent relative series ordering; occurrence-specific ordering overrides; optional time-of-day groups; pinning and exact scheduled times; Pause until a date; automatic server-side resumption; and early resumption or pause extension. Automatic resumption requires separate design/database review.
 
 ## Status synchronization
 
-This acceptance report and the updated project status/roadmap supersede older “Phase 8C awaiting review” statements. Phase 8C is treated as merged in PR #141. No recurrence activation, grant change, worker installation, Broadcast change, or hosted operation is implied. The Phase 8C report remains the source for feature implementation/test detail; the backend acceptance, lifecycle and migration reports remain authoritative for their respective database evidence.
+This report supersedes the December 9 integrated-acceptance status in [Current Status](../project-context/Current_status.md), [Product Roadmap](../project-context/product_roadmap.md), and the [recurrence implementation plan](../features/recurring-tasks-implementation-plan.md). Phase 8C merged in PR #141; PR #142's owner-review corrections merged at `a29bbb7`. Actual Auth/TasksStore/PostgREST acceptance now passes locally. Browser/device review, hosted preflight, final resource/query-plan acceptance and approved scheduled-worker readiness remain open. The [Phase 8C report](recurring-tasks-projections-phase-8c.md) and earlier backend/lifecycle reports remain authoritative for detailed feature and database test history.
