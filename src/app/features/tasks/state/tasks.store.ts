@@ -173,7 +173,12 @@ export class TasksStore {
         ) {
             return null;
         }
-        return evaluateFixedOccurrenceProjections(snapshot, referenceInstant);
+        const firstVisibleDate = getLocalDateString(new Date(referenceInstant));
+        return evaluateFixedOccurrenceProjections(
+            snapshot,
+            referenceInstant,
+            addLocalDays(firstVisibleDate, 2),
+        );
     });
     readonly fixedOccurrenceProjectionStatus = computed(() => {
         const state = this.recurrenceProjectionStatusState();

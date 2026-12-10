@@ -9,6 +9,7 @@ import { AuthStore } from '@/shared/supabase/auth.store';
 import { SUPABASE_CLIENT } from '@/shared/supabase/supabase.client';
 import type { Task } from '@/features/tasks/models/tasks.model';
 import type { ProjectedOccurrence } from '@/features/tasks/recurrence/recurrence-read.model';
+import type { IsoWeekday } from '@/features/tasks/recurrence/recurrence-date.model';
 import type {
     CompletionRecurringTaskConversionRule,
     FixedRecurringTaskConversionRule,
@@ -180,7 +181,6 @@ describe.runIf(local)('real local recurrence TasksStore acceptance', () => {
         };
         const projected = (seriesId: string, date: string): ProjectedOccurrence => {
             const evaluation = store.fixedOccurrenceProjections();
-            expect(evaluation?.status).toBe('complete');
             const occurrence = evaluation?.status === 'complete'
                 ? evaluation.projections.find(item => item.seriesId === seriesId && item.originalScheduledDate === date)
                 : undefined;
@@ -236,7 +236,10 @@ describe.runIf(local)('real local recurrence TasksStore acceptance', () => {
         });
 
         // An uncertain committed Skip is recovered only through explicit receipt-first retry.
-        const skipProjection = projected(fixedSeriesId, addDays(tomorrow, 2));
+        const skipSource = await add(`Uncertain skip ${crypto.randomUUID()}`);
+        await store.convertTaskToRecurring(skipSource.id, fixedRule(tomorrow));
+        const skipSeriesId = String(snapshotTask(skipSource.id)?.['recurring_series_id']);
+        const skipProjection = projected(skipSeriesId, addDays(tomorrow, 1));
         const skipCreated = await store.materializeRecurringOccurrence(skipProjection);
         loseNextSkipResponse = true;
         await expect(store.skipRecurringOccurrence(skipCreated.taskId)).rejects.toThrow();
@@ -251,8 +254,11 @@ describe.runIf(local)('real local recurrence TasksStore acceptance', () => {
         expect(store.recurrenceServerSnapshot()?.materializedSlots.find(slot => slot.slotKey === skipProjection.slotKey)?.outcome).toBe('skipped');
 
         // Independent authenticated clients race for one slot; the database returns one canonical task.
-        const raceProjection = projected(fixedSeriesId, addDays(tomorrow, 3));
-        const raceSeries = store.recurrenceServerSnapshot()?.series.find(series => series.id === fixedSeriesId);
+        const raceSource = await add(`Concurrent materialization ${crypto.randomUUID()}`);
+        await store.convertTaskToRecurring(raceSource.id, fixedRule(tomorrow));
+        const raceSeriesId = String(snapshotTask(raceSource.id)?.['recurring_series_id']);
+        const raceProjection = projected(raceSeriesId, addDays(tomorrow, 1));
+        const raceSeries = store.recurrenceServerSnapshot()?.series.find(series => series.id === raceSeriesId);
         expect(raceSeries).toBeTruthy();
         const peer = createClient(local.url, local.key, {
             auth: {
@@ -309,23 +315,25 @@ describe.runIf(local)('real local recurrence TasksStore acceptance', () => {
         expect(store.recurrenceServerSnapshot()?.series.find(series => series.id === fixedSeriesId)?.state).toBe('active');
 
         // A multi-weekday, every-other-week Due rule creates Due-only occurrences.
-        const firstMonday = nextWeekday(getLocalDateString(), 1);
+        const firstDueDate = tomorrow;
+        const secondDueDate = addDays(tomorrow, 1);
+        const firstDueWeekday = (new Date(`${firstDueDate}T12:00:00`).getDay() || 7) as IsoWeekday;
+        const secondDueWeekday = (new Date(`${secondDueDate}T12:00:00`).getDay() || 7) as IsoWeekday;
         const dueSource = await add(`Due weekdays ${crypto.randomUUID()}`, null);
-        await store.updateDueDate(dueSource, firstMonday);
+        await store.updateDueDate(dueSource, firstDueDate);
         await store.convertTaskToRecurring(dueSource.id, {
-            ...fixedRule(firstMonday, 'due_date', 'keep'),
+            ...fixedRule(firstDueDate, 'due_date', 'keep'),
             frequency: 'week',
             interval: 2,
-            weekdays: [1, 3, 5] as const,
+            weekdays: [firstDueWeekday, secondDueWeekday] as const,
         });
         const dueSeriesId = String(snapshotTask(dueSource.id)?.['recurring_series_id']);
-        expect(recurringTask(dueSource.id)).toMatchObject({ planned_date: null, due_date: firstMonday });
-        const firstWednesday = addDays(firstMonday, 2);
-        const dueProjection = projected(dueSeriesId, firstWednesday);
+        expect(recurringTask(dueSource.id)).toMatchObject({ planned_date: null, due_date: firstDueDate });
+        const dueProjection = projected(dueSeriesId, secondDueDate);
         const dueMaterialization = await store.materializeRecurringOccurrence(dueProjection);
         expect(recurringTask(dueMaterialization.taskId)).toMatchObject({
             planned_date: null,
-            due_date: firstWednesday,
+            due_date: secondDueDate,
         });
         await store.skipRecurringOccurrence(dueMaterialization.taskId);
         await store.skipRecurringOccurrence(dueSource.id);
@@ -381,16 +389,11 @@ describe.runIf(local)('real local recurrence TasksStore acceptance', () => {
         await store.endRecurringSeries(headlessSeriesId);
         expect(store.recurrenceServerSnapshot()?.series.find(series => series.id === headlessSeriesId)?.state).toBe('ended');
 
-        // Retain a nontrivial archived history on the same multi-series snapshot.
+        // Retain nontrivial archived history without projecting outside the UI horizon.
         for (let index = 0; index < 25; index++) {
-            const nextProjection = store.fixedOccurrenceProjections();
-            expect(nextProjection?.status).toBe('complete');
-            const nextSlot = nextProjection?.status === 'complete'
-                ? nextProjection.projections.find(item => item.seriesId === fixedSeriesId)
-                : undefined;
-            expect(nextSlot).toBeTruthy();
-            const materialized = await store.materializeRecurringOccurrence(nextSlot!);
-            await store.skipRecurringOccurrence(materialized.taskId);
+            const historySource = await add(`Archived history ${index} ${crypto.randomUUID()}`);
+            await store.convertTaskToRecurring(historySource.id, fixedRule(tomorrow));
+            await store.skipRecurringOccurrence(historySource.id);
         }
         const multiSeriesStarted = performance.now();
         const multiSeriesResponse = await api.rpc('read_recurring_task_working_set', {
@@ -475,16 +478,78 @@ describe.runIf(local)('real local recurrence TasksStore acceptance', () => {
         expect(await store.refreshTasks()).toBe(true);
         expect(store.tasks()).toEqual([]);
 
-        // Fifty-one real series exercise the bounded 50-row management page and projection limit.
+        // Bounded response-ceiling probe: 30,000 short synthetic rows remain
+        // below the database's 32 MiB hard error threshold without truncation.
+        const ceilingProbeRows = Array.from({ length: 30_000 }, (_, index) => ({
+            user_id: accountB,
+            title: `Resource probe ${index}`,
+        }));
+        for (let offset = 0; offset < ceilingProbeRows.length; offset += 250) {
+            const inserted = await api.from('tasks').insert(ceilingProbeRows.slice(offset, offset + 250));
+            expect(inserted.error).toBeNull();
+        }
+        const ceilingStartedAt = performance.now();
+        const ceilingResponse = await api.rpc('read_recurring_task_working_set', {
+            p_projection_from: getLocalDateString(),
+            p_projection_through: addDays(getLocalDateString(), 89),
+            p_management_after: null,
+            p_management_limit: 50,
+        });
+        const ceilingElapsedMs = Number((performance.now() - ceilingStartedAt).toFixed(2));
+        expect(ceilingResponse.error).toBeNull();
+        if (ceilingResponse.error) throw new Error('Near-ceiling local RPC failed.');
+        const ceilingBytes = new TextEncoder().encode(JSON.stringify(ceilingResponse.data)).length;
+        expect((ceilingResponse.data as { task_count: number }).task_count).toBe(30_000);
+        expect(ceilingBytes).toBeGreaterThan(20 * 1024 * 1024);
+        expect(ceilingBytes).toBeLessThan(32 * 1024 * 1024);
+        console.info(`RECURRENCE_LOCAL_RESOURCE_METRICS ${JSON.stringify({
+            tasks: 30_000,
+            completeResponseBytes: ceilingBytes,
+            responseCeilingBytes: 33_554_432,
+            elapsedMs: ceilingElapsedMs,
+        })}`);
+        const clearedCeilingProbe = await api.from('tasks').delete().eq('user_id', accountB);
+        expect(clearedCeilingProbe.error).toBeNull();
+        expect(await store.refreshTasks()).toBe(true);
+        expect(store.tasks()).toEqual([]);
+
+        // Cross the measured ceiling with one bounded synthetic workload and
+        // require an explicit database error instead of a partial success.
+        const overCeilingRows = Array.from({ length: 40_000 }, (_, index) => ({
+            user_id: accountB,
+            title: `Response ceiling probe ${index}`,
+        }));
+        for (let offset = 0; offset < overCeilingRows.length; offset += 250) {
+            const inserted = await api.from('tasks').insert(overCeilingRows.slice(offset, offset + 250));
+            expect(inserted.error).toBeNull();
+        }
+        const overCeiling = await api.rpc('read_recurring_task_working_set', {
+            p_projection_from: getLocalDateString(),
+            p_projection_through: addDays(getLocalDateString(), 89),
+            p_management_after: null,
+            p_management_limit: 50,
+        });
+        expect((overCeiling.error as { code?: string } | null)?.code).toBe('54000');
+        expect(overCeiling.data).toBeNull();
+        const clearedOverCeiling = await api.from('tasks').delete().eq('user_id', accountB);
+        expect(clearedOverCeiling.error).toBeNull();
+        expect(await store.refreshTasks()).toBe(true);
+        expect(store.tasks()).toEqual([]);
+        console.info('RECURRENCE_LOCAL_RESPONSE_LIMIT_METRICS explicit SQLSTATE 54000 at 40,000 eligible task rows');
+
+        // Daily series exercise the visible projection budget and bounded management page.
         for (let index = 0; index < 51; index++) {
             const task = await add(`Management page series ${index} ${crypto.randomUUID()}`);
             await store.convertTaskToRecurring(task.id, fixedRule(tomorrow));
+            const count = index + 1;
+            if ([10, 20, 50].includes(count)) {
+                expect(store.fixedOccurrenceProjectionStatus()).toBe('ready');
+                expect(store.fixedOccurrenceProjections()?.status).toBe('complete');
+                expect(store.fixedOccurrenceProjections()?.projections).toHaveLength(count);
+            }
         }
-        expect(store.fixedOccurrenceProjectionStatus()).toBe('unavailable');
-        expect(store.fixedOccurrenceProjections()).toMatchObject({
-            status: 'unavailable',
-            reason: 'projection-limit-exceeded',
-        });
+        expect(store.fixedOccurrenceProjectionStatus()).toBe('ready');
+        expect(store.fixedOccurrenceProjections()?.projections).toHaveLength(51);
         const pageStarted = performance.now();
         const pageOneResponse = await api.rpc('read_recurring_task_working_set', {
             p_projection_from: getLocalDateString(),
@@ -500,7 +565,7 @@ describe.runIf(local)('real local recurrence TasksStore acceptance', () => {
         expect(pageOneBody.management_page.series).toHaveLength(50);
         expect(pageOneBody.management_page.has_more).toBe(true);
         expect(pageOneBody.management_page.next_cursor).toBeTruthy();
-        const pageOneBytes = new TextEncoder().encode(JSON.stringify(pageOneBody.management_page)).length;
+        const pageOneBytes = new TextEncoder().encode(JSON.stringify(pageOneResponse.data)).length;
         const pageTwoResponse = await api.rpc('read_recurring_task_working_set', {
             p_projection_from: getLocalDateString(),
             p_projection_through: addDays(getLocalDateString(), 89),
@@ -512,7 +577,7 @@ describe.runIf(local)('real local recurrence TasksStore acceptance', () => {
         const pageTwo = pageTwoResponse.data as { management_page: { series: unknown[]; has_more: boolean } };
         expect(pageTwo.management_page.series).toHaveLength(1);
         expect(pageTwo.management_page.has_more).toBe(false);
-        const pageTwoBytes = new TextEncoder().encode(JSON.stringify(pageTwo.management_page)).length;
+        const pageTwoBytes = new TextEncoder().encode(JSON.stringify(pageTwoResponse.data)).length;
         expect(await store.refreshRecurringManagementPage(null)).toBe(true);
         expect(store.recurrenceServerSnapshot()?.managementPage.series).toHaveLength(50);
         expect(store.recurrenceServerSnapshot()?.managementPage.hasMore).toBe(true);
@@ -525,6 +590,7 @@ describe.runIf(local)('real local recurrence TasksStore acceptance', () => {
             pageSize: 50,
             pageOneBytes,
             pageTwoBytes,
+            completePagedTransferBytes: pageOneBytes + pageTwoBytes,
             elapsedMs: Number((performance.now() - pageStarted).toFixed(2)),
         })}`);
 
@@ -556,14 +622,6 @@ describe.runIf(local)('real local recurrence TasksStore acceptance', () => {
 
 function addDays(date: string, days: number): string {
     const value = new Date(`${date}T12:00:00`);
-    value.setDate(value.getDate() + days);
-    return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
-}
-
-function nextWeekday(date: string, isoWeekday: number): string {
-    const value = new Date(`${date}T12:00:00`);
-    const current = value.getDay() || 7;
-    const days = (isoWeekday - current + 7) % 7 || 7;
     value.setDate(value.getDate() + days);
     return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
 }

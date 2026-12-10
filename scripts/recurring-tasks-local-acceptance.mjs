@@ -1,6 +1,7 @@
 /**
- * Owns a retained, loopback-only Supabase stack for real recurrence acceptance.
- * Usage: node scripts/recurring-tasks-local-acceptance.mjs start|status|test|stop
+ * Owns a retained local Supabase stack for real recurrence acceptance and reports
+ * actual Docker-published port scope (the API URL alone is not an isolation check).
+ * Usage: node scripts/recurring-tasks-local-acceptance.mjs start|status|test|worker|stop
  * It never reads .env, links a project, or contacts a hosted Supabase endpoint.
  */
 import assert from 'node:assert/strict';
@@ -130,8 +131,64 @@ function sql(meta, statement) {
         ],
         { cwd: root, input: statement, encoding: 'utf8', timeout: 60_000 },
     );
-    assert.equal(result.status, 0, 'Owned local database query failed.');
+    assert.equal(
+        result.status,
+        0,
+        `Owned local database query failed: ${(result.stderr ?? result.stdout ?? '').trim()}`,
+    );
     return result.stdout.trim();
+}
+
+function publishedPortScope(meta) {
+    const names = [
+        `supabase_kong_${meta.project}`,
+        `supabase_db_${meta.project}`,
+        `supabase_inbucket_${meta.project}`,
+    ];
+    const result = spawnSync(
+        'docker',
+        ['inspect', '--format', '{{json .HostConfig.PortBindings}}', ...names],
+        { cwd: root, encoding: 'utf8', timeout: 30_000 },
+    );
+    assert.equal(result.status, 0, 'Could not inspect owned local Docker port bindings.');
+    const bindings = (result.stdout ?? '')
+        .split(/\r?\n/)
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+    const hosts = bindings.flatMap((container) =>
+        Object.values(container ?? {}).flatMap((entries) =>
+            (entries ?? []).map((entry) => entry.HostIp || '0.0.0.0'),
+        ),
+    );
+    const loopbackOnly =
+        hosts.length > 0 && hosts.every((host) => host === '127.0.0.1' || host === '::1');
+    return { loopbackOnly, hosts: [...new Set(hosts)] };
+}
+
+function writeGeneratedEnvironment(meta) {
+    assert.equal(new URL(meta.url).hostname, '127.0.0.1');
+    assert.match(meta.anonKey, /^[A-Za-z0-9._-]+$/);
+    const source = `export const environment = {
+    taskSyncMode: 'api-only' as const,
+    recurrenceReadEnabled: true as const,
+    production: false,
+    supabaseUrl: ${JSON.stringify(meta.url)},
+    supabaseAnonKey: ${JSON.stringify(meta.anonKey)},
+};
+`;
+    fs.writeFileSync(generatedEnvironment, source);
+}
+
+function generatedEnvironmentMatches(meta) {
+    if (!fs.existsSync(generatedEnvironment)) return false;
+    const source = fs.readFileSync(generatedEnvironment, 'utf8');
+    return (
+        source.includes(`supabaseUrl: ${JSON.stringify(meta.url)}`) &&
+        source.includes(`supabaseAnonKey: ${JSON.stringify(meta.anonKey)}`) &&
+        source.includes("taskSyncMode: 'api-only' as const") &&
+        source.includes('recurrenceReadEnabled: true as const') &&
+        source.includes('production: false')
+    );
 }
 
 async function freePort(port) {
@@ -229,6 +286,16 @@ async function start() {
         try {
             const status = JSON.parse(localCli(meta, ['status', '-o', 'json']));
             assert.equal(status.API_URL, meta.url);
+            const scope = publishedPortScope(meta);
+            if (!scope.loopbackOnly) {
+                console.warn(
+                    `Docker publishes this retained stack on all host interfaces (${scope.hosts.join(', ')}); host-firewall isolation has not been verified.`,
+                );
+            }
+            meta.url = status.API_URL;
+            meta.anonKey = status.ANON_KEY;
+            if (!generatedEnvironmentMatches(meta)) writeGeneratedEnvironment(meta);
+            fs.writeFileSync(metadataPath, JSON.stringify(meta, null, 2));
             console.log(`Existing owned local environment is running: ${meta.project}`);
             printInstructions(meta);
             return;
@@ -295,6 +362,12 @@ async function start() {
         const status = JSON.parse(localCli(meta, ['status', '-o', 'json']));
         assert.equal(status.API_URL, meta.url);
         assert.equal(new URL(status.API_URL).hostname, '127.0.0.1');
+        const scope = publishedPortScope(meta);
+        if (!scope.loopbackOnly) {
+            console.warn(
+                `Docker publishes this stack on all host interfaces (${scope.hosts.join(', ')}); host-firewall isolation has not been verified.`,
+            );
+        }
         assert.equal(
             fs
                 .readFileSync(path.join(work, 'supabase/config.toml'), 'utf8')
@@ -331,17 +404,7 @@ async function start() {
         meta.url = status.API_URL;
         meta.anonKey = status.ANON_KEY;
         fs.writeFileSync(metadataPath, JSON.stringify(meta, null, 2));
-        fs.writeFileSync(
-            generatedEnvironment,
-            `export const environment = {
-    taskSyncMode: 'api-only' as const,
-    recurrenceReadEnabled: true as const,
-    production: false,
-    supabaseUrl: ${JSON.stringify(meta.url)},
-    supabaseAnonKey: ${JSON.stringify(meta.anonKey)},
-};
-`,
-        );
+        writeGeneratedEnvironment(meta);
         console.log(
             `Started isolated Supabase project ${project}; API target verified at ${meta.url}.`,
         );
@@ -381,13 +444,17 @@ function status() {
     const meta = readMetadata();
     const current = JSON.parse(localCli(meta, ['status', '-o', 'json']));
     assert.equal(current.API_URL, meta.url);
-    assert(
-        fs.existsSync(generatedEnvironment),
-        'Generated local Angular environment is missing; run start again.',
-    );
-    console.log(
-        `Owned stack ${meta.project} is running at ${meta.url}; recurrence API-only configuration is present.`,
-    );
+    const scope = publishedPortScope(meta);
+    const generatedState = generatedEnvironmentMatches(meta)
+        ? 'generated Angular configuration is present'
+        : 'generated Angular configuration is missing or stale; run start to recreate it from this stack metadata';
+    console.log(`Owned stack ${meta.project} is running at ${meta.url}; ${generatedState}.`);
+    if (scope.loopbackOnly)
+        console.log('Docker API/database/test ports are bound to loopback only.');
+    else
+        console.warn(
+            `Docker ports are wildcard-bound to ${scope.hosts.join(', ')}; firewall isolation is not verified.`,
+        );
     printInstructions(meta);
 }
 
@@ -449,9 +516,27 @@ async function runStoreTests() {
         process.stdout.write(result.stdout ?? '');
         process.stderr.write(result.stderr ?? '');
         assert.equal(result.status, 0, 'Actual TasksStore recurrence integration failed.');
+        const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+        assert.match(
+            output,
+            /runs authenticated CRUD, recurrence lifecycle, snapshots, retries, projections, and account isolation/,
+            'The opt-in real integration test did not execute; a successful skipped suite is not acceptance evidence.',
+        );
+        assert.match(
+            output,
+            /Tests\s+1 passed\s+\(1\)/,
+            'The actual local integration suite must report one executed, passing test.',
+        );
+        assert.doesNotMatch(output, /Tests\s+\d+ skipped/);
     } finally {
         sql(meta, `DELETE FROM auth.users WHERE email IN ('${testEmail}', '${secondEmail}');`);
     }
+}
+
+async function verifyScheduledWorker() {
+    throw new Error(
+        'Scheduled-worker acceptance is blocked: the Supabase CLI project configuration has no supported loopback-only Docker port binding, and this command must not run a global reconciliation worker against the retained owner-test database. Use a separately isolated disposable stack after configuring its exact published ports in the active firewall, or wait for an approved loopback-binding mechanism.',
+    );
 }
 
 function stop() {
@@ -475,10 +560,11 @@ try {
     if (action === 'start') await start();
     else if (action === 'status') status();
     else if (action === 'test') await runStoreTests();
+    else if (action === 'worker') await verifyScheduledWorker();
     else if (action === 'stop') stop();
     else
         throw new Error(
-            'Usage: node scripts/recurring-tasks-local-acceptance.mjs start|status|test|stop',
+            'Usage: node scripts/recurring-tasks-local-acceptance.mjs start|status|test|worker|stop',
         );
 } catch (error) {
     console.error(

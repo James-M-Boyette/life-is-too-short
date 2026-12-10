@@ -1,6 +1,6 @@
 # Proposed hosted preflight — READ ONLY, NOT EXECUTED
 
-Prepared November 9, 2026 against source main `1e3d34d`. This is a planning appendix, **not authorization to connect**. An independently authorized operator must verify the project identity and read scope first. Do not open credential files, export keys/JWTs, query password columns, call application RPCs or perform test mutations as part of this preflight. Hold results privately; catalog/function definitions and account statistics can be sensitive.
+Prepared as read-only planning, **not authorization to connect**. The recurrence appendix was reviewed against updated main `5adbe6a` and the PR #145 review corrections. An independently authorized operator must verify project identity and read scope first. Do not open credential files, export keys/JWTs, query password columns, call application RPCs or perform test mutations as part of this preflight. Hold results privately; catalog/function definitions and account statistics can be sensitive.
 
 Run one numbered block at a time, promptly closing a bounded read-only transaction:
 
@@ -15,7 +15,7 @@ SET LOCAL search_path = 'pg_catalog';
 ROLLBACK;
 ```
 
-These statements have been reviewed against checked-in SQL, **not executed against hosted or a new test database in this assignment**. A timeout, missing object, denied privilege or incomplete RLS visibility is an unresolved result, never a clean bill of health. Capture errors without forcing access. The later catalog blocks assume PostgreSQL 17; stop for compatibility review if version/object checks disagree. Do not hold a long catalog/data snapshot open during deployment.
+These statements have been reviewed against checked-in SQL. The recurrence catalog blocks were exercised read-only against the retained disposable local schema; **nothing was executed against hosted Supabase**. The local execution did not validate every earlier general-purpose hierarchy query. A timeout, missing object, denied privilege or incomplete RLS visibility is an unresolved result, never a clean bill of health. Capture errors without forcing access. The later catalog blocks assume PostgreSQL 17; stop for compatibility review if version/object checks disagree. Do not hold a long catalog/data snapshot open during deployment.
 
 ## 1. Version, identity, prerequisites and migration history
 
@@ -262,3 +262,227 @@ Obtain redacted read-only evidence, without revealing/copying API keys or connec
 - Actual Pages release/bundle hashes, active/cached client versions, signup/invitation policy relevant to cost exposure and beta device inventory.
 
 Read-only inspection cannot prove allowed/denied writes, transactional rollback, trigger firing or live notification delivery. Those require separately approved fixture-based validation after installation (or an appropriately isolated target-matching rehearsal), not SQL role impersonation or destructive production probes in this assignment.
+
+## Recurring-task activation preflight (READ ONLY, PREPARATION ONLY)
+
+Use the same transaction wrapper above. These blocks are catalog/data inspection only. Compare the returned installed migration versions with the exact 21-file manifest in the [integrated acceptance report](recurring-tasks-integrated-acceptance.md); the private Broadcast migration `20261109060000_add_private_task_broadcast.sql` must remain absent. SQL migration history does not prove file hashes, so compare the reviewed local manifest hashes separately. Stop on any missing/extra predecessor, duplicate object, unexpected owner, grant, membership, policy, timeout or extension. Do not repair the ledger or adopt existing objects.
+
+Before recurrence installation, absence of the recurrence schema, relations, functions and executor roles is expected; do not run post-install queries using relation casts. After all ordered recurrence migration versions are present, run this guarded existence inventory. Any recurrence object missing after the full manifest is installed blocks rollout. A partial ledger or object set is an error; never repair it through this preflight.
+
+```sql
+WITH expected(kind, object_name) AS (VALUES
+ ('schema','recurrence_private'),
+ ('table','public.recurring_series'),
+ ('table','public.recurring_rule_versions'),
+ ('table','recurrence_private.action_receipts'),
+ ('table','recurrence_private.generation_progress'),
+ ('table','recurrence_private.reconciliation_turns'),
+ ('table','recurrence_private.reconciliation_budgets'),
+ ('function','public.read_recurring_task_working_set(date,date,uuid,integer)'),
+ ('function','public.convert_task_to_recurring(uuid,uuid,timestamptz,jsonb)'),
+ ('function','public.ensure_recurring_occurrence(uuid,uuid,bigint,uuid,bigint)'),
+ ('function','recurrence_private.run_reconciliation_batch(integer,integer)')
+)
+SELECT kind, object_name,
+       CASE kind
+         WHEN 'schema' THEN to_regnamespace(object_name) IS NOT NULL
+         WHEN 'table' THEN to_regclass(object_name) IS NOT NULL
+         WHEN 'function' THEN to_regprocedure(object_name) IS NOT NULL
+       END AS installed
+FROM expected ORDER BY kind, object_name;
+```
+
+### Version and exact migration ledger
+
+```sql
+SELECT current_database(), current_user, session_user,
+       current_setting('server_version') AS server_version,
+       current_setting('server_version_num') AS server_version_num;
+SELECT version FROM supabase_migrations.schema_migrations ORDER BY version;
+```
+
+The recurrence chain depends on the task baseline, task date/ordering, hierarchy/privilege/publication predecessor changes, completion timestamps, and recurrence schema/conversion/outcome/rescheduling/reconciliation/series-state/rule-edit/resume/working-set/materialization migrations listed in the acceptance report. The approved manifest is exact and ordered; `supabase db push` is not an acceptable substitute.
+
+### Recurrence function owners, settings and executable rights
+
+```sql
+WITH expected(signature, authenticated_allowlisted) AS (VALUES
+ ('public.read_recurring_task_working_set(date,date,uuid,integer)',true),
+ ('public.convert_task_to_recurring(uuid,uuid,timestamptz,jsonb)',true),
+ ('public.complete_recurring_occurrence(uuid,uuid,bigint,bigint)',true),
+ ('public.skip_recurring_occurrence(uuid,uuid,bigint,bigint)',true),
+ ('public.restore_recurring_occurrence(uuid,uuid,bigint,bigint)',true),
+ ('public.reschedule_recurring_occurrence(uuid,uuid,bigint,bigint,text,date,boolean)',true),
+ ('public.pause_recurring_series(uuid,uuid,bigint)',true),
+ ('public.end_recurring_series(uuid,uuid,bigint)',true),
+ ('public.revise_recurring_rule(uuid,uuid,bigint,date,jsonb)',true),
+ ('public.resume_recurring_series(uuid,uuid,bigint,date,jsonb)',true),
+ ('public.revise_completion_recurring_rule(uuid,uuid,bigint,jsonb)',true),
+ ('public.resume_completion_recurring_series(uuid,uuid,bigint,uuid,date,jsonb)',true),
+ ('public.ensure_recurring_occurrence(uuid,uuid,bigint,uuid,bigint)',true),
+ ('public.catch_up_recurring_tasks(integer,integer)',false),
+ ('recurrence_private.run_reconciliation_batch(integer,integer)',false)
+), resolved AS (
+ SELECT signature, authenticated_allowlisted, to_regprocedure(signature) AS procedure
+ FROM expected
+)
+SELECT expected.signature, p.oid::regprocedure AS installed_signature,
+       pg_get_userbyid(p.proowner) AS owner, p.prosecdef, p.proconfig, p.proacl,
+       expected.authenticated_allowlisted
+FROM resolved expected LEFT JOIN pg_proc p ON p.oid=expected.procedure::oid
+ORDER BY expected.signature;
+
+WITH expected(signature, authenticated_allowlisted) AS (VALUES
+ ('public.read_recurring_task_working_set(date,date,uuid,integer)',true),
+ ('public.convert_task_to_recurring(uuid,uuid,timestamptz,jsonb)',true),
+ ('public.complete_recurring_occurrence(uuid,uuid,bigint,bigint)',true),
+ ('public.skip_recurring_occurrence(uuid,uuid,bigint,bigint)',true),
+ ('public.restore_recurring_occurrence(uuid,uuid,bigint,bigint)',true),
+ ('public.reschedule_recurring_occurrence(uuid,uuid,bigint,bigint,text,date,boolean)',true),
+ ('public.pause_recurring_series(uuid,uuid,bigint)',true),
+ ('public.end_recurring_series(uuid,uuid,bigint)',true),
+ ('public.revise_recurring_rule(uuid,uuid,bigint,date,jsonb)',true),
+ ('public.resume_recurring_series(uuid,uuid,bigint,date,jsonb)',true),
+ ('public.revise_completion_recurring_rule(uuid,uuid,bigint,jsonb)',true),
+ ('public.resume_completion_recurring_series(uuid,uuid,bigint,uuid,date,jsonb)',true),
+ ('public.ensure_recurring_occurrence(uuid,uuid,bigint,uuid,bigint)',true),
+ ('public.catch_up_recurring_tasks(integer,integer)',false),
+ ('recurrence_private.run_reconciliation_batch(integer,integer)',false)
+), resolved AS (
+ SELECT signature, authenticated_allowlisted, to_regprocedure(signature) AS procedure
+ FROM expected
+), api_roles AS (
+ SELECT oid,rolname FROM pg_roles WHERE rolname IN ('anon','authenticated','service_role')
+)
+SELECT api_roles.rolname AS api_role, expected.signature,
+       CASE WHEN p.oid IS NULL THEN NULL ELSE has_function_privilege(api_roles.oid,p.oid,'EXECUTE') END AS can_execute,
+       false AS expected_before_activation,
+       CASE WHEN api_roles.rolname='authenticated' THEN expected.authenticated_allowlisted ELSE false END
+           AS expected_after_activation
+FROM api_roles CROSS JOIN resolved expected
+LEFT JOIN pg_proc p ON p.oid=expected.procedure::oid
+ORDER BY 1,2;
+
+SELECT rolname, rolcanlogin, rolsuper, rolinherit, rolcreaterole, rolbypassrls
+FROM pg_roles WHERE rolname IN (
+ 'recurrence_converter','recurrence_outcome_executor','recurrence_rule_editor',
+ 'recurrence_completion_resumer','recurrence_materializer','recurrence_reconciler',
+ 'recurrence_cron_scheduler','recurrence_cron_runner'
+) ORDER BY rolname;
+SELECT granted.rolname AS granted_role, member.rolname AS member,
+       m.admin_option, m.set_option, m.inherit_option
+FROM pg_auth_members m
+JOIN pg_roles granted ON granted.oid=m.roleid
+JOIN pg_roles member ON member.oid=m.member
+WHERE granted.rolname LIKE 'recurrence_%'
+   OR member.rolname IN ('anon','authenticated','service_role','postgres')
+ORDER BY 1,2;
+WITH api AS (SELECT oid,rolname FROM pg_roles WHERE rolname IN ('anon','authenticated','service_role')),
+expected_helpers(rolname) AS (VALUES
+ ('recurrence_converter'),('recurrence_outcome_executor'),('recurrence_rule_editor'),
+ ('recurrence_completion_resumer'),('recurrence_materializer'),('recurrence_reconciler'),
+ ('recurrence_cron_runner'))
+SELECT api.rolname AS api_role, expected_helpers.rolname AS helper_role,
+       CASE WHEN helper.oid IS NULL THEN NULL ELSE pg_has_role(api.oid,helper.oid,'MEMBER') END AS is_member,
+       CASE WHEN helper.oid IS NULL THEN NULL ELSE pg_has_role(api.oid,helper.oid,'USAGE') END AS inherits_privileges,
+       CASE WHEN helper.oid IS NULL THEN NULL ELSE pg_has_role(api.oid,helper.oid,'SET') END AS can_set_role
+FROM api CROSS JOIN expected_helpers
+LEFT JOIN pg_roles helper ON helper.rolname=expected_helpers.rolname
+ORDER BY 1,2;
+```
+
+Before activation, client execution should be closed, all executor roles should be NOLOGIN/NOBYPASSRLS with no API membership, and no scheduler role/job should exist. Only after separate activation approval, the expected `authenticated` allowlist is the read RPC, conversion, occurrence outcome, rescheduling, Pause/End, both rule revision paths, both Resume paths and exact-slot materialization listed above. `public.catch_up_recurring_tasks(integer,integer)` remains closed unless separately justified; `recurrence_private.run_reconciliation_batch(integer,integer)` is scheduler-only and closed to all API roles. `anon` and `service_role` remain denied for every listed function. The read RPC is SECURITY INVOKER and depends on existing owner-scoped table RLS/SELECT. Lifecycle RPCs retain operation-specific non-login executor owners and authenticated-user identity checks. Compare each actual owner/search_path/row_security/timeout/proacl to migration source. Direct task-table grants and column ACLs must not allow API clients to bypass lifecycle guards.
+
+If a separately reviewed scheduler is installed, keep `recurrence_cron_runner` NOLOGIN/NOBYPASSRLS with only `USAGE` on `recurrence_private` and `EXECUTE` on `run_reconciliation_batch(integer,integer)`. pg_cron requires its job identity to be LOGIN-capable even when using PostgreSQL background workers; this was observed in the isolated pg_cron 1.6.4 test. A distinct `recurrence_cron_scheduler` may therefore be LOGIN, but must be non-superuser, NOINHERIT, NOBYPASSRLS, have no direct task or worker-function privilege, and receive only `SET` membership in the runner role plus the reviewed ability to schedule/unschedule its own job. Confirm the actual extension mode and role behavior on the target version before activation; do not assume this local role pattern is already deployed or grant a scheduler identity to API roles.
+
+### Recurrence RLS and table capabilities
+
+Run this block only after the complete, approved recurrence manifest gate above reports the recurrence tables present. The `to_regclass` lookup keeps a missing table from aborting a read-only pre-install preflight; a missing relation at this stage is a blocker, not a reason to skip review.
+
+```sql
+WITH expected(name) AS (VALUES
+ ('public.tasks'),('public.recurring_series'),('public.recurring_rule_versions')
+), resolved AS (
+ SELECT name, to_regclass(name) AS relation FROM expected
+)
+SELECT resolved.name, c.oid::regclass AS relation, pg_get_userbyid(c.relowner) AS owner,
+       c.relrowsecurity, c.relforcerowsecurity, c.relacl
+FROM resolved LEFT JOIN pg_class c ON c.oid=resolved.relation
+ORDER BY resolved.name;
+SELECT schemaname, tablename, policyname, permissive, roles, cmd, qual, with_check
+FROM pg_policies
+WHERE schemaname IN ('public','recurrence_private')
+  AND tablename IN ('tasks','recurring_series','recurring_rule_versions',
+                    'action_receipts','generation_progress','reconciliation_turns',
+                    'reconciliation_budgets')
+ORDER BY 1,2,3;
+WITH expected(name) AS (VALUES
+ ('public.tasks'),('public.recurring_series'),('public.recurring_rule_versions')
+), resolved AS (
+ SELECT name, to_regclass(name) AS relation FROM expected
+), api AS (
+ SELECT oid,rolname FROM pg_roles WHERE rolname IN ('anon','authenticated','service_role')
+)
+SELECT api.rolname, resolved.name, c.oid::regclass AS relation,
+       has_table_privilege(api.oid,c.oid,'SELECT') AS can_select,
+       has_table_privilege(api.oid,c.oid,'INSERT') AS can_insert,
+       has_table_privilege(api.oid,c.oid,'UPDATE') AS can_update,
+       has_table_privilege(api.oid,c.oid,'DELETE') AS can_delete
+FROM api CROSS JOIN resolved LEFT JOIN pg_class c ON c.oid=resolved.relation
+WHERE c.oid IS NOT NULL ORDER BY 1,2;
+
+WITH expected(relation_name,column_name) AS (VALUES
+ ('public.tasks','recurring_series_id'),('public.tasks','recurrence_rule_id'),
+ ('public.tasks','recurrence_index'),('public.tasks','original_scheduled_date'),
+ ('public.tasks','original_available_at'),('public.tasks','original_expires_on'),
+ ('public.tasks','original_expires_at'),('public.tasks','recurrence_outcome'),
+ ('public.tasks','recurrence_advanced_at'),('public.tasks','recurrence_calendar_anchor_date'),
+ ('public.tasks','recurrence_revision'),('public.recurring_series','current_rule_id'),
+ ('public.recurring_series','generation_revision'),('public.recurring_series','state'),
+ ('public.recurring_rule_versions','version_no'),('public.recurring_rule_versions','rule_parameters')
+), resolved AS (
+ SELECT expected.*, to_regclass(relation_name) AS relation
+ FROM expected
+), api AS (
+ SELECT oid,rolname FROM pg_roles WHERE rolname IN ('anon','authenticated','service_role')
+)
+SELECT api.rolname AS api_role, resolved.relation_name, resolved.column_name,
+       has_column_privilege(api.oid,relation.oid,attribute.attnum,'SELECT') AS can_select,
+       has_column_privilege(api.oid,relation.oid,attribute.attnum,'INSERT') AS can_insert,
+       has_column_privilege(api.oid,relation.oid,attribute.attnum,'UPDATE') AS can_update,
+       has_column_privilege(api.oid,relation.oid,attribute.attnum,'REFERENCES') AS can_reference
+FROM api CROSS JOIN resolved
+JOIN pg_class relation ON relation.oid=resolved.relation
+JOIN pg_attribute attribute ON attribute.attrelid=relation.oid
+    AND attribute.attname=resolved.column_name AND attribute.attnum>0 AND NOT attribute.attisdropped
+ORDER BY 1,2,3;
+```
+
+Expected task-owner access is row-limited by RLS. The baseline grants table-level task UPDATE to application roles, so `has_column_privilege(...,'UPDATE')` can legitimately return true for recurrence columns. Treat this as an effective SQL capability, not proof that a protected update succeeds: the recurrence guard triggers must reject lifecycle/provenance changes unless performed by the owning operation executor. Private receipts, worker progress and budgets remain inaccessible to API roles. Evaluate effective privileges through inherited/public grants, role SET membership and column ACLs, then separately prove direct-write rejection with disposable fixtures after authorization; do not issue write probes in this read-only preflight.
+
+### Scheduler and worker authority
+
+```sql
+SELECT name, default_version, installed_version
+FROM pg_available_extensions WHERE name IN ('pg_cron','pg_net');
+SELECT extname, extversion FROM pg_extension WHERE extname IN ('pg_cron','pg_net');
+SELECT current_setting('shared_preload_libraries') AS shared_preload_libraries,
+       current_setting('cron.database_name',true) AS cron_database_name,
+       current_setting('cron.use_background_workers',true) AS cron_background_workers;
+```
+
+Only if `to_regclass('cron.job')` is non-NULL, inspect the job catalog. Run history is a separate optional object: execute its query only if `to_regclass('cron.job_run_details')` is non-NULL. Do not select job `command` or run `return_message`: existing jobs can contain credentials or sensitive text.
+
+```sql
+SELECT jobid, username, jobname, schedule, active FROM cron.job ORDER BY jobid;
+SELECT jobid, status, start_time, end_time
+FROM cron.job_run_details ORDER BY start_time DESC LIMIT 100;
+```
+
+No HTTP job, service-role key, anonymous key or caller-supplied JWT is appropriate for recurrence reconciliation. The previous local scheduled-call experiment used the retained owner-test stack; it is not accepted as isolated worker evidence because its reconciliation entry point had global eligible-series scope. Database-native scheduling subsequently passed in a separate no-network/no-port PostgreSQL container; see the final readiness report. Production creation of the LOGIN-capable scheduler identity, NOLOGIN worker role, membership/job, cadence and external lock/statement limits are separate reviewed activation changes; they are not installed by the migration manifest. Require one transaction per bounded worker call, monitor failed/delayed jobs and backlog, and verify interruption/retry behavior before activation. An existing job is not evidence it belongs to this feature; identify owner, command, schedule and consumers before any change.
+
+### Non-SQL preflight evidence
+
+Catalog queries cannot prove a recoverable backup. Before DDL/grants, the project owner must verify the correct project/organization, backup/PITR status and latest restore point, and a successful restore rehearsal to a separate project. Record external Storage, Auth configuration and secrets coverage. Do not restore over production as a test.
+
+Confirm current Pages artifact/bundle, API-only versus Broadcast setting, feature flags/default-off behavior, Auth/RLS compatibility, registered clients, open tabs and service-worker/cache versions from approved dashboard/release evidence. Roll API-only synchronization to a canary before enabling recurrence; older task-only clients must keep working without raw task change feeds. No read-only SQL can establish external browser cache state, gateway schema exposure, API response compression, or effective proxy timeout.

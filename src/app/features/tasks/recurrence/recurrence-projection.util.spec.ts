@@ -544,6 +544,64 @@ describe('evaluateFixedOccurrenceProjections', () => {
         });
     });
 
+    it('evaluates the UI-visible horizon for up to fifty daily series without exhausting its budget', () => {
+        for (const seriesCount of [10, 20, 50]) {
+            const rules = Array.from({ length: seriesCount }, (_, index) =>
+                makeRule(`daily-${index}`, {
+                    id: `daily-rule-${index}`,
+                    anchor_date: '2026-03-01',
+                    unfinished_policy: 'keep',
+                }),
+            );
+            const result = evaluateFixedOccurrenceProjections(
+                makeSnapshot(rules, {
+                    projectionHorizon: { fromDate: '2026-03-01', throughDate: '2026-05-29' },
+                }),
+                reference,
+                '2026-03-03',
+            );
+
+            expect(result.status).toBe('complete');
+            if (result.status === 'complete') {
+                expect(result.projections).toHaveLength(seriesCount * 3);
+                expect(result.projections.every((slot) => slot.originalScheduledDate <= '2026-03-03')).toBe(true);
+            }
+        }
+    });
+
+    it('rejects an evaluation horizon outside the coherent server horizon', () => {
+        expect(evaluateFixedOccurrenceProjections(makeSnapshot(), reference, '2026-04-01')).toMatchObject({
+            status: 'unavailable',
+            reason: 'invalid-horizon',
+            projections: [],
+        });
+    });
+
+    it('returns unavailable for absent or malformed horizon metadata without throwing', () => {
+        expect(() =>
+            evaluateFixedOccurrenceProjections({} as RecurrenceAwareWorkingSet, reference),
+        ).not.toThrow();
+        expect(evaluateFixedOccurrenceProjections({} as RecurrenceAwareWorkingSet, reference)).toMatchObject({
+            status: 'unavailable',
+            reason: 'unverified-snapshot',
+            projections: [],
+        });
+
+        const snapshot = makeSnapshot();
+        expect(
+            evaluateFixedOccurrenceProjections(
+                { ...snapshot, projectionHorizon: undefined } as unknown as RecurrenceAwareWorkingSet,
+                reference,
+            ),
+        ).toMatchObject({ status: 'unavailable', reason: 'invalid-horizon', projections: [] });
+        expect(
+            evaluateFixedOccurrenceProjections(
+                { ...snapshot, projectionHorizon: null } as unknown as RecurrenceAwareWorkingSet,
+                reference,
+            ),
+        ).toMatchObject({ status: 'unavailable', reason: 'invalid-horizon', projections: [] });
+    });
+
     it('rejects inconsistent snapshots, malformed horizons, and invalid reference instants', () => {
         const snapshot = makeSnapshot();
         expect(

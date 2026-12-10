@@ -1,6 +1,6 @@
 export const environment = {
-    // Broadcast requires separately authorized database deployment and activation.
-    taskSyncMode: 'postgres-changes' as const,
+    // Keep production on the approved API-only path; Broadcast requires separate authorization.
+    taskSyncMode: 'api-only' as const,
     recurrenceReadEnabled: false as const,
     production: true,
     supabaseUrl: 'https://xvrcqlecgxmttrixvpln.supabase.co',

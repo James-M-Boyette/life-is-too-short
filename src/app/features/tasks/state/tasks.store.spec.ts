@@ -4372,7 +4372,7 @@ describe('TasksStore', () => {
         expect(store.fixedOccurrenceProjections()).toMatchObject({ status: 'complete', projections: [] });
     });
 
-    it('derives fixed projections from each accepted rule snapshot without adding them to Tasks', async () => {
+    it('derives only visible fixed projections from each accepted rule snapshot without adding them to Tasks', async () => {
         await authenticateApiOnly();
         vi.useFakeTimers();
         vi.setSystemTime(new Date('2026-12-08T09:00:00Z'));
@@ -4435,10 +4435,8 @@ describe('TasksStore', () => {
             const revised = store.fixedOccurrenceProjections();
             expect(revised?.status).toBe('complete');
             if (revised?.status !== 'complete') return;
-            expect(revised.projections.slice(0, 3).map(({ originalScheduledDate }) => originalScheduledDate)).toEqual([
+            expect(revised.projections.map(({ originalScheduledDate }) => originalScheduledDate)).toEqual([
                 '2026-12-09',
-                '2026-12-16',
-                '2026-12-23',
             ]);
             expect(store.tasks()).toEqual([]);
             expect(revised.projections.every((projection) => !('id' in projection))).toBe(true);
@@ -4496,7 +4494,7 @@ describe('TasksStore', () => {
         }
     });
 
-    it('keeps an over-budget recurrence evaluation unavailable instead of publishing an empty schedule', async () => {
+    it('keeps a genuinely over-budget visible recurrence evaluation unavailable instead of truncating it', async () => {
         await authenticateApiOnly();
         vi.useFakeTimers();
         vi.setSystemTime(new Date('2026-12-08T12:00:00Z'));
@@ -4504,7 +4502,7 @@ describe('TasksStore', () => {
             const config = TestBed.inject(TASK_SYNC_CONFIG);
             config.recurrenceReadEnabled = true;
             const date = getLocalDateString(new Date());
-            const series = Array.from({ length: 6 }, (_, index) => {
+            const series = Array.from({ length: 167 }, (_, index) => {
                 const suffix = String(index + 10).padStart(12, '0');
                 const seriesId = `22222222-2222-4222-8222-${suffix}`;
                 const ruleId = `33333333-3333-4333-8333-${suffix}`;

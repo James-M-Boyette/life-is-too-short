@@ -1,0 +1,55 @@
+{
+  "postgres": "17.11",
+  "pg_cron": "1.6.4",
+  "image": "public.ecr.aws/supabase/postgres:17.11.0.004",
+  "results": [
+    {
+      "check": "local pg_cron",
+      "version": "1.6.4",
+      "network_mode": "none",
+      "host_port_bindings": {},
+      "published_ports": {},
+      "owner_label": "scheduled-worker"
+    },
+    {
+      "check": "approved migration manifest",
+      "files": 21,
+      "broadcast_excluded": true
+    },
+    {
+      "check": "scheduled fixed generation, expired Replace reconciliation, repeat-run idempotency",
+      "scheduled_runs": [
+        {
+          "run_id": 1,
+          "status": "succeeded",
+          "duration_seconds": 0.284517,
+          "return_message": "SELECT 1"
+        },
+        {
+          "run_id": 2,
+          "status": "succeeded",
+          "duration_seconds": 0.044491,
+          "return_message": "SELECT 1"
+        }
+      ],
+      "first_snapshot_taken_before_second_job_was_scheduled": true,
+      "generated_slot_count": 2,
+      "generated_today_index_1": true,
+      "expired_replace_outcome": "missed",
+      "database_state_unchanged_after_second_run": true,
+      "jobs_self_unscheduled_after_success": true,
+      "scheduler_role_direct_task_access": false,
+      "worker_execution_limit": "10s statement_timeout; worker slot/series limits 10/4; SQL worker internal 5s deadline",
+      "external_deadline_seconds": 40,
+      "elapsed_seconds": 22.15
+    },
+    {
+      "check": "scheduled job cleanup",
+      "job_ids": [
+        1,
+        2
+      ],
+      "unscheduled_after_success": true
+    }
+  ]
+}
