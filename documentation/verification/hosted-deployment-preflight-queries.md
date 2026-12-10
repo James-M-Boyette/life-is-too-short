@@ -262,3 +262,140 @@ Obtain redacted read-only evidence, without revealing/copying API keys or connec
 - Actual Pages release/bundle hashes, active/cached client versions, signup/invitation policy relevant to cost exposure and beta device inventory.
 
 Read-only inspection cannot prove allowed/denied writes, transactional rollback, trigger firing or live notification delivery. Those require separately approved fixture-based validation after installation (or an appropriately isolated target-matching rehearsal), not SQL role impersonation or destructive production probes in this assignment.
+
+## Recurring-task activation preflight (READ ONLY, NOT EXECUTED)
+
+Use the same transaction wrapper above. These blocks are catalog/data inspection only. Compare the returned installed migration versions with the exact 21-file manifest in the [integrated acceptance report](recurring-tasks-integrated-acceptance.md); the private Broadcast migration `20261109060000_add_private_task_broadcast.sql` must remain absent. SQL migration history does not prove file hashes, so compare the reviewed local manifest hashes separately. Stop on any missing/extra predecessor, duplicate object, unexpected owner, grant, membership, policy, timeout or extension. Do not repair the ledger or adopt existing objects.
+
+### Version and exact migration ledger
+
+```sql
+SELECT current_database(), current_user, session_user,
+       current_setting('server_version') AS server_version,
+       current_setting('server_version_num') AS server_version_num;
+SELECT version FROM supabase_migrations.schema_migrations ORDER BY version;
+```
+
+The recurrence chain depends on the task baseline, task date/ordering, hierarchy/privilege/publication predecessor changes, completion timestamps, and recurrence schema/conversion/outcome/rescheduling/reconciliation/series-state/rule-edit/resume/working-set/materialization migrations listed in the acceptance report. The approved manifest is exact and ordered; `supabase db push` is not an acceptable substitute.
+
+### Recurrence function owners, settings and executable rights
+
+```sql
+WITH expected(signature) AS (VALUES
+ ('public.read_recurring_task_working_set(date,date,uuid,integer)'),
+ ('public.convert_task_to_recurring(uuid,uuid,timestamptz,jsonb)'),
+ ('public.complete_recurring_occurrence(uuid,uuid,bigint,bigint)'),
+ ('public.skip_recurring_occurrence(uuid,uuid,bigint,bigint)'),
+ ('public.restore_recurring_occurrence(uuid,uuid,bigint,bigint)'),
+ ('public.reschedule_recurring_occurrence(uuid,uuid,bigint,bigint,text,date,boolean)'),
+ ('public.pause_recurring_series(uuid,uuid,bigint)'),
+ ('public.end_recurring_series(uuid,uuid,bigint)'),
+ ('public.revise_recurring_rule(uuid,uuid,bigint,date,jsonb)'),
+ ('public.resume_recurring_series(uuid,uuid,bigint,date,jsonb)'),
+ ('public.revise_completion_recurring_rule(uuid,uuid,bigint,jsonb)'),
+ ('public.resume_completion_recurring_series(uuid,uuid,bigint,uuid,date,jsonb)'),
+ ('public.ensure_recurring_occurrence(uuid,uuid,bigint,uuid,bigint)'),
+ ('public.catch_up_recurring_tasks(integer,integer)'),
+ ('recurrence_private.run_reconciliation_batch(integer,integer)')
+)
+SELECT expected.signature, p.oid::regprocedure AS installed_signature,
+       pg_get_userbyid(p.proowner) AS owner, p.prosecdef, p.proconfig, p.proacl
+FROM expected LEFT JOIN pg_proc p ON p.oid=to_regprocedure(expected.signature)
+ORDER BY expected.signature;
+
+SELECT api.rolname AS api_role, p.oid::regprocedure AS signature,
+       has_function_privilege(api.oid,p.oid,'EXECUTE') AS can_execute
+FROM pg_roles api CROSS JOIN pg_proc p
+WHERE api.rolname IN ('anon','authenticated','service_role')
+  AND p.oid IN (
+    to_regprocedure('public.read_recurring_task_working_set(date,date,uuid,integer)'),
+    to_regprocedure('public.convert_task_to_recurring(uuid,uuid,timestamptz,jsonb)'),
+    to_regprocedure('public.complete_recurring_occurrence(uuid,uuid,bigint,bigint)'),
+    to_regprocedure('public.skip_recurring_occurrence(uuid,uuid,bigint,bigint)'),
+    to_regprocedure('public.restore_recurring_occurrence(uuid,uuid,bigint,bigint)'),
+    to_regprocedure('public.reschedule_recurring_occurrence(uuid,uuid,bigint,bigint,text,date,boolean)'),
+    to_regprocedure('public.pause_recurring_series(uuid,uuid,bigint)'),
+    to_regprocedure('public.end_recurring_series(uuid,uuid,bigint)'),
+    to_regprocedure('public.revise_recurring_rule(uuid,uuid,bigint,date,jsonb)'),
+    to_regprocedure('public.resume_recurring_series(uuid,uuid,bigint,date,jsonb)'),
+    to_regprocedure('public.revise_completion_recurring_rule(uuid,uuid,bigint,jsonb)'),
+    to_regprocedure('public.resume_completion_recurring_series(uuid,uuid,bigint,uuid,date,jsonb)'),
+    to_regprocedure('public.ensure_recurring_occurrence(uuid,uuid,bigint,uuid,bigint)'),
+    to_regprocedure('public.catch_up_recurring_tasks(integer,integer)'),
+    to_regprocedure('recurrence_private.run_reconciliation_batch(integer,integer)')
+  )
+ORDER BY 1,2;
+
+SELECT rolname, rolcanlogin, rolsuper, rolinherit, rolcreaterole, rolbypassrls
+FROM pg_roles WHERE rolname IN (
+ 'recurrence_converter','recurrence_outcome_executor','recurrence_rule_editor',
+ 'recurrence_completion_resumer','recurrence_materializer','recurrence_reconciler',
+ 'recurrence_cron_runner'
+) ORDER BY rolname;
+SELECT granted.rolname AS granted_role, member.rolname AS member,
+       m.admin_option, m.set_option, m.inherit_option
+FROM pg_auth_members m
+JOIN pg_roles granted ON granted.oid=m.roleid
+JOIN pg_roles member ON member.oid=m.member
+WHERE granted.rolname LIKE 'recurrence_%'
+   OR member.rolname IN ('anon','authenticated','service_role','postgres')
+ORDER BY 1,2;
+```
+
+Before activation, client execution should be closed, all executor roles should be NOLOGIN/NOBYPASSRLS with no API membership, and no scheduler role/job should exist. After separately authorized activation, the approved public task RPCs may be executable by `authenticated` only; `anon` and `service_role` remain denied. The read RPC is SECURITY INVOKER and depends on existing owner-scoped table RLS/SELECT. Lifecycle RPCs retain their operation-specific non-login executor owners and authenticated-user identity checks. Compare each actual owner/search path/row_security/timeout/proacl to the migration source. Direct task-table grants and column ACLs must not allow API clients to bypass lifecycle guards.
+
+### Recurrence RLS and table capabilities
+
+```sql
+SELECT c.oid::regclass AS relation, pg_get_userbyid(c.relowner) AS owner,
+       c.relrowsecurity, c.relforcerowsecurity, c.relacl
+FROM pg_class c
+WHERE c.oid IN ('public.tasks'::regclass,'public.recurring_series'::regclass,
+                'public.recurring_rule_versions'::regclass);
+SELECT schemaname, tablename, policyname, permissive, roles, cmd, qual, with_check
+FROM pg_policies
+WHERE schemaname IN ('public','recurrence_private')
+  AND tablename IN ('tasks','recurring_series','recurring_rule_versions',
+                    'action_receipts','generation_progress','reconciliation_turns',
+                    'reconciliation_budgets')
+ORDER BY 1,2,3;
+SELECT api.rolname, c.oid::regclass AS relation,
+       has_table_privilege(api.oid,c.oid,'SELECT') AS can_select,
+       has_table_privilege(api.oid,c.oid,'INSERT') AS can_insert,
+       has_table_privilege(api.oid,c.oid,'UPDATE') AS can_update,
+       has_table_privilege(api.oid,c.oid,'DELETE') AS can_delete
+FROM pg_roles api CROSS JOIN pg_class c
+WHERE api.rolname IN ('anon','authenticated','service_role')
+  AND c.oid IN ('public.tasks'::regclass,'public.recurring_series'::regclass,
+                'public.recurring_rule_versions'::regclass)
+ORDER BY 1,2;
+```
+
+Expected task-owner access is row-limited by RLS. Recurrence metadata/provenance columns must not be directly mutable by application roles. Private receipts, worker progress and budgets remain inaccessible to API roles. Evaluate effective privileges through inherited/public grants, role SET membership and column ACLs, not only `relacl` text.
+
+### Scheduler and worker authority
+
+```sql
+SELECT name, default_version, installed_version
+FROM pg_available_extensions WHERE name IN ('pg_cron','pg_net');
+SELECT extname, extversion FROM pg_extension WHERE extname IN ('pg_cron','pg_net');
+SELECT current_setting('shared_preload_libraries') AS shared_preload_libraries,
+       current_setting('cron.database_name',true) AS cron_database_name,
+       current_setting('cron.use_background_workers',true) AS cron_background_workers;
+```
+
+Only if `pg_cron` is installed and `cron.job` exists, inspect current jobs and run history:
+
+```sql
+SELECT jobid, username, jobname, schedule, command, active FROM cron.job ORDER BY jobid;
+SELECT jobid, status, start_time, end_time, return_message
+FROM cron.job_run_details ORDER BY start_time DESC LIMIT 100;
+```
+
+No HTTP job, service-role key, anonymous key or caller-supplied JWT is appropriate for recurrence reconciliation. The local acceptance proved a narrowly scoped non-login `recurrence_cron_runner` with only private-schema USAGE and worker-entry EXECUTE, settable by `postgres` only with `SET` and no inherited privileges. Production creation of that role, the scheduler membership/job, cadence, and external lock/statement limits are separate reviewed activation changes; they are not installed by the migration manifest. Require one transaction per bounded worker call, monitor failed/delayed jobs and backlog, and verify interruption/retry behavior before activation. An existing job is not evidence it belongs to this feature; identify owner, command, schedule and consumers before any change.
+
+### Non-SQL preflight evidence
+
+Catalog queries cannot prove a recoverable backup. Before DDL/grants, the project owner must verify the correct project/organization, backup/PITR status and latest restore point, and a successful restore rehearsal to a separate project. Record external Storage, Auth configuration and secrets coverage. Do not restore over production as a test.
+
+Confirm current Pages artifact/bundle, API-only versus Broadcast setting, feature flags/default-off behavior, Auth/RLS compatibility, registered clients, open tabs and service-worker/cache versions from approved dashboard/release evidence. Roll API-only synchronization to a canary before enabling recurrence; older task-only clients must keep working without raw task change feeds. No read-only SQL can establish external browser cache state, gateway schema exposure, API response compression, or effective proxy timeout.
