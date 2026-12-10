@@ -1,6 +1,6 @@
 # Product Roadmap — Life Is Too Short
 
-*Reviewed December 9, 2026 against updated main `5adbe6a` (PR #144 merged). The current Final Local Release Readiness assignment is under review on `codex/recurring-tasks-final-release-readiness`. This is intended sequencing, not a fixed schedule or list of missing features.*
+*Reviewed December 9, 2026 against updated main `5adbe6a` (PR #144 merged). Final Local Release Readiness is open in [PR #145](https://github.com/James-M-Boyette/life-is-too-short/pull/145) from `codex/recurring-tasks-final-release-readiness`. This is intended sequencing, not a fixed schedule or list of missing features.*
 
 ## Completed code foundation (merged, acceptance still ongoing)
 

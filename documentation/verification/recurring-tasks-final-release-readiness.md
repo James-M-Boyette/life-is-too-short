@@ -111,4 +111,4 @@ Recorded future candidates remain unimplemented: persistent relative recurring-s
 
 ## Status-document synchronization
 
-This report supersedes the older release-readiness statements in [Current Status](../project-context/Current_status.md), [Product Roadmap](../project-context/product_roadmap.md), [Recurring Tasks implementation plan](../features/recurring-tasks-implementation-plan.md) and [integrated acceptance report](recurring-tasks-integrated-acceptance.md). PR #144 is merged; this assignment remains unmerged on its feature branch pending the PR review.
+This report supersedes the older release-readiness statements in [Current Status](../project-context/Current_status.md), [Product Roadmap](../project-context/product_roadmap.md), [Recurring Tasks implementation plan](../features/recurring-tasks-implementation-plan.md) and [integrated acceptance report](recurring-tasks-integrated-acceptance.md). PR #144 is merged; this assignment is open as [PR #145](https://github.com/James-M-Boyette/life-is-too-short/pull/145) and remains unmerged pending review.
