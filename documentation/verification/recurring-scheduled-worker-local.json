@@ -20,29 +20,36 @@
       "check": "scheduled fixed generation, expired Replace reconciliation, repeat-run idempotency",
       "scheduled_runs": [
         {
+          "run_id": 1,
           "status": "succeeded",
-          "duration_seconds": 0.260436,
+          "duration_seconds": 0.284517,
           "return_message": "SELECT 1"
         },
         {
+          "run_id": 2,
           "status": "succeeded",
-          "duration_seconds": 0.04356,
+          "duration_seconds": 0.044491,
           "return_message": "SELECT 1"
         }
       ],
+      "first_snapshot_taken_before_second_job_was_scheduled": true,
       "generated_slot_count": 2,
       "generated_today_index_1": true,
       "expired_replace_outcome": "missed",
       "database_state_unchanged_after_second_run": true,
+      "jobs_self_unscheduled_after_success": true,
       "scheduler_role_direct_task_access": false,
       "worker_execution_limit": "10s statement_timeout; worker slot/series limits 10/4; SQL worker internal 5s deadline",
       "external_deadline_seconds": 40,
-      "elapsed_seconds": 21.08
+      "elapsed_seconds": 22.15
     },
     {
       "check": "scheduled job cleanup",
-      "job_id": 1,
-      "unscheduled": true
+      "job_ids": [
+        1,
+        2
+      ],
+      "unscheduled_after_success": true
     }
   ]
 }

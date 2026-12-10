@@ -185,7 +185,7 @@ def run(lab):
     admin.execute("GRANT EXECUTE ON FUNCTION recurrence_private.run_reconciliation_batch(integer,integer) TO recurrence_test_job")
     admin.execute("GRANT recurrence_test_job TO recurrence_cron_test WITH SET TRUE, INHERIT FALSE")
     admin.execute("GRANT USAGE ON SCHEMA cron TO recurrence_cron_test")
-    admin.execute("GRANT EXECUTE ON FUNCTION cron.schedule(text,text) TO recurrence_cron_test")
+    admin.execute("GRANT EXECUTE ON FUNCTION cron.schedule(text,text,text) TO recurrence_cron_test")
     admin.execute("GRANT EXECUTE ON FUNCTION cron.unschedule(bigint) TO recurrence_cron_test")
     assert admin.scalar("SELECT NOT rolsuper AND rolcanlogin AND NOT rolbypassrls FROM pg_roles WHERE rolname='recurrence_cron_test'") == 't'
     assert admin.scalar("SELECT NOT rolcanlogin AND NOT rolsuper AND NOT rolbypassrls FROM pg_roles WHERE rolname='recurrence_test_job'") == 't'
@@ -230,29 +230,47 @@ def run(lab):
 
     scheduler = lab.connect()
     scheduler.execute('SET ROLE recurrence_cron_test')
-    command = (
-        "SET statement_timeout='10s'; SET lock_timeout='2s'; SET ROLE recurrence_test_job; "
-        "SELECT recurrence_private.run_reconciliation_batch(10,4);"
-    )
-    command_literal = "'" + command.replace("'", "''") + "'"
-    job = int(scheduler.scalar(f"SELECT cron.schedule('10 seconds', {command_literal})"))
     started = time.monotonic()
     deadline = started + 40
-    run_rows = []
-    while time.monotonic() < deadline and len(run_rows) < 2:
-        lab.admin.execute('SELECT pg_sleep(1)')
-        run_rows = json.loads(admin.scalar(
-            f"SELECT coalesce(json_agg(json_build_object('status',status,'duration_seconds',extract(epoch FROM (end_time-start_time)),'return_message',return_message) ORDER BY runid),'[]') "
-            f"FROM cron.job_run_details WHERE jobid={job}"
+
+    def schedule_one_shot(job_name):
+        command = (
+            "SET statement_timeout='10s'; SET lock_timeout='2s'; SET ROLE recurrence_test_job; "
+            "SELECT recurrence_private.run_reconciliation_batch(10,4); RESET ROLE; "
+            f"SELECT cron.unschedule(jobid) FROM cron.job WHERE jobname='{job_name}';"
+        )
+        command_literal = "'" + command.replace("'", "''") + "'"
+        return int(scheduler.scalar(
+            f"SELECT cron.schedule('{job_name}', '10 seconds', {command_literal})"
         ))
-        if any(row['status'] == 'failed' for row in run_rows):
-            raise RuntimeError(f'pg_cron job failed: {run_rows}')
-    if len(run_rows) < 2 or any(row['status'] != 'succeeded' for row in run_rows):
-        raise RuntimeError(f'Expected two successful scheduled runs before deadline; got {run_rows}')
-    assert all(
-        row['duration_seconds'] is not None and row['duration_seconds'] <= 10
-        for row in run_rows
-    ), run_rows
+
+    def await_one_scheduled_success(job_id):
+        while time.monotonic() < deadline:
+            lab.admin.execute('SELECT pg_sleep(0.5)')
+            run_rows = json.loads(admin.scalar(
+                f"SELECT coalesce(json_agg(json_build_object('run_id',runid,'status',status,"
+                f"'duration_seconds',extract(epoch FROM (end_time-start_time)),'return_message',return_message) ORDER BY runid),'[]') "
+                f"FROM cron.job_run_details WHERE jobid={job_id}"
+            ))
+            if any(row['status'] == 'failed' for row in run_rows):
+                raise RuntimeError(f'pg_cron one-shot job failed: {run_rows}')
+            if run_rows:
+                if len(run_rows) != 1:
+                    raise RuntimeError(f'Expected exactly one successful run for job {job_id}; got {run_rows}')
+                if run_rows[0]['status'] == 'running':
+                    continue
+                if run_rows[0]['status'] != 'succeeded':
+                    raise RuntimeError(f'Unexpected pg_cron run state for job {job_id}: {run_rows}')
+                if run_rows[0]['duration_seconds'] is None or run_rows[0]['duration_seconds'] > 10:
+                    raise RuntimeError(f'Scheduled worker exceeded its 10 second timeout: {run_rows}')
+                if admin.scalar(f'SELECT count(*) FROM cron.job WHERE jobid={job_id}') != '0':
+                    raise RuntimeError(f'One-shot job {job_id} did not disarm itself')
+                return run_rows[0]
+        raise TimeoutError(f'Scheduled job {job_id} did not complete before the 40 second deadline')
+
+    first_job_name = 'recurrence-worker-first-' + uuid.uuid4().hex
+    first_job = schedule_one_shot(first_job_name)
+    first_run = await_one_scheduled_success(first_job)
 
     generated = json.loads(admin.scalar(
         f"SELECT coalesce(json_agg(json_build_object('date',original_scheduled_date,'index',recurrence_index) ORDER BY recurrence_index),'[]') "
@@ -273,29 +291,33 @@ def run(lab):
         )
 
     before = database_snapshot()
-    job_count = int(admin.scalar(f"SELECT count(*) FROM cron.job_run_details WHERE jobid={job} AND status='succeeded'"))
-    if job_count != 2:
-        raise RuntimeError(f'Expected exactly two scheduled executions at idempotency assertion, found {job_count}')
+    second_job_name = 'recurrence-worker-second-' + uuid.uuid4().hex
+    second_job = schedule_one_shot(second_job_name)
+    second_run = await_one_scheduled_success(second_job)
     after = database_snapshot()
-    assert before == after
+    if before != after:
+        raise AssertionError('The second committed scheduled worker execution changed task, series, or progress state')
     assert admin.scalar(f"SELECT count(*) FROM public.tasks WHERE recurring_series_id='{fixed_series}' AND recurrence_rule_id='{fixed_rule}' AND recurrence_index=0") == '1'
-    assert admin.scalar("SELECT count(*) FROM cron.job WHERE jobid=" + str(job)) == '1'
     elapsed = round(time.monotonic() - started, 2)
     lab.results.append({
         'check': 'scheduled fixed generation, expired Replace reconciliation, repeat-run idempotency',
-        'scheduled_runs': run_rows,
+        'scheduled_runs': [first_run, second_run],
+        'first_snapshot_taken_before_second_job_was_scheduled': True,
         'generated_slot_count': len(generated),
         'generated_today_index_1': True,
         'expired_replace_outcome': expired,
         'database_state_unchanged_after_second_run': before == after,
+        'jobs_self_unscheduled_after_success': True,
         'scheduler_role_direct_task_access': False,
         'worker_execution_limit': '10s statement_timeout; worker slot/series limits 10/4; SQL worker internal 5s deadline',
         'external_deadline_seconds': 40,
         'elapsed_seconds': elapsed,
     })
-    scheduler.execute(f'SELECT cron.unschedule({job})')
-    assert admin.scalar(f"SELECT count(*) FROM cron.job WHERE jobid={job}") == '0'
-    lab.results.append({'check': 'scheduled job cleanup', 'job_id': job, 'unscheduled': True})
+    lab.results.append({
+        'check': 'scheduled job cleanup',
+        'job_ids': [first_job, second_job],
+        'unscheduled_after_success': True,
+    })
     return {'postgres': lab.version, 'pg_cron': extension, 'image': lab.image, 'results': lab.results}
 
 
