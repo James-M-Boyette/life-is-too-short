@@ -22,7 +22,11 @@ These statements have been reviewed against checked-in SQL. The recurrence catal
 ```sql
 SELECT current_database(), current_user, session_user,
        current_setting('server_version') AS server_version,
-       current_setting('server_version_num') AS server_version_num;
+       current_setting('server_version_num') AS server_version_num,
+       current_setting('transaction_read_only') AS transaction_read_only,
+       current_setting('statement_timeout') AS statement_timeout,
+       current_setting('lock_timeout') AS lock_timeout,
+       current_setting('search_path') AS search_path;
 SELECT rolname, rolsuper, rolcreaterole, rolinherit, rolbypassrls
 FROM pg_roles WHERE rolname IN (current_user, session_user);
 SELECT object_name, to_regclass(object_name) AS relation
