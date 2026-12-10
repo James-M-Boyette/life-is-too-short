@@ -367,7 +367,7 @@ SELECT rolname, rolcanlogin, rolsuper, rolinherit, rolcreaterole, rolbypassrls
 FROM pg_roles WHERE rolname IN (
  'recurrence_converter','recurrence_outcome_executor','recurrence_rule_editor',
  'recurrence_completion_resumer','recurrence_materializer','recurrence_reconciler',
- 'recurrence_cron_runner'
+ 'recurrence_cron_scheduler','recurrence_cron_runner'
 ) ORDER BY rolname;
 SELECT granted.rolname AS granted_role, member.rolname AS member,
        m.admin_option, m.set_option, m.inherit_option
@@ -392,6 +392,8 @@ ORDER BY 1,2;
 ```
 
 Before activation, client execution should be closed, all executor roles should be NOLOGIN/NOBYPASSRLS with no API membership, and no scheduler role/job should exist. Only after separate activation approval, the expected `authenticated` allowlist is the read RPC, conversion, occurrence outcome, rescheduling, Pause/End, both rule revision paths, both Resume paths and exact-slot materialization listed above. `public.catch_up_recurring_tasks(integer,integer)` remains closed unless separately justified; `recurrence_private.run_reconciliation_batch(integer,integer)` is scheduler-only and closed to all API roles. `anon` and `service_role` remain denied for every listed function. The read RPC is SECURITY INVOKER and depends on existing owner-scoped table RLS/SELECT. Lifecycle RPCs retain operation-specific non-login executor owners and authenticated-user identity checks. Compare each actual owner/search_path/row_security/timeout/proacl to migration source. Direct task-table grants and column ACLs must not allow API clients to bypass lifecycle guards.
+
+If a separately reviewed scheduler is installed, keep `recurrence_cron_runner` NOLOGIN/NOBYPASSRLS with only `USAGE` on `recurrence_private` and `EXECUTE` on `run_reconciliation_batch(integer,integer)`. pg_cron requires its job identity to be LOGIN-capable even when using PostgreSQL background workers; this was observed in the isolated pg_cron 1.6.4 test. A distinct `recurrence_cron_scheduler` may therefore be LOGIN, but must be non-superuser, NOINHERIT, NOBYPASSRLS, have no direct task or worker-function privilege, and receive only `SET` membership in the runner role plus the reviewed ability to schedule/unschedule its own job. Confirm the actual extension mode and role behavior on the target version before activation; do not assume this local role pattern is already deployed or grant a scheduler identity to API roles.
 
 ### Recurrence RLS and table capabilities
 
@@ -477,7 +479,7 @@ SELECT jobid, status, start_time, end_time
 FROM cron.job_run_details ORDER BY start_time DESC LIMIT 100;
 ```
 
-No HTTP job, service-role key, anonymous key or caller-supplied JWT is appropriate for recurrence reconciliation. The previous local scheduled-call experiment used the retained owner-test stack; it is not accepted as isolated worker evidence because its reconciliation entry point had global eligible-series scope. This correction disables rerunning that experiment against the retained stack. Production creation of the NOLOGIN scheduler role, membership/job, cadence and external lock/statement limits are separate reviewed activation changes; they are not installed by the migration manifest. Require one transaction per bounded worker call, monitor failed/delayed jobs and backlog, and verify interruption/retry behavior before activation. An existing job is not evidence it belongs to this feature; identify owner, command, schedule and consumers before any change.
+No HTTP job, service-role key, anonymous key or caller-supplied JWT is appropriate for recurrence reconciliation. The previous local scheduled-call experiment used the retained owner-test stack; it is not accepted as isolated worker evidence because its reconciliation entry point had global eligible-series scope. Database-native scheduling subsequently passed in a separate no-network/no-port PostgreSQL container; see the final readiness report. Production creation of the LOGIN-capable scheduler identity, NOLOGIN worker role, membership/job, cadence and external lock/statement limits are separate reviewed activation changes; they are not installed by the migration manifest. Require one transaction per bounded worker call, monitor failed/delayed jobs and backlog, and verify interruption/retry behavior before activation. An existing job is not evidence it belongs to this feature; identify owner, command, schedule and consumers before any change.
 
 ### Non-SQL preflight evidence
 
