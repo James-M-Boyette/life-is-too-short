@@ -1,6 +1,6 @@
 # Recurring Tasks — Hosted Supabase Read-Only Preflight
 
-**Status, December 10, 2026:** This report was prepared on `codex/recurring-tasks-hosted-preflight`, based on updated `main` at merge commit `479c995832bae0bcb911cee2045f1cd7dc44a96e` after PR #145 merged. The hosted inspection is **Blocked before connection**. No hosted project was queried, and no credentials or hosted data were accessed.
+**Status, December 10, 2026:** This report was prepared on `codex/recurring-tasks-hosted-preflight`, based on updated `main` at merge commit `479c995832bae0bcb911cee2045f1cd7dc44a96e` after PR #145 merged. Direct hosted inspection remains **Blocked before connection**. The owner has since supplied sanitized hosted findings, recorded below as owner-reported rather than independently verified. No hosted project was queried by this review, and no credentials or hosted data were accessed.
 
 ## Outcome and access boundary
 
@@ -18,16 +18,59 @@ The approved inspection blocks are prepared in [hosted deployment preflight quer
 | Production source project reference | **Passed, source only** | `environment.prod.ts` contains the project reference above. Dashboard organization, project name, and currently deployed artifact were not verified. |
 | Authorized read-only hosted access and target confirmation | **Blocked** | No approved authenticated SQL/Dashboard session or Supabase connector is available in this environment. Inspection stopped before connecting. |
 | Database version, role, effective read-only enforcement, and inspection privileges | **Not Run** | Requires a verified target and approved read-only session. |
-| Migration ledger versus ordered 21-file manifest; required predecessors and Broadcast exclusion | **Not Run** | The local manifest is recorded in the [integrated acceptance report](recurring-tasks-integrated-acceptance.md). Hosted history and live definitions were not checked. `20261109060000_add_private_task_broadcast.sql` remains deliberately excluded from the reviewed manifest. |
-| Schema definitions, ownership, constraints, indexes, triggers, and drift | **Not Run** | No hosted catalog queries were executed. |
-| RLS, effective table/column/function privileges, executor roles and memberships | **Not Run** | No hosted security catalog queries or mutation probes were executed. |
-| Aggregate ownership, hierarchy integrity, task/account sizing | **Not Run** | No hosted rows or account aggregates were read. |
-| Realtime publications, API exposure, service versions, and synchronization compatibility | **Not Run** | No Dashboard or hosted platform inspection was available. |
-| Plan, spend controls, usage, quotas, service timeouts, response/egress limits | **Not Run** | Requires owner-authorized Dashboard/support evidence as well as database inspection. |
-| Backups, PITR, recovery points, restore options, and restore rehearsal | **Not Run** | No backup configuration or recovery target was inspected. |
-| pg_cron availability/settings/jobs and worker identity | **Not Run** | Local PostgreSQL/pg_cron evidence is documented in the [scheduled-worker report](recurring-scheduled-worker-local.json); hosted scheduler state was not inspected. |
+| Migration ledger versus ordered 21-file manifest; required predecessors and Broadcast exclusion | **Owner-reported; local rehearsal passed** | The owner reports eight predecessor migrations recorded, thirteen recurrence migrations pending, and Broadcast absent. The exact 8+13 source sequence installed successfully in the isolated restore rehearsal below. Hosted history and live definitions were not independently checked. `20261109060000_add_private_task_broadcast.sql` remains deliberately excluded. |
+| Schema definitions, ownership, constraints, indexes, triggers, and drift | **Owner-reported; local source stack passed** | The owner reports hosted definitions matched expected sources with no collisions. The isolated local schema installed with no unvalidated constraints, invalid indexes, or disabled triggers; hosted catalog definitions were not queried here. |
+| RLS, effective table/column/function privileges, executor roles and memberships | **Owner-reported; local checks passed** | The owner reports hosted effective privileges and policies matched expectations. Local restored checks are summarized below; they do not independently establish hosted grants or memberships. |
+| Aggregate ownership, hierarchy integrity, task/account sizing | **Owner-reported; local restore matched** | The owner reports 180 tasks, 25 projects, two task accounts, a maximum account size of 179, and no inspected integrity violations. The isolated restore reproduced these counts and reported zero invalid project/task relationships, self-links, or cycles. |
+| Realtime publications, API exposure, service versions, and synchronization compatibility | **Owner-reported; source checked** | The owner reports raw task publication disabled. The local restored catalog has no task publication membership; source defaults remain API-only with recurrence disabled. Hosted service and deployed-client state were not independently checked. |
+| Plan, spend controls, usage, quotas, service timeouts, response/egress limits | **Owner-reported in part; remaining Not Run** | The owner reports the Supabase Free plan. Usage, quotas, gateway deadlines, and hosted resource limits remain unverified. |
+| Backups, PITR, recovery points, restore options, and restore rehearsal | **Backup and local application-data restore passed; platform recovery incomplete** | The owner reports a fresh public data-only backup. Its checksum and restore were independently verified locally. No hosted PITR/restore configuration, Auth continuity, Storage, or platform recovery was inspected. |
+| pg_cron availability/settings/jobs and worker identity | **Owner-reported; hosted execution blocked** | The owner reports pg_cron settings below. The isolated database-native worker test is separate evidence and does not establish hosted connection authentication, timeout, or Cron execution. |
 | Production Pages artifact, runtime synchronization, recurrence gate, cached clients | **Not Run** | Source configuration is API-only with recurrence disabled, but deployed artifact and active clients were not checked. |
 | Hosted migrations, grants, activation, or deployment | **Not Run by design** | These actions are outside this read-only assignment. |
+
+## Owner-reported hosted findings
+
+The following values and results were supplied by the owner after the direct read-only review stopped. They are not independent observations by this report:
+
+- PostgreSQL 17.11; eight expected predecessor migrations recorded; thirteen recurrence migrations remain. The deferred `20261109060000_add_private_task_broadcast.sql` migration is absent.
+- Existing task/project schemas, constraints, indexes, triggers, policies, application functions, and effective privileges matched the reviewed definitions. No inspected data-integrity violations or recurrence object/role collisions were reported. Raw task publication is disabled.
+- Supabase Free plan. The owner reports a fresh application-data backup was created and initially validated.
+- Hosted scheduler settings reported: pg_cron 1.6.4 is available but not installed; pg_cron is preloaded; scheduler database `postgres`; `cron.host=localhost`; background workers off; run logging on; maximum 32 concurrent jobs; timezone GMT; `max_connections=60`; `max_worker_processes=6`.
+
+These settings do not establish whether the hosted connection-based scheduler can authenticate to the scheduler database, apply effective statement/lock deadlines, or call the worker with its required identity. The prior local scheduled-worker test used background workers and is not evidence for those hosted conditions. Do not install hosted Cron until a separately authorized local-equivalent connection-mode acceptance and hosted change review are complete.
+
+## Isolated backup restoration and migration rehearsal
+
+This rehearsal used the owner-authorized backup only. Its size was 61,747 bytes, SHA-256 matched `CF5F110CBA39E1DC1011A49737398B8801F11E9D62F29E5CBE667A19EB7AF5FE`, and the PostgreSQL dump completion marker was present. Programmatic inspection found two data-only INSERT blocks for `public.projects` and `public.tasks` (25 and 180 rows). The file contains no schema, migration ledger, roles, functions, triggers, policies, Auth records, private schemas, Storage objects, or project configuration. No backup contents or identifiers were emitted or written to Git.
+
+A uniquely labeled PostgreSQL 17.11 container used Docker network `none`, no published ports, and no mounts. A minimal local `auth.users`/`auth.uid()` fixture and two placeholder Auth IDs were created solely to satisfy predecessor foreign keys; these do not restore production Auth accounts. The eight approved predecessor migrations were applied first, then the public data was restored with application triggers enabled. No trigger was disabled or data value rewritten by the restore. A shadow image loaded from the same SQL was used only for row-image comparison. The restored counts were 25 projects and 180 tasks across two task accounts (largest 179); project and task row-image differences were zero. The aggregates also matched the owner-reported values: 132 completed tasks, 122 with planned dates, eight with due dates, six with both, and 144 legacy-null completion timestamps. Invalid task/project links, invalid project parents, self-parenting projects, and project cycles were all zero.
+
+The exact thirteen recurrence migrations then installed successfully in this order:
+
+1. `20261203000000_add_recurring_task_schema.sql`
+2. `20261203010000_add_recurring_task_conversion.sql`
+3. `20261203020000_add_recurring_task_outcomes.sql`
+4. `20261203030000_add_recurring_task_rescheduling.sql`
+5. `20261203040000_add_recurring_task_reconciliation.sql`
+6. `20261203050000_add_recurring_series_state.sql`
+7. `20261203060000_add_fixed_recurring_rule_revision.sql`
+8. `20261203070000_reconcile_closed_recurring_windows.sql`
+9. `20261203080000_add_fixed_recurring_series_resume.sql`
+10. `20261203090000_add_completion_recurring_rule_revision.sql`
+11. `20261207000000_add_completion_recurring_series_resume.sql`
+12. `20261207010000_add_recurring_working_set_read.sql`
+13. `20261208000000_add_exact_recurring_occurrence_materialization.sql`
+
+The Broadcast migration was not applied. Post-migration checks found all 180 tasks and 25 projects still present, zero differences in the restored pre-existing columns, zero missing rows, zero recurrence metadata on legacy tasks, and zero rows in recurrence series, rules, receipts, restart origins, generation progress, reconciliation budgets, or reconciliation turns. Project/task links and hierarchy remained valid. All four application tables had RLS enabled; no unvalidated constraints, invalid indexes, or disabled non-internal triggers were found. API roles had no SELECT access to recurrence-private tables and no EXECUTE access to recurrence RPC wrappers. A rollback-only synthetic direct-write attempt against recurrence outcome metadata was rejected with SQLSTATE `42501`; its synthetic row rolled back and the task count remained 180. No Cron extension, scheduler schema, scheduler role, or task publication was installed in the rehearsal database. Source defaults in both `environment.ts` and `environment.prod.ts` keep recurrence disabled. The rehearsal container was removed and the original backup checksum remained unchanged.
+
+This proves restoration of the backed-up public application tables and compatibility with the selected local migration chain. It does not restore or validate Auth continuity, hosted schemas/roles/grants, Storage, Edge Functions, secrets, project settings, actual hosted migration history, PITR, managed service configuration, or production worker behavior.
+
+## Recovery coverage and recommendation
+
+The current `scripts/backup-prod.ps1` data export is scoped to `--data-only --schema public`; this rehearsal confirms it captures the present application `projects` and `tasks`, but recurrence introduces operationally important tables under `recurrence_private`. A future recovery procedure must deliberately include the approved recurrence-private data (receipts and progress state) as well as application tables, while retaining the checked-in migration chain for schema reconstruction. The current backup cannot restore Auth accounts, Auth configuration/continuity, Storage, roles/grants/functions/triggers/RLS, Cron jobs, Edge Functions/secrets, or Supabase project configuration. The local fixture IDs are not substitutes for production identity records.
+
+Because the owner reports the project is on Free, establish an owner-approved backup cadence and recovery-point objective, keep encrypted off-site copies, and periodically rehearse restore into a separate isolated target. Supabase documents that Free does not include automatic database backups/PITR and recommends regular logical exports plus off-site retention: [Database Backups](https://supabase.com/docs/guides/platform/backups) and [Free plan backups FAQ](https://supabase.com/kb/faqs/platform/free-plan-backups). Before recurrence activation, review a backup procedure that covers `recurrence_private` data without exposing credentials or overclaiming recovery of Auth/Storage/platform state.
 
 ## Owner-run inspection procedure
 

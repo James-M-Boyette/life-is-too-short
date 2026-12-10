@@ -1,6 +1,6 @@
 # Product Roadmap — Life Is Too Short
 
-*Reviewed December 10, 2026 against updated main `479c995` (PR #145 merged). Hosted recurrence preflight is prepared on `codex/recurring-tasks-hosted-preflight`; hosted inspection is blocked before connection pending a verified owner-approved read-only method and Dashboard target confirmation. This is intended sequencing, not a fixed schedule or list of missing features.*
+*Reviewed December 10, 2026 against updated main `479c995` (PR #145 merged). Hosted recurrence preflight is prepared on `codex/recurring-tasks-hosted-preflight`; direct hosted inspection is blocked before connection, with owner-supplied findings clearly labeled in the report. A fresh public application-data backup has passed an isolated restore followed by the eight predecessor and thirteen recurrence migrations. This does not verify hosted state or full Supabase recovery. This is intended sequencing, not a fixed schedule or list of missing features.*
 
 ## Completed code foundation (merged, acceptance still ongoing)
 
@@ -33,7 +33,7 @@ Design before implementing Today/Upcoming on phones. Preserve the difference bet
 - Retain the passed isolated/local and operator-reported staging RLS, ownership, hierarchy and project-deletion verification. Production #70/#71 and raw-publication removal are complete per operator; refresh environment-specific evidence before later database changes.
 - Production remains API-only. Staging #75 installed and passed catalogs but failed live owner authorization; Broadcast is deferred and production activation remains unapproved.
 - Verify hosted invitation restrictions and privately review historical credentials. Database-password rotation is operator-reported, without independent verification here.
-- Retain the successful operator-reported November 9 application-data restore rehearsal. Full Auth/Storage/platform recovery and ongoing backup readiness still need explicit coverage.
+- Retain the successful operator-reported November 9 restore and the independently verified December 10 public application-data restore/migration rehearsal. The current backup covers public project/task rows only; recurrence-private state, Auth continuity, Storage/platform recovery, ongoing encrypted off-site backups, and a recovery-point objective still need explicit coverage.
 - Enforce reasonable database content/count limits, creation-rate defenses and budget/usage alerts before broader invitations.
 - Complete privacy, retention, administrator-access, beta expectations and support communications.
 - Verify accessibility and actual mobile/browser behavior.
