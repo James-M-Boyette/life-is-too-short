@@ -8,6 +8,7 @@ $testMigrations = Join-Path $testRepository 'supabase\migrations'
 $testLinkDirectory = Join-Path $testRepository 'supabase\.temp'
 $syntheticOutputRoot = Join-Path $temporaryRoot 'backups'
 $expectedRef = 'aaaaaaaaaaaaaaaaaaaa'
+$expectedRootMarker = 'synthetic-backup-root-' + [guid]::NewGuid().ToString('N')
 $checks = 0
 
 function Assert-That([bool]$Condition, [string]$Message) {
@@ -130,6 +131,7 @@ function Invoke-BackupTest([string]$Mode, [string]$OutputRoot = $syntheticOutput
 }
 
 New-Item -ItemType Directory -Path $testScripts, $testMigrations, $testLinkDirectory, $syntheticOutputRoot -Force | Out-Null
+Set-Content -LiteralPath (Join-Path $testRepository '.backup-validation-root') -Value $expectedRootMarker -Encoding ASCII
 
 try {
     foreach ($file in @('backup-prod.ps1', 'backup-migration-manifest.json', 'recurring-tasks-local-acceptance.mjs')) {
@@ -146,7 +148,7 @@ try {
     & git -C $testRepository config user.email 'backup-test@example.invalid'
     & git -C $testRepository config user.name 'Synthetic Backup Test'
     & git -C $testRepository config core.autocrlf true
-    & git -C $testRepository add -- package.json pnpm-lock.yaml scripts supabase/migrations
+    & git -C $testRepository add -- .backup-validation-root package.json pnpm-lock.yaml scripts supabase/migrations
     & git -C $testRepository commit --quiet -m 'synthetic source checkout'
     Assert-That ($LASTEXITCODE -eq 0) 'Failed to create the isolated synthetic source commit.'
 
@@ -172,7 +174,9 @@ try {
 
     function pnpm {
         $Arguments = @($args | ForEach-Object { [string]$_ })
-        $record = [pscustomobject]@{ arguments = @($Arguments); location = (Get-Location).Path }
+        $markerPath = Join-Path (Get-Location).Path '.backup-validation-root'
+        $rootMarker = if (Test-Path -LiteralPath $markerPath -PathType Leaf) { (Get-Content -LiteralPath $markerPath -Raw).Trim() } else { '' }
+        $record = [pscustomobject]@{ arguments = @($Arguments); rootMarker = $rootMarker }
         $script:fakeCallRecords.Add($record)
 
         if ($Arguments.Count -eq 1 -and $Arguments[0] -ceq '--version') {
@@ -256,7 +260,7 @@ try {
     Assert-That ($completed.Count -eq 1) 'Successful export did not publish exactly one new uniquely named backup.'
     Assert-That ($script:confirmationObserved -ceq $expectedRef) 'Interactive target confirmation boundary was not exercised.'
     Assert-That ((Get-FileHash -LiteralPath $sentinelPath -Algorithm SHA256).Hash -ceq $sentinelHash) 'A prior backup artifact changed.'
-    Assert-That (($script:fakeCallRecords | Where-Object { $_.location -cne $testRepository }).Count -eq 0) 'CLI was not invoked from the exact synthetic repository root.'
+    Assert-That (($script:fakeCallRecords | Where-Object { $_.rootMarker -cne $expectedRootMarker }).Count -eq 0) 'CLI was not invoked from the exact synthetic repository root.'
     $dumpCall = $script:fakeCallRecords | Where-Object { ($_.arguments -join ' ') -match 'supabase db dump' } | Select-Object -First 1
     Assert-That (($dumpCall.arguments -contains '--linked') -and ($dumpCall.arguments -contains '--use-copy') -and ($dumpCall.arguments -contains '--schema')) 'Export CLI arguments differ from the reviewed command.'
     $manifestPath = Join-Path $completed[0].FullName 'backup-manifest.json'
