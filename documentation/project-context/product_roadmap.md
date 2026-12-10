@@ -1,6 +1,6 @@
 # Product Roadmap — Life Is Too Short
 
-*Reviewed December 9, 2026 against updated main `3237725` (Phase 8C merged in PR #141). Integrated local acceptance and two focused owner-review corrections are in progress on `codex/recurring-tasks-integrated-acceptance`. This is intended sequencing, not a fixed schedule or list of missing features.*
+*Reviewed December 9, 2026 against updated main `e55f541` (PR #143 merged). Integrated local acceptance and focused owner-feedback refinements are recorded on `codex/recurring-tasks-owner-feedback`; Final Local Release Readiness remains a separate, not-yet-started assignment. This is intended sequencing, not a fixed schedule or list of missing features.*
 
 ## Completed code foundation (merged, acceptance still ongoing)
 
@@ -55,6 +55,8 @@ Phase 7A defines the recurrence read models and query contracts; Phase 7B.1's co
 **Status supersession, December 9, 2026:** Phase 8B merged in PR #140 on updated main `aa7a5c6`; its owner preview review is complete. Phase 8C is implemented on review branch `codex/recurring-tasks-projections`; see the [Phase 8C report](../verification/recurring-tasks-projections-phase-8c.md). Its scope includes bounded Today/Upcoming fixed projections, coherent exact-slot materialization, guarded task-action handoffs, compact projected task controls, and a cursor-paginated Active/Paused management path for headless series. Targeted search and archived history remain deferred. Hosted schema installation, RPC grants, production activation, background jobs and Broadcast remain separate, unapproved gates. The historical status paragraph above is retained as its original phase record.
 
 **Integrated acceptance supersession, December 9, 2026:** PR #142 merged to main `a29bbb7`. Actual recurrence-enabled Angular AuthStore/TasksStore/PostgREST integration and representative 100/1,000/5,000-task local response measurements now pass on `codex/recurring-tasks-real-local-acceptance`. Owner browser/device review, worst-case query-plan/resource measurements, hosted preflight, and scheduled worker readiness remain open; this work does not imply production readiness. See the [integrated acceptance report](../verification/recurring-tasks-integrated-acceptance.md), which records future recurrence quality-of-life candidates without authorizing implementation.
+
+**Owner-feedback UI refinement, December 10, 2026:** PR #143 merged to main at `e55f541`. PR [#144](https://github.com/James-M-Boyette/life-is-too-short/pull/144) is open from `codex/recurring-tasks-owner-feedback`. The branch refines weekly repeat discoverability and initial conversion date synchronization, makes the existing management UI a feature-gated Recurring Tasks destination, and records the five-step feature flow and three-level user-assistance review in AGENTS.md. The retained local acceptance database remains in use. Hosted access, activation, and Final Local Release Readiness work are outside this refinement.
 
 ## Planned: Dedicated second UI/UX assessment
 

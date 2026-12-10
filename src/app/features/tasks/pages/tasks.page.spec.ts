@@ -1723,6 +1723,7 @@ describe('TasksPage', () => {
 
     it('keeps a paused headless series discoverable and pages the bounded management contract', async () => {
         syncConfig.recurrenceReadEnabled = true;
+        fixture.componentRef.setInput('view', 'recurring');
         setRecurringSnapshot('fixed', 'paused');
         tasks.set([]);
         const current = recurrenceServerSnapshot()!;
@@ -1767,6 +1768,105 @@ describe('TasksPage', () => {
         await fixture.whenStable();
         expect(refreshRecurringManagementPage).toHaveBeenLastCalledWith(null);
         expect(manager.textContent).toContain('Page 1');
+    });
+
+    it('keeps the management interface off ordinary task pages when recurrence is enabled', () => {
+        syncConfig.recurrenceReadEnabled = true;
+        setRecurringSnapshot('fixed', 'active');
+        fixture.detectChanges();
+
+        expect(fixture.nativeElement.querySelector('app-recurring-series-management')).toBeNull();
+        expect(fixture.nativeElement.textContent).not.toContain('Loading more repetition schedules');
+    });
+
+    it('renders the unavailable state without instantiating the ordinary task list', () => {
+        fixture.componentRef.setInput('view', 'recurring');
+        fixture.detectChanges();
+
+        expect(fixture.nativeElement.querySelector('.open-group')).toBeNull();
+        expect(fixture.nativeElement.querySelector('app-task-list')).toBeNull();
+        expect(fixture.nativeElement.textContent).toContain(
+            'Recurring task management is unavailable in this environment.',
+        );
+        expect(fixture.nativeElement.querySelector('app-recurring-series-management')).toBeNull();
+    });
+
+    it('keeps shared recovery and refresh controls visible in Recurring Tasks', () => {
+        syncConfig.recurrenceReadEnabled = true;
+        pendingRecurringTaskRecoveries.mockReturnValue([
+            {
+                kind: 'series',
+                seriesId: 'headless-series',
+                operation: 'resume',
+                status: 'unresolved',
+                seriesTitle: 'Annual review',
+            },
+        ]);
+        storeError.set('Recurring schedule read failed');
+        fixture.componentRef.setInput('view', 'recurring');
+        mutating.set(true);
+        fixture.detectChanges();
+        mutating.set(false);
+        fixture.detectChanges();
+
+        expect(fixture.nativeElement.querySelector('app-task-list')).toBeNull();
+        expect(fixture.nativeElement.querySelector('.open-group')).toBeNull();
+        expect(
+            fixture.nativeElement.querySelector('[aria-label="Pending recurring task changes"]')
+                ?.textContent,
+        ).toContain('Annual review');
+        expect(fixture.nativeElement.textContent).toContain(
+            'Repetition schedules are unavailable until the task list refreshes.',
+        );
+        expect(
+            Array.from(
+                fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>,
+            ).some((button) =>
+                button.textContent?.includes('Refresh task list'),
+            ),
+        ).toBe(true);
+        expect(fixture.nativeElement.querySelector('app-recurring-series-management')).toBeNull();
+    });
+
+    it('shows a failed first management read as an error with an explicit retry', async () => {
+        syncConfig.recurrenceReadEnabled = true;
+        fixture.componentRef.setInput('view', 'recurring');
+        refreshRecurringManagementPage.mockRejectedValueOnce(new Error('Offline'));
+        await component['loadRecurringSeriesPage'](null, 0, [null]);
+        fixture.detectChanges();
+
+        expect(fixture.nativeElement.querySelector('app-task-list')).toBeNull();
+        expect(fixture.nativeElement.querySelector('app-recurring-series-management')).toBeNull();
+        expect(fixture.nativeElement.querySelector('[role="alert"]')?.textContent).toContain(
+            'Could not load more repetition schedules.',
+        );
+        expect(
+            Array.from(
+                fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>,
+            ).some((button) =>
+                button.textContent?.includes('Retry loading repetition schedules'),
+            ),
+        ).toBe(true);
+    });
+
+    it('keeps the last successful management page visible and reports a failed next page', async () => {
+        syncConfig.recurrenceReadEnabled = true;
+        setRecurringSnapshot('fixed', 'active');
+        fixture.componentRef.setInput('view', 'recurring');
+        refreshRecurringManagementPage.mockRejectedValueOnce(new Error('Offline'));
+        await component['loadRecurringSeriesPage']('next-page', 1, [null, 'next-page']);
+        fixture.detectChanges();
+
+        const manager = fixture.nativeElement.querySelector(
+            'app-recurring-series-management',
+        ) as HTMLElement;
+        expect(manager).toBeTruthy();
+        expect(manager.textContent).toContain('Page 1');
+        expect(manager.textContent).not.toContain('Page 2');
+        expect(fixture.nativeElement.querySelector('[role="alert"]')?.textContent).toContain(
+            'Could not load more repetition schedules.',
+        );
+        expect(fixture.nativeElement.querySelector('app-task-list')).toBeNull();
     });
 
     it('invalidates pending materialized action handoffs on route, session, and page destruction', async () => {

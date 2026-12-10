@@ -51,6 +51,14 @@ export const routes: Routes = [
                     import('@/features/tasks/pages/tasks.page').then((m) => m.TasksPage),
             },
             {
+                path: 'tasks/recurring',
+                data: {
+                    view: 'recurring',
+                },
+                loadComponent: () =>
+                    import('@/features/tasks/pages/tasks.page').then((m) => m.TasksPage),
+            },
+            {
                 path: 'tasks/project/:projectId',
                 data: {
                     view: 'project',

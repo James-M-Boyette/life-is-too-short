@@ -322,3 +322,23 @@ Follow the [readability standards](documentation/development/readability-standar
 - Open a pull request against `main` if one does not already exist. If a pull request exists for the branch, update it instead of creating another. Include an implementation summary, verification results, known limitations, and relevant documentation links in the pull request description so GitHub CI runs against the reviewable change.
 - Report the pull request URL and commit SHA when finished. Report CI status when available, but do not delay independent review solely to wait for CI.
 - Never merge, enable auto-merge, bypass branch protections, force-push, or deploy. Preserve all existing safety, authorization, environment-isolation, and review requirements; this delivery convention does not authorize access to hosted resources or settings.
+
+## Feature delivery and UI/UX refinement
+
+Substantial feature work follows five deliberate steps:
+
+1. **Product and feature design:** settle the user problem, scope, accepted behavior, and important product decisions before implementation.
+2. **MVP implementation:** establish correct, maintainable functionality and essential usability.
+3. **Engineering, security, and integration acceptance:** verify component, store, authorization, persistence, concurrency, and failure behavior at the appropriate levels.
+4. **Controlled deployment and practical owner usage:** deploy only through the approved process, then gather real usage evidence in the authorized environment.
+5. **Dedicated UI/UX and quality-of-life refinement:** use owner feedback and observed friction to refine presentation, interaction, and optional assistance.
+
+During MVP work, prioritize functionality, correctness, maintainability, security, and essential usability/accessibility. Include accessible names, necessary validation, warnings for consequential actions, and concise explanations required to understand current choices. Do not spend substantial effort creating comprehensive optional educational content before the feature behavior is established.
+
+During each substantial feature's final UI/UX review, explicitly assess these assistance levels and record why a level is unnecessary where appropriate:
+
+- **Inline guidance:** concise consequences, relevant validation, and contextual explanations without permanent form noise.
+- **Tooltips:** brief clarification for unfamiliar controls; essential information must not depend on hover, and keyboard/touch use must be considered.
+- **Contextual help:** when complexity and user need justify it, consider an accessible help entry point with definitions, practical examples, and explanations of related controls. Keep users in their workflow, preserve unsaved drafts, and restore focus after dismissal.
+
+This is an assessment standard, not a requirement to add all three levels to every feature. Do not create a general help framework or comprehensive feature guide without a separately approved need.

@@ -28,7 +28,12 @@ describe('AppSidebarComponent', () => {
     beforeEach(async () => {
         await TestBed.configureTestingModule({
             imports: [AppSidebarComponent],
-            providers: [provideRouter([{ path: 'tasks/project/:id', component: ProjectRoute }])],
+            providers: [
+                provideRouter([
+                    { path: 'tasks/project/:id', component: ProjectRoute },
+                    { path: 'tasks/recurring', component: ProjectRoute },
+                ]),
+            ],
         }).compileComponents();
         fixture = TestBed.createComponent(AppSidebarComponent);
         fixture.componentRef.setInput('projects', hierarchy());
@@ -60,6 +65,26 @@ describe('AppSidebarComponent', () => {
         link('parent')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
         fixture.detectChanges();
         expect(link('child')).toBeNull();
+    });
+
+    it('shows the Recurring Tasks destination only when recurrence management is enabled', async () => {
+        expect(fixture.nativeElement.querySelector('a[href="/tasks/recurring"]')).toBeNull();
+
+        fixture.componentRef.setInput('recurrenceEnabled', true);
+        fixture.detectChanges();
+        const recurringLink = fixture.nativeElement.querySelector(
+            'a[href="/tasks/recurring"]',
+        ) as HTMLAnchorElement;
+        expect(recurringLink.textContent).toContain('Recurring Tasks');
+        recurringLink.click();
+        await fixture.whenStable();
+
+        expect(TestBed.inject(Router).url).toBe('/tasks/recurring');
+        expect(recurringLink.getAttribute('aria-current')).toBe('page');
+
+        fixture.componentRef.setInput('recurrenceEnabled', false);
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('a[href="/tasks/recurring"]')).toBeNull();
     });
 
     it('toggles nested branches independently without navigation or drawer closure', () => {

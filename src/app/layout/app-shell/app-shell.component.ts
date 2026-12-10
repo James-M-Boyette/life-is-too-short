@@ -28,6 +28,7 @@ import {
     IconChevronsLeft,
     IconChevronsRight,
     IconInbox,
+    IconRepeat,
     TablerIconComponent,
 } from '@tabler/icons-angular';
 
@@ -53,6 +54,7 @@ import {
 import type { TaskCreateContext } from '@/features/tasks/models/task-create-context.model';
 import { TaskCreateDialogService } from '@/features/tasks/services/task-create-dialog.service';
 import { TasksStore } from '@/features/tasks/state/tasks.store';
+import { TASK_SYNC_CONFIG } from '@/features/tasks/state/task-sync.config';
 import { AppSidebarComponent } from '@/layout/app-shell/app-sidebar/app-sidebar.component';
 import { TopBarComponent } from '@/layout/app-shell/top-bar/top-bar.component';
 import { CalendarClockService } from '@/shared/services/calendar-clock.service';
@@ -96,6 +98,9 @@ export class AppShellComponent {
     protected readonly tasksStore = inject(TasksStore);
     private readonly taskCreateDialog = inject(TaskCreateDialogService);
     private readonly calendarClock = inject(CalendarClockService);
+    private readonly taskSyncConfig = inject(TASK_SYNC_CONFIG);
+    protected readonly recurrenceManagementEnabled =
+        this.taskSyncConfig.recurrenceReadEnabled && this.taskSyncConfig.mode === 'api-only';
 
     // One sidebar instance is relocated by CDK, retaining its signal-based expansion state.
     private readonly sidebarElement = viewChild.required<ElementRef<HTMLElement>>('sidebarContent');
@@ -125,11 +130,14 @@ export class AppShellComponent {
               ? '4rem minmax(0, 1fr)'
               : this.sidebarWidth() + 'px 6px minmax(0, 1fr)',
     );
-    protected readonly railDestinations = [
+    protected readonly railDestinations = computed(() => [
         { label: 'Inbox', route: '/tasks/inbox', icon: IconInbox },
         { label: 'Today', route: '/tasks/today', icon: IconCalendar },
         { label: 'Upcoming', route: '/tasks/upcoming', icon: IconCalendarPlus },
-    ] as const;
+        ...(this.recurrenceManagementEnabled
+            ? [{ label: 'Recurring Tasks', route: '/tasks/recurring', icon: IconRepeat }]
+            : []),
+    ]);
     protected readonly drawerStyle = {
         background: 'var(--surface-sidebar)',
         width: 'min(80vw, 20rem)',

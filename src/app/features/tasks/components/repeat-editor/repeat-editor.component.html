@@ -12,7 +12,7 @@
     [breakpoints]="{ '640px': 'calc(100vw - 1rem)' }"
     (onHide)="cancel.emit()">
     <div class="repeat-editor" [attr.aria-busy]="pending()">
-        <p class="repeat-editor__task">{{ task()?.title ?? taskTitle() }}</p>
+        <h2 class="repeat-editor__task">{{ task()?.title ?? taskTitle() }}</h2>
 
         @if (managementMode() === 'convert') {
             <div class="repeat-editor__group" role="group" aria-labelledby="repeat-basis-label">
@@ -45,7 +45,7 @@
                     aria-label="Interval count"
                     [ngModel]="interval()"
                     [disabled]="editingBlocked()"
-                    (ngModelChange)="interval.set(+$event)" />
+                    (ngModelChange)="changeInterval(+$event)" />
                 <p-select
                     [options]="frequencyOptions()"
                     optionLabel="label"
@@ -54,8 +54,26 @@
                     (ngModelChange)="changeFrequency($event)"
                     [disabled]="editingBlocked()"
                     ariaLabel="Recurrence frequency"
-                    [fluid]="true" />
+                    [fluid]="true">
+                    <ng-template #item let-option>
+                        <span class="repeat-editor__frequency-option">
+                            <span>{{ option.label }}</span>
+                            @if (option.description) {
+                                <small>{{ option.description }}</small>
+                            }
+                        </span>
+                    </ng-template>
+                </p-select>
             </div>
+            @if (managementMode() === 'convert' && mode() === 'fixed' && frequency() === 'day') {
+                <button
+                    type="button"
+                    class="repeat-editor__weekday-shortcut"
+                    [disabled]="editingBlocked()"
+                    (click)="chooseSpecificWeekdays()">
+                    Repeat on specific weekdays instead
+                </button>
+            }
         </div>
 
         @if (mode() === 'fixed' && frequency() === 'week') {
@@ -76,6 +94,11 @@
                     }
                 </div>
                 <p class="repeat-editor__help">Select one or more weekdays.</p>
+                @if (managementMode() === 'convert') {
+                    <p class="repeat-editor__help">
+                        Starts moves to the first selected weekday on or after this date.
+                    </p>
+                }
                 @if (weeklySelectionRequired()) {
                     <p class="repeat-editor__instruction"
                         >Choose at least one weekday to continue.</p
@@ -299,13 +322,17 @@
             </p>
         }
 
-        <div class="repeat-editor__summary" aria-live="polite">
+        <section
+            class="repeat-editor__summary"
+            aria-labelledby="repeat-summary-heading"
+            aria-live="polite">
             <tabler-icon
                 class="repeat-editor__summary-icon"
                 [icon]="icons.repeat"
                 [size]="20"
                 [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
             <div>
+                <h3 id="repeat-summary-heading">Schedule summary</h3>
                 <strong>{{ summary() }}</strong>
                 <span>{{ summaryDetails() }}</span>
                 @if (unfinishedSummary(); as policy) {
@@ -315,7 +342,7 @@
                     <span>{{ companion }}</span>
                 }
             </div>
-        </div>
+        </section>
         @if (error(); as message) {
             <p class="repeat-editor__error" role="alert">{{ message }}</p>
         }

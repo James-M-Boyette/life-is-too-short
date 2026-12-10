@@ -83,7 +83,19 @@
 }
 
 .series-management__state {
+    padding: 0.1rem 0.45rem;
+    border-radius: var(--radius-sm);
     text-transform: capitalize;
+}
+
+.series-management__state--active {
+    color: var(--color-action-primary);
+    background: var(--color-surface-panel);
+}
+
+.series-management__state--paused {
+    color: var(--color-text-secondary);
+    background: var(--color-surface-panel);
 }
 
 .series-management__menu-button {

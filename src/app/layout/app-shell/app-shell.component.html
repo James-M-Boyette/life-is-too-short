@@ -23,7 +23,7 @@
                             [icon]="icons.chevronsRight"
                             [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
                     </button>
-                    @for (destination of railDestinations; track destination.route) {
+                    @for (destination of railDestinations(); track destination.route) {
                         <a
                             class="navigation-control"
                             [routerLink]="destination.route"
@@ -85,6 +85,7 @@
                     [expandProjectRequest]="expandProjectRequest()"
                     [available]="mobile() ? navigationOpen() : !desktopCollapsed()"
                     [mobile]="mobile()"
+                    [recurrenceEnabled]="recurrenceManagementEnabled"
                     (editProject)="openEditProjectDialog($event)"
                     (deleteProject)="openDeleteProjectDialog($event)"
                     (navigated)="closeNavigation()"

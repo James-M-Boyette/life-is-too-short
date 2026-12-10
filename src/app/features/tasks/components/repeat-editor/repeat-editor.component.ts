@@ -14,6 +14,7 @@ import type {
 } from '@/features/tasks/recurrence/recurrence-date.model';
 import type { RecurringTaskConversionRule } from '@/features/tasks/recurrence/recurrence-conversion.model';
 import type { RecurringRuleVersion } from '@/features/tasks/recurrence/recurrence-read.model';
+import { findNextFixedOccurrence } from '@/features/tasks/recurrence/recurrence-date.util';
 import { formatLocalDate, parseLocalDate } from '@/shared/utils/date.util';
 
 const weekdays: readonly {
@@ -93,6 +94,7 @@ export class RepeatEditorComponent implements OnInit {
     protected readonly frequency = signal<RecurrenceFrequency>('day');
     protected readonly interval = signal(1);
     protected readonly selectedWeekdays = signal<readonly IsoWeekday[]>([]);
+    private readonly conversionStartBoundary = signal('');
     protected readonly field = signal<TaskDateField | null>(null);
     protected readonly startDate = signal('');
     protected readonly firstOccurrenceDate = signal('');
@@ -125,6 +127,8 @@ export class RepeatEditorComponent implements OnInit {
             ([value, label]) => ({
                 label: plural ? label + 's' : label,
                 value,
+                description:
+                    this.mode() === 'fixed' && value === 'week' ? 'Choose specific weekdays' : null,
             }),
         );
     });
@@ -306,7 +310,10 @@ export class RepeatEditorComponent implements OnInit {
         if (this.blocked() || !field) return;
         this.field.set(field);
         if (this.managementMode() === 'convert') {
-            this.startDate.set(this.task()?.[field] ?? this.today());
+            const boundary = this.task()?.[field] ?? this.today();
+            this.conversionStartBoundary.set(boundary);
+            this.startDate.set(boundary);
+            this.synchronizeConversionWeeklyStart();
         }
         this.ensureWeeklyDefault();
     }
@@ -314,6 +321,10 @@ export class RepeatEditorComponent implements OnInit {
     protected setMode(mode: 'fixed' | 'after_completion'): void {
         if (this.blocked()) return;
         this.mode.set(mode);
+        if (this.managementMode() === 'convert') {
+            if (mode === 'after_completion') this.startDate.set(this.conversionStartBoundary());
+            else this.synchronizeConversionWeeklyStart();
+        }
         this.ensureWeeklyDefault();
     }
 
@@ -323,10 +334,23 @@ export class RepeatEditorComponent implements OnInit {
         if (selected.has(day)) selected.delete(day);
         else selected.add(day);
         this.selectedWeekdays.set([...selected].sort((a, b) => a - b));
+        this.synchronizeConversionWeeklyStart();
     }
 
     protected changeStartDate(value: Date | null): void {
-        this.startDate.set(value instanceof Date ? (formatLocalDate(value) ?? '') : '');
+        const date = value instanceof Date ? (formatLocalDate(value) ?? '') : '';
+        this.startDate.set(date);
+        if (this.managementMode() !== 'convert') return;
+
+        this.conversionStartBoundary.set(date);
+        if (this.mode() === 'fixed' && this.frequency() === 'week' && isValidDate(date)) {
+            this.selectedWeekdays.set(
+                [...new Set([...this.selectedWeekdays(), isoWeekday(date)])].sort(
+                    (left, right) => left - right,
+                ),
+            );
+            this.synchronizeConversionWeeklyStart();
+        }
     }
 
     protected setCalendarOpen(open: boolean): void {
@@ -347,7 +371,24 @@ export class RepeatEditorComponent implements OnInit {
 
     protected changeFrequency(value: RecurrenceFrequency): void {
         this.frequency.set(value);
+        if (this.managementMode() === 'convert' && this.mode() === 'fixed') {
+            if (value === 'week') this.synchronizeConversionWeeklyStart();
+            else this.startDate.set(this.conversionStartBoundary());
+        }
         this.ensureWeeklyDefault();
+    }
+
+    protected changeInterval(value: number): void {
+        this.interval.set(value);
+        this.synchronizeConversionWeeklyStart();
+    }
+
+    protected chooseSpecificWeekdays(): void {
+        if (this.blocked()) return;
+        this.frequency.set('week');
+        this.interval.set(1);
+        this.selectedWeekdays.set([]);
+        this.synchronizeConversionWeeklyStart();
     }
 
     protected changeEndEnabled(enabled: boolean): void {
@@ -415,6 +456,7 @@ export class RepeatEditorComponent implements OnInit {
 
     private ensureWeeklyDefault(): void {
         if (
+            this.managementMode() !== 'convert' &&
             this.mode() === 'fixed' &&
             this.frequency() === 'week' &&
             this.selectedWeekdays().length === 0 &&
@@ -424,16 +466,56 @@ export class RepeatEditorComponent implements OnInit {
         }
     }
 
+    private synchronizeConversionWeeklyStart(): void {
+        if (
+            this.managementMode() !== 'convert' ||
+            this.mode() !== 'fixed' ||
+            this.frequency() !== 'week'
+        ) {
+            return;
+        }
+
+        const boundary = this.conversionStartBoundary();
+        if (!isValidDate(boundary) || this.selectedWeekdays().length === 0) {
+            this.startDate.set(boundary);
+            return;
+        }
+
+        try {
+            const first = findNextFixedOccurrence(
+                {
+                    mode: 'fixed',
+                    seriesId: 'repeat-editor-preview',
+                    ruleVersionId: 'repeat-editor-preview',
+                    dateField: this.field() ?? 'planned_date',
+                    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+                    anchorDate: boundary,
+                    frequency: 'week',
+                    interval: this.interval(),
+                    weekdays: this.selectedWeekdays(),
+                    unfinishedPolicy: this.unfinishedPolicy(),
+                },
+                boundary,
+                true,
+            );
+            this.startDate.set(first?.originalScheduledDate ?? boundary);
+        } catch {
+            this.startDate.set(boundary);
+        }
+    }
+
     private setInitialField(): void {
         const task = this.task();
         if (!task) {
             this.field.set(null);
             this.startDate.set(this.today());
+            this.conversionStartBoundary.set(this.today());
             return;
         }
         if (task.planned_date && task.due_date) {
             this.field.set(null);
             this.startDate.set(this.today());
+            this.conversionStartBoundary.set(this.today());
             return;
         }
         const field = task.planned_date
@@ -443,5 +525,6 @@ export class RepeatEditorComponent implements OnInit {
               : 'planned_date';
         this.field.set(field);
         this.startDate.set(task[field] ?? this.today());
+        this.conversionStartBoundary.set(task[field] ?? this.today());
     }
 }

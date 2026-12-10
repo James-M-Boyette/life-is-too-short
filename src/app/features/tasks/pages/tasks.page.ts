@@ -205,6 +205,8 @@ export class TasksPage {
             return 'Today';
         } else if (this.view() === 'upcoming') {
             return 'Upcoming';
+        } else if (this.view() === 'recurring') {
+            return 'Recurring Tasks';
         } else if (this.view() === 'project') {
             const projectId = this.projectId();
             const project = this.projectsStore.projects().find((p) => p.id === projectId);
@@ -707,6 +709,7 @@ export class TasksPage {
             const ownerId = this.auth.userId();
             const snapshot = this.tasksStore.recurrenceServerSnapshot();
             if (
+                this.view() !== 'recurring' ||
                 !this.recurrenceEnabled ||
                 !ownerId ||
                 !snapshot ||
