@@ -1,0 +1,120 @@
+{
+  "manifestVersion": 1,
+  "approvedMigrationFiles": [
+    {
+      "name": "20261008000000_baseline.sql",
+      "sha256": "4666482242077ff4609aef50e3a31736bd2289c26868f9676f137f024627af74"
+    },
+    {
+      "name": "20261008015654_add_delete_project_function.sql",
+      "sha256": "365c87c25dcfa0025aa0173bd6621354ca1765066b06f86a58eb6c2603751fb1"
+    },
+    {
+      "name": "20261024000602_add_task_dates.sql",
+      "sha256": "c8f840992d054324cf2cbd726a4e0427d8d3c13c575dbd70b65dc59045155c1e"
+    },
+    {
+      "name": "20261029010526_add_task_ordering.sql",
+      "sha256": "151117ff3bf5f10e878a7be5453df526a48c1ff0fb74e221f225944c20cdf94a"
+    },
+    {
+      "name": "20261109020000_enforce_project_hierarchy_integrity.sql",
+      "sha256": "bb873f034e2ba2465f407bcfce8752a8b7cabb3dbdd7355fda6cabdf1216f55b"
+    },
+    {
+      "name": "20261109040000_restrict_application_privileges.sql",
+      "sha256": "139a6e1e175a1d28eb94315c17f4b0d110b9dd2ce1cc09dde5455d3db584b2f6"
+    },
+    {
+      "name": "20261109050000_remove_raw_task_publication.sql",
+      "sha256": "26e4c8b1d7de7036eddc3c3ffb83befc58ed240cbfe35a87df573955f1bcc3cb"
+    },
+    {
+      "name": "20261202000000_add_task_completed_at.sql",
+      "sha256": "8852d9cc089f1996293d1f2e9da7f149d31b71f4b05d42ae5d809f944c638279"
+    },
+    {
+      "name": "20261203000000_add_recurring_task_schema.sql",
+      "sha256": "5d3951d01edbc32974f14393d5ac50199785e8204d47be6eca43d81bcc676b6e"
+    },
+    {
+      "name": "20261203010000_add_recurring_task_conversion.sql",
+      "sha256": "a0404c9e6f804a89b2ce54ded50920ee2354e0a9d21723bb0dbafefa9d8e76a6"
+    },
+    {
+      "name": "20261203020000_add_recurring_task_outcomes.sql",
+      "sha256": "b87768c6ddc710c3a4316c7b897ac4914b362d8ad5aab71027ffc587dc4fbff8"
+    },
+    {
+      "name": "20261203030000_add_recurring_task_rescheduling.sql",
+      "sha256": "1a9b76197b6d2d1c174b2b5ddf888ec817c0976fef47cea9b2ddd9f00377154b"
+    },
+    {
+      "name": "20261203040000_add_recurring_task_reconciliation.sql",
+      "sha256": "c94bbb92c6c2359b62590fadc4133b8dfc05705ced40e405809b58c82dc3f5b2"
+    },
+    {
+      "name": "20261203050000_add_recurring_series_state.sql",
+      "sha256": "56aa2c2e040af3b9e0520b9cf19877a44ca98a5fcbb444cb0d220407ba9afd9a"
+    },
+    {
+      "name": "20261203060000_add_fixed_recurring_rule_revision.sql",
+      "sha256": "5f0fce94b9f3e11059a5d07161db7f8675dcfd42f33fc9a37c54fcb300ff3fe0"
+    },
+    {
+      "name": "20261203070000_reconcile_closed_recurring_windows.sql",
+      "sha256": "3bd760ebc97237560fefb679533828c04d20288e1018b820fcfc6ae9e3ea0cc4"
+    },
+    {
+      "name": "20261203080000_add_fixed_recurring_series_resume.sql",
+      "sha256": "7e44f2d0eedc090bc9e4f57b8f612aff033711de99a15a7be2a13463e9e2ca1f"
+    },
+    {
+      "name": "20261203090000_add_completion_recurring_rule_revision.sql",
+      "sha256": "af7dc13962b662358b6f3d5997a852a82fd94435dbf9b1bf482015bf679d6737"
+    },
+    {
+      "name": "20261207000000_add_completion_recurring_series_resume.sql",
+      "sha256": "3226a0d417b8b7b000fdb62afb60261e385fb7fa343d17401ecfb906a85d2351"
+    },
+    {
+      "name": "20261207010000_add_recurring_working_set_read.sql",
+      "sha256": "9612ea8c138fd50dc6d7d330591443f87e3c33b09a5d1bd8cb7a92d1862820ee"
+    },
+    {
+      "name": "20261208000000_add_exact_recurring_occurrence_materialization.sql",
+      "sha256": "54b025c02ad31e93e1d1127d46ba657ec6283de691447b7e4f79abaf9588ea57"
+    }
+  ],
+  "preRecurrenceMigrationNames": [
+    "20261008000000_baseline.sql",
+    "20261008015654_add_delete_project_function.sql",
+    "20261024000602_add_task_dates.sql",
+    "20261029010526_add_task_ordering.sql",
+    "20261109020000_enforce_project_hierarchy_integrity.sql",
+    "20261109040000_restrict_application_privileges.sql",
+    "20261109050000_remove_raw_task_publication.sql",
+    "20261202000000_add_task_completed_at.sql"
+  ],
+  "recurrenceMigrationNames": [
+    "20261203000000_add_recurring_task_schema.sql",
+    "20261203010000_add_recurring_task_conversion.sql",
+    "20261203020000_add_recurring_task_outcomes.sql",
+    "20261203030000_add_recurring_task_rescheduling.sql",
+    "20261203040000_add_recurring_task_reconciliation.sql",
+    "20261203050000_add_recurring_series_state.sql",
+    "20261203060000_add_fixed_recurring_rule_revision.sql",
+    "20261203070000_reconcile_closed_recurring_windows.sql",
+    "20261203080000_add_fixed_recurring_series_resume.sql",
+    "20261203090000_add_completion_recurring_rule_revision.sql",
+    "20261207000000_add_completion_recurring_series_resume.sql",
+    "20261207010000_add_recurring_working_set_read.sql",
+    "20261208000000_add_exact_recurring_occurrence_materialization.sql"
+  ],
+  "excludedMigrationFiles": [
+    {
+      "name": "20261109060000_add_private_task_broadcast.sql",
+      "sha256": "5168a90d00978c67e6eba25927ec40ccddbcf5645bd3f401145c39b13ed7dfec"
+    }
+  ]
+}

@@ -1,144 +1,351 @@
 $ErrorActionPreference = 'Stop'
 
-$backupScript = Join-Path $PSScriptRoot 'backup-prod.ps1'
-$temporaryDirectory = Join-Path $env:TEMP "lits-backup-validation-$([guid]::NewGuid().ToString('N'))"
-$powershellPath = (Get-Process -Id $PID).Path
+$repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$temporaryRoot = Join-Path $env:TEMP "lits-backup-validation-$([guid]::NewGuid().ToString('N'))"
+$testRepository = Join-Path $temporaryRoot 'repository'
+$testScripts = Join-Path $testRepository 'scripts'
+$testMigrations = Join-Path $testRepository 'supabase\migrations'
+$testLinkDirectory = Join-Path $testRepository 'supabase\.temp'
+$syntheticOutputRoot = Join-Path $temporaryRoot 'backups'
+$expectedRef = 'aaaaaaaaaaaaaaaaaaaa'
 $checks = 0
 
-New-Item -ItemType Directory -Path $temporaryDirectory -ErrorAction Stop | Out-Null
-
-function Invoke-SyntheticDumpCheck([string]$Name, [string]$Dump, [bool]$ShouldPass) {
-    $dumpPath = Join-Path $temporaryDirectory "$Name.sql"
-    $stdoutPath = Join-Path $temporaryDirectory "$Name.stdout.log"
-    $stderrPath = Join-Path $temporaryDirectory "$Name.stderr.log"
-    Set-Content -LiteralPath $dumpPath -Value $Dump -Encoding UTF8
-    $arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -ValidateDumpPath "{1}"' -f $backupScript, $dumpPath
-    $process = Start-Process -FilePath $powershellPath -ArgumentList $arguments -Wait -PassThru -NoNewWindow `
-        -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
-    $exitCode = $process.ExitCode
-
-    if ($ShouldPass -and $exitCode -ne 0) {
-        throw "$Name should have passed but failed: $(Get-Content -Raw $stderrPath)"
+function Assert-That([bool]$Condition, [string]$Message) {
+    if (!$Condition) {
+        throw $Message
     }
-
-    if (!$ShouldPass -and $exitCode -eq 0) {
-        throw "$Name should have failed closed but passed."
-    }
-
-    $script:checks += 1
-    Write-Host "PASS: $Name"
 }
 
-function Invoke-SyntheticBackupVerification([string]$Name, [bool]$ShouldPass) {
-    $backupPath = Join-Path $temporaryDirectory $Name
-    New-Item -ItemType Directory -Path $backupPath -ErrorAction Stop | Out-Null
-    $dumpPath = Join-Path $backupPath 'application-data.sql'
-    $manifestPath = Join-Path $backupPath 'backup-manifest.json'
-    $fullDump = (($base | Where-Object { $_ -notlike '-- PostgreSQL database dump complete' }) + $recurrence + '-- PostgreSQL database dump complete') -join "`n"
-    Set-Content -LiteralPath $dumpPath -Value $fullDump -Encoding UTF8
-    $hash = (Get-FileHash -LiteralPath $dumpPath -Algorithm SHA256).Hash.ToLowerInvariant()
-    $manifest = [ordered]@{
-        manifestVersion = 1
-        status = 'complete_validated'
-        schemaCoverage = @{
-            mode = 'recurrence-enabled'
-            tables = @(
-                'public.projects', 'public.tasks', 'project_hierarchy_private.account_guards',
-                'public.recurring_series', 'public.recurring_rule_versions', 'recurrence_private.action_receipts',
-                'recurrence_private.completion_restart_origins', 'recurrence_private.generation_progress',
-                'recurrence_private.reconciliation_budgets', 'recurrence_private.reconciliation_turns'
-            )
-        }
-        databaseDump = @{ file = 'application-data.sql'; bytes = (Get-Item $dumpPath).Length; sha256 = $hash; postgresCompletionMarker = $true }
-    }
-    $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
-
-    if ($Name -eq 'checksum-mismatch') {
-        Add-Content -LiteralPath $dumpPath -Value '-- synthetic post-export change' -Encoding UTF8
-    }
-    elseif ($Name -eq 'failed-partial-backup') {
-        $manifest.status = 'failed_or_partial'
-        $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
-    }
-
-    $stdoutPath = Join-Path $temporaryDirectory "$Name.verify.stdout.log"
-    $stderrPath = Join-Path $temporaryDirectory "$Name.verify.stderr.log"
-    $arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -VerifyBackupDirectory "{1}"' -f $backupScript, $backupPath
-    $process = Start-Process -FilePath $powershellPath -ArgumentList $arguments -Wait -PassThru -NoNewWindow `
-        -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
-    if ($ShouldPass -and $process.ExitCode -ne 0) {
-        throw "$Name should verify but failed: $(Get-Content -Raw $stderrPath)"
-    }
-    if (!$ShouldPass -and $process.ExitCode -eq 0) {
-        throw "$Name should fail verification but passed."
-    }
-
-    $script:checks += 1
-    Write-Host "PASS: $Name"
-}
-
-try {
-    $base = @(
-        'COPY public.projects (id) FROM stdin;',
-        '\.',
-        'COPY public.tasks (id) FROM stdin;',
-        '\.',
-        'COPY project_hierarchy_private.account_guards (user_id) FROM stdin;',
-        '\.',
-        '-- PostgreSQL database dump complete'
-    )
-    $recurrence = @(
-        'COPY public.recurring_series (id) FROM stdin;', '\.',
-        'COPY public.recurring_rule_versions (id) FROM stdin;', '\.',
-        'COPY recurrence_private.action_receipts (request_id) FROM stdin;', '\.',
-        'COPY recurrence_private.completion_restart_origins (task_id) FROM stdin;', '\.',
-        'COPY recurrence_private.generation_progress (rule_id) FROM stdin;', '\.',
-        'COPY recurrence_private.reconciliation_budgets (transaction_id) FROM stdin;', '\.',
-        'COPY recurrence_private.reconciliation_turns (series_id) FROM stdin;', '\.'
-    )
-
-    Invoke-SyntheticDumpCheck 'empty-pre-recurrence-tables' ($base -join "`n") $true
-    Invoke-SyntheticDumpCheck 'empty-recurrence-tables' (($base + $recurrence) -join "`n") $true
-    Invoke-SyntheticDumpCheck 'partial-recurrence-schema' (($base + $recurrence[0..5]) -join "`n") $false
-    Invoke-SyntheticDumpCheck 'missing-required-table' (($base | Where-Object { $_ -notlike 'COPY public.tasks*' }) -join "`n") $false
-    Invoke-SyntheticDumpCheck 'unexpected-application-table' (($base + 'COPY public.unreviewed_table (id) FROM stdin;') -join "`n") $false
-    Invoke-SyntheticDumpCheck 'missing-completion-marker' (($base | Where-Object { $_ -notlike '-- PostgreSQL database dump complete' }) -join "`n") $false
-    Invoke-SyntheticBackupVerification 'valid-backup-manifest' $true
-    Invoke-SyntheticBackupVerification 'checksum-mismatch' $false
-    Invoke-SyntheticBackupVerification 'failed-partial-backup' $false
-
-    $fakeRoot = Join-Path $temporaryDirectory 'invalid-target-checkout'
-    $fakeScripts = Join-Path $fakeRoot 'scripts'
-    $fakeLinkDirectory = Join-Path $fakeRoot 'supabase\.temp'
-    $fakeBin = Join-Path $temporaryDirectory 'fake-bin'
-    New-Item -ItemType Directory -Path $fakeScripts, $fakeLinkDirectory, $fakeBin -Force | Out-Null
-    Copy-Item -LiteralPath $backupScript -Destination (Join-Path $fakeScripts 'backup-prod.ps1')
-    Set-Content -LiteralPath (Join-Path $fakeLinkDirectory 'project-ref') -Value 'bbbbbbbbbbbbbbbbbbbb' -Encoding ASCII
-    $cliMarker = Join-Path $temporaryDirectory 'pnpm-was-called.txt'
-    Set-Content -LiteralPath (Join-Path $fakeBin 'pnpm.cmd') -Value "@echo called>$cliMarker" -Encoding ASCII
-    $oldPath = $env:PATH
+function Assert-ManifestTamperingRejected([string]$Name, [string]$ManifestPath, [string]$DumpPath, [scriptblock]$Mutate) {
+    $original = [System.IO.File]::ReadAllText($ManifestPath)
+    $manifest = $original | ConvertFrom-Json
+    & $Mutate $manifest
+    [System.IO.File]::WriteAllText($ManifestPath, ($manifest | ConvertTo-Json -Depth 16), [System.Text.UTF8Encoding]::new($false))
+    $rejected = $false
     try {
-        $env:PATH = "$fakeBin;$oldPath"
-        $stdoutPath = Join-Path $temporaryDirectory 'invalid-target.stdout.log'
-        $stderrPath = Join-Path $temporaryDirectory 'invalid-target.stderr.log'
-        $arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -ExpectedProjectRef aaaaaaaaaaaaaaaaaaaa -BackupRoot "{1}"' -f `
-            (Join-Path $fakeScripts 'backup-prod.ps1'), (Join-Path $temporaryDirectory 'rejected-backups')
-        $process = Start-Process -FilePath $powershellPath -ArgumentList $arguments -Wait -PassThru -NoNewWindow `
-            -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
-        if ($process.ExitCode -eq 0 -or (Test-Path -LiteralPath $cliMarker)) {
-            throw 'A mismatched target must stop before invoking pnpm or creating a backup.'
-        }
+        [void](Assert-Manifest $ManifestPath $DumpPath $expectedRef 'recurrence-installed')
+    }
+    catch {
+        $rejected = $true
     }
     finally {
-        $env:PATH = $oldPath
+        [System.IO.File]::WriteAllText($ManifestPath, $original, [System.Text.UTF8Encoding]::new($false))
     }
-    $checks += 1
-    Write-Host 'PASS: mismatched linked target stops before CLI invocation'
+    Assert-That $rejected "$Name was accepted by manifest verification."
+    $script:checks += 1
+    Write-Host "PASS: manifest verification rejects $Name"
+}
 
-    Write-Host "Synthetic backup coverage checks passed: $checks"
+function Complete-TestDump([string]$Mode, [string]$Data = '') {
+    $tables = @(
+        'public.projects', 'public.tasks', 'project_hierarchy_private.account_guards'
+    )
+    if ($Mode -ceq 'recurrence-installed') {
+        $tables += @(
+            'public.recurring_series', 'public.recurring_rule_versions',
+            'recurrence_private.action_receipts', 'recurrence_private.completion_restart_origins',
+            'recurrence_private.generation_progress', 'recurrence_private.reconciliation_budgets',
+            'recurrence_private.reconciliation_turns'
+        )
+    }
+
+    $lines = @(
+        '-- PostgreSQL database dump',
+        '-- Dumped by pg_dump version 17.11',
+        'SET statement_timeout = 0;',
+        "SELECT pg_catalog.set_config('search_path', '', false);",
+        '\restrict synthetic-token'
+    )
+    foreach ($table in $tables) {
+        $lines += "COPY $table (id) FROM stdin;"
+        if ($Data -and $table -ceq 'public.tasks') {
+            $lines += $Data
+        }
+        $lines += '\.'
+    }
+    $lines += '-- PostgreSQL database dump complete'
+    $lines += '\unrestrict synthetic-token'
+    return $lines -join "`n"
+}
+
+function Invoke-ExpectedDumpCheck([string]$Name, [string]$Mode, [string]$Dump, [bool]$ShouldPass) {
+    $path = Join-Path $temporaryRoot "$Name.sql"
+    [System.IO.File]::WriteAllText($path, $Dump, [System.Text.UTF8Encoding]::new($false))
+    $succeeded = $true
+    try {
+        $null = Get-DataDumpCoverage $path $Mode
+    }
+    catch {
+        $succeeded = $false
+    }
+    Assert-That ($succeeded -eq $ShouldPass) "$Name expected pass=$ShouldPass, actual pass=$succeeded."
+    $script:checks += 1
+    Write-Host "PASS: $Name"
+}
+
+function New-MigrationListOutput([string]$Mode) {
+    $migrationManifest = Get-ApprovedMigrationManifest
+    $localNames = @($migrationManifest.approved | ForEach-Object { $_.name }) + @($migrationManifest.excluded | ForEach-Object { $_.name })
+    $installedNames = if ($Mode -ceq 'pre-recurrence') { @($migrationManifest.pre) } else { @($migrationManifest.pre + $migrationManifest.recurrence) }
+    $installedIds = @($installedNames | ForEach-Object { $_.Substring(0, 14) })
+    $lines = @(
+        'LOCAL           |     REMOTE      | TIME (UTC)',
+        '----------------|-----------------|----------------------'
+    )
+    foreach ($name in $localNames) {
+        $id = $name.Substring(0, 14)
+        if ($id -in $installedIds) {
+            $lines += " $id | $id | 2026-12-10 12:00:00"
+        }
+        else {
+            $lines += " $id |                | 2026-12-10 12:00:00"
+        }
+    }
+    return $lines -join "`n"
+}
+
+function Reset-FakeCli([string]$Mode = 'recurrence-installed') {
+    $script:fakeMode = $Mode
+    $script:fakeDumpBehavior = 'success'
+    $script:fakeCliVersion = '2.120.0'
+    $script:fakePnpmVersion = '9.15.9'
+    $script:fakeMigrationReads = 0
+    $script:fakeCallRecords = [System.Collections.Generic.List[object]]::new()
+    $script:fakeLinkChange = 'none'
+    $script:fakePublishFailure = $false
+    $script:fakeConfirmation = $expectedRef
+    $script:fakeRoot = $testRepository
+}
+
+function Invoke-BackupTest([string]$Mode, [string]$OutputRoot = $syntheticOutputRoot) {
+    $current = Get-Location
+    try {
+        Push-Location $temporaryRoot
+        Invoke-BackupExport $expectedRef $Mode $OutputRoot
+    }
+    finally {
+        Pop-Location
+    }
+    Assert-That ((Get-Location).Path -ceq $current.Path) 'Caller working directory was not restored.'
+}
+
+New-Item -ItemType Directory -Path $testScripts, $testMigrations, $testLinkDirectory, $syntheticOutputRoot -Force | Out-Null
+
+try {
+    foreach ($file in @('backup-prod.ps1', 'backup-migration-manifest.json', 'recurring-tasks-local-acceptance.mjs')) {
+        Copy-Item -LiteralPath (Join-Path $repositoryRoot "scripts\$file") -Destination $testScripts
+    }
+    foreach ($file in @('package.json', 'pnpm-lock.yaml')) {
+        Copy-Item -LiteralPath (Join-Path $repositoryRoot $file) -Destination $testRepository
+    }
+    Get-ChildItem -LiteralPath (Join-Path $repositoryRoot 'supabase\migrations') -Filter '*.sql' -File |
+        Copy-Item -Destination $testMigrations
+    Set-Content -LiteralPath (Join-Path $testLinkDirectory 'project-ref') -Value $expectedRef -Encoding ASCII
+
+    & git -C $testRepository init --quiet
+    & git -C $testRepository config user.email 'backup-test@example.invalid'
+    & git -C $testRepository config user.name 'Synthetic Backup Test'
+    & git -C $testRepository add -- package.json pnpm-lock.yaml scripts supabase/migrations
+    & git -C $testRepository commit --quiet -m 'synthetic source checkout'
+    Assert-That ($LASTEXITCODE -eq 0) 'Failed to create the isolated synthetic source commit.'
+
+    . (Join-Path $testScripts 'backup-prod.ps1') -ExpectedProjectRef $expectedRef -ExpectedSchemaMode 'recurrence-installed' -VerifyBackupDirectory (Join-Path $syntheticOutputRoot 'not-used')
+
+    function Confirm-ExpectedProjectRef([string]$ExpectedRef) {
+        if ($ExpectedRef -cne $script:fakeConfirmation) {
+            throw 'Synthetic target confirmation mismatch.'
+        }
+        $script:confirmationObserved = $ExpectedRef
+    }
+
+    function pnpm {
+        $Arguments = @($args | ForEach-Object { [string]$_ })
+        $record = [pscustomobject]@{ arguments = @($Arguments); location = (Get-Location).Path }
+        $script:fakeCallRecords.Add($record)
+
+        if ($Arguments.Count -eq 1 -and $Arguments[0] -ceq '--version') {
+            $global:LASTEXITCODE = 0
+            return $script:fakePnpmVersion
+        }
+        if (($Arguments -join ' ') -ceq 'exec supabase --version') {
+            $global:LASTEXITCODE = 0
+            return $script:fakeCliVersion
+        }
+        if (($Arguments -join ' ') -match '^exec supabase migration list --linked') {
+            $script:fakeMigrationReads += 1
+            if ($script:fakeLinkChange -ceq 'before-dump' -and $script:fakeMigrationReads -eq 1) {
+                Set-Content -LiteralPath (Join-Path $testLinkDirectory 'project-ref') -Value 'bbbbbbbbbbbbbbbbbbbb' -Encoding ASCII
+            }
+            $mode = $script:fakeMode
+            if ($script:fakeLinkChange -ceq 'baseline-changed' -and $script:fakeMigrationReads -gt 1) {
+                $mode = 'pre-recurrence'
+            }
+            $global:LASTEXITCODE = 0
+            return New-MigrationListOutput $mode
+        }
+        if (($Arguments -join ' ') -match '^exec supabase db dump ') {
+            if ($script:fakeDumpBehavior -ceq 'failure') {
+                throw 'Synthetic CLI export failure.'
+            }
+            $fileIndex = [Array]::IndexOf($Arguments, '--file')
+            $dumpPath = $Arguments[$fileIndex + 1]
+            $dumpMode = if ($script:fakeMode -ceq 'pre-recurrence' -or $script:fakeDumpBehavior -ceq 'missing-recurrence') { 'pre-recurrence' } else { 'recurrence-installed' }
+            $dumpText = Complete-TestDump $dumpMode
+            if ($script:fakeDumpBehavior -ceq 'unterminated-copy') {
+                $dumpText = $dumpText.Replace("\.`n-- PostgreSQL database dump complete", "-- PostgreSQL database dump complete")
+            }
+            [System.IO.File]::WriteAllText($dumpPath, $dumpText, [System.Text.UTF8Encoding]::new($false))
+            if ($script:fakeLinkChange -ceq 'after-dump') {
+                Set-Content -LiteralPath (Join-Path $testLinkDirectory 'project-ref') -Value 'bbbbbbbbbbbbbbbbbbbb' -Encoding ASCII
+            }
+            $global:LASTEXITCODE = 0
+            return 'synthetic export completed'
+        }
+
+        throw "Unexpected pnpm invocation: $($Arguments -join ' ')"
+    }
+
+    function Publish-BackupDirectory([string]$PartialDirectory, [string]$CompletedDirectory) {
+        if ($script:fakePublishFailure) {
+            throw 'Synthetic publication failure.'
+        }
+        Move-Item -LiteralPath $PartialDirectory -Destination $CompletedDirectory -ErrorAction Stop
+    }
+
+    $base = Complete-TestDump 'pre-recurrence'
+    $recurrence = Complete-TestDump 'recurrence-installed'
+    Invoke-ExpectedDumpCheck 'empty-pre-recurrence' 'pre-recurrence' $base $true
+    Invoke-ExpectedDumpCheck 'supported-supabase-replica-preamble' 'pre-recurrence' ("SET session_replication_role = replica;`n`n--`n" + $base) $true
+    Invoke-ExpectedDumpCheck 'supported-session-reset-footer' 'pre-recurrence' ($base.Replace('\unrestrict synthetic-token', "RESET ALL;`n\unrestrict synthetic-token")) $true
+    Invoke-ExpectedDumpCheck 'empty-recurrence' 'recurrence-installed' $recurrence $true
+    Invoke-ExpectedDumpCheck 'legacy-fail-open-all-recurrence-missing' 'recurrence-installed' $base $false
+    $partialRecurrence = (Complete-TestDump 'recurrence-installed').Replace("COPY recurrence_private.reconciliation_turns (id) FROM stdin;`n\.`n", '')
+    Invoke-ExpectedDumpCheck 'partial-recurrence' 'recurrence-installed' $partialRecurrence $false
+    Invoke-ExpectedDumpCheck 'unexpected-table' 'pre-recurrence' ($base.Replace('-- PostgreSQL database dump complete', "COPY public.unreviewed (id) FROM stdin;`n\.`n-- PostgreSQL database dump complete")) $false
+    Invoke-ExpectedDumpCheck 'duplicate-copy' 'pre-recurrence' ($base.Replace('-- PostgreSQL database dump complete', "COPY public.tasks (id) FROM stdin;`n\.`n-- PostgreSQL database dump complete")) $false
+    Invoke-ExpectedDumpCheck 'unterminated-copy' 'pre-recurrence' ($base.Replace("\.`n-- PostgreSQL database dump complete", '-- PostgreSQL database dump complete')) $false
+    Invoke-ExpectedDumpCheck 'marker-before-sections' 'pre-recurrence' ($base.Replace('COPY public.projects', "-- PostgreSQL database dump complete`nCOPY public.projects").Replace("`n-- PostgreSQL database dump complete`n\unrestrict", "`n\unrestrict")) $false
+    Invoke-ExpectedDumpCheck 'duplicate-marker' 'pre-recurrence' ($base.Replace('\unrestrict synthetic-token', "-- PostgreSQL database dump complete`n\unrestrict synthetic-token")) $false
+    Invoke-ExpectedDumpCheck 'data-is-not-parsed-as-sql' 'pre-recurrence' (Complete-TestDump 'pre-recurrence' "-- PostgreSQL database dump complete`nCOPY public.tasks (id) FROM stdin;") $true
+    Invoke-ExpectedDumpCheck 'unsupported-header' 'pre-recurrence' ($base.Replace('-- PostgreSQL database dump', '-- unsupported dump')) $false
+    Invoke-ExpectedDumpCheck 'unsupported-supabase-preamble' 'pre-recurrence' ("SET session_replication_role = replica;`nSET statement_timeout = 0;`n" + $base) $false
+    Invoke-ExpectedDumpCheck 'unexpected-content-after-footer' 'pre-recurrence' ($base.Replace('\unrestrict synthetic-token', "INSERT INTO public.tasks VALUES (1);`n\unrestrict synthetic-token")) $false
+
+    $sentinelDirectory = Join-Path $syntheticOutputRoot 'app-data-existing'
+    New-Item -ItemType Directory -Path $sentinelDirectory | Out-Null
+    $sentinelPath = Join-Path $sentinelDirectory 'sentinel.txt'
+    Set-Content -LiteralPath $sentinelPath -Value 'previous completed artifact' -Encoding ASCII
+    $sentinelHash = (Get-FileHash -LiteralPath $sentinelPath -Algorithm SHA256).Hash
+
+    Reset-FakeCli
+    $script:confirmationObserved = $null
+    Invoke-BackupTest 'recurrence-installed'
+    $completed = @(Get-ChildItem -LiteralPath $syntheticOutputRoot -Directory | Where-Object { $_.Name -like 'app-data-*' -and $_.Name -ne 'app-data-existing' })
+    Assert-That ($completed.Count -eq 1) 'Successful export did not publish exactly one new uniquely named backup.'
+    Assert-That ($script:confirmationObserved -ceq $expectedRef) 'Interactive target confirmation boundary was not exercised.'
+    Assert-That ((Get-FileHash -LiteralPath $sentinelPath -Algorithm SHA256).Hash -ceq $sentinelHash) 'A prior backup artifact changed.'
+    Assert-That (($script:fakeCallRecords | Where-Object { $_.location -cne $testRepository }).Count -eq 0) 'CLI was not invoked from the exact synthetic repository root.'
+    $dumpCall = $script:fakeCallRecords | Where-Object { ($_.arguments -join ' ') -match 'supabase db dump' } | Select-Object -First 1
+    Assert-That (($dumpCall.arguments -contains '--linked') -and ($dumpCall.arguments -contains '--use-copy') -and ($dumpCall.arguments -contains '--schema')) 'Export CLI arguments differ from the reviewed command.'
+    $manifestPath = Join-Path $completed[0].FullName 'backup-manifest.json'
+    $dumpPath = Join-Path $completed[0].FullName 'application-data.sql'
+    $publishedManifest = Assert-Manifest $manifestPath $dumpPath $expectedRef 'recurrence-installed'
+    Assert-That ($publishedManifest.source.targetMigrationBaseline.pendingApprovedMigrationNames.Count -eq 0) 'Recurring migration provenance is incomplete.'
+    Assert-That ($publishedManifest.schemaCoverage.expectedMode -ceq 'recurrence-installed') 'Expected schema mode was not stored.'
+    Assert-ManifestTamperingRejected 'incorrect COPY section count' $manifestPath $dumpPath { param($manifest) $manifest.schemaCoverage.copySectionCount = 9 }
+    Assert-ManifestTamperingRejected 'omitted empty-table coverage declaration' $manifestPath $dumpPath { param($manifest) $manifest.schemaCoverage.emptyTablesIncluded = $false }
+    Assert-ManifestTamperingRejected 'changed deferred-migration hash' $manifestPath $dumpPath { param($manifest) $manifest.source.excludedMigrations[0].sha256 = 'f' * 64 }
+    $script:checks += 1
+    Write-Host 'PASS: full recurrence export orchestration, provenance, manifest, cwd restoration, and no-overwrite'
+
+    Reset-FakeCli 'pre-recurrence'
+    Invoke-BackupTest 'pre-recurrence' (Join-Path $temporaryRoot 'pre-backups')
+    $preBackup = Get-ChildItem -LiteralPath (Join-Path $temporaryRoot 'pre-backups') -Directory | Select-Object -First 1
+    $preManifest = Get-Content -LiteralPath (Join-Path $preBackup.FullName 'backup-manifest.json') -Raw | ConvertFrom-Json
+    Assert-That ($preManifest.source.targetMigrationBaseline.installedMigrationNames.Count -eq 8) 'Pre-recurrence baseline was mislabeled as recurrence-installed.'
+    Assert-That ($preManifest.source.targetMigrationBaseline.pendingApprovedMigrationNames.Count -eq 13) 'Pending recurrence migrations are missing from the pre-recurrence manifest.'
+    $script:checks += 1
+    Write-Host 'PASS: predecessor-only expected mode records eight installed and thirteen pending migrations'
+
+    Reset-FakeCli
+    $script:fakeCliVersion = '9.9.9'
+    $failed = $false
+    try { Invoke-BackupTest 'recurrence-installed' (Join-Path $temporaryRoot 'cli-version-mismatch') } catch { $failed = $true }
+    Assert-That ($failed -and !(Test-Path -LiteralPath (Join-Path $temporaryRoot 'cli-version-mismatch'))) 'CLI version mismatch must fail before creating a partial artifact.'
+    $script:checks += 1
+    Write-Host 'PASS: mismatched CLI version stops before export staging'
+
+    $failureCases = @(
+        @{ name = 'export-failure'; configure = { $script:fakeDumpBehavior = 'failure' } },
+        @{ name = 'unexpected-incomplete-dump'; configure = { $script:fakeDumpBehavior = 'missing-recurrence' } },
+        @{ name = 'unterminated-export'; configure = { $script:fakeDumpBehavior = 'unterminated-copy' } },
+        @{ name = 'publication-failure'; configure = { $script:fakePublishFailure = $true } }
+    )
+    foreach ($case in $failureCases) {
+        Reset-FakeCli
+        & $case.configure
+        $caseRoot = Join-Path $temporaryRoot $case.name
+        $failed = $false
+        try { Invoke-BackupTest 'recurrence-installed' $caseRoot } catch { $failed = $true }
+        Assert-That $failed "$($case.name) should fail closed."
+        $partial = @(Get-ChildItem -LiteralPath $caseRoot -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '.partial-*' })
+        Assert-That ($partial.Count -eq 1 -and (Test-Path -LiteralPath (Join-Path $partial[0].FullName 'backup-manifest.failed.json'))) "$($case.name) did not preserve an explicit failed/partial artifact."
+        $verificationFailed = $false
+        try { Assert-Manifest (Join-Path $partial[0].FullName 'backup-manifest.failed.json') (Join-Path $partial[0].FullName 'application-data.sql') $expectedRef 'recurrence-installed' } catch { $verificationFailed = $true }
+        Assert-That $verificationFailed 'A failed/partial artifact was accepted as complete.'
+        $script:checks += 1
+        Write-Host "PASS: $($case.name) remains non-restorable"
+    }
+
+    foreach ($change in @('before-dump', 'after-dump', 'baseline-changed')) {
+        Reset-FakeCli
+        $script:fakeLinkChange = $change
+        $caseRoot = Join-Path $temporaryRoot "link-$change"
+        $failed = $false
+        try { Invoke-BackupTest 'recurrence-installed' $caseRoot } catch { $failed = $true }
+        Assert-That $failed "A $change target change should fail closed."
+        $script:checks += 1
+        Write-Host "PASS: $change target/migration baseline change detected"
+        Set-Content -LiteralPath (Join-Path $testLinkDirectory 'project-ref') -Value $expectedRef -Encoding ASCII
+    }
+
+    Reset-FakeCli
+    $script:fakeConfirmation = 'bbbbbbbbbbbbbbbbbbbb'
+    $failed = $false
+    try { Invoke-BackupTest 'recurrence-installed' (Join-Path $temporaryRoot 'wrong-confirmation') } catch { $failed = $true }
+    Assert-That ($failed -and $script:fakeCallRecords.Count -eq 0) 'Wrong confirmation must stop before any CLI invocation.'
+    $script:checks += 1
+    Write-Host 'PASS: rejected confirmation prevents CLI calls'
+
+    Set-Content -LiteralPath (Join-Path $testLinkDirectory 'project-ref') -Value 'bbbbbbbbbbbbbbbbbbbb' -Encoding ASCII
+    Reset-FakeCli
+    $failed = $false
+    try { Invoke-BackupTest 'recurrence-installed' (Join-Path $temporaryRoot 'wrong-linked-target') } catch { $failed = $true }
+    Assert-That ($failed -and $script:fakeCallRecords.Count -eq 0) 'Mismatched linked target must stop before CLI invocation.'
+    $script:checks += 1
+    Write-Host 'PASS: mismatched target prevents CLI calls'
+    Set-Content -LiteralPath (Join-Path $testLinkDirectory 'project-ref') -Value $expectedRef -Encoding ASCII
+
+    $dirtyMigration = Join-Path $testMigrations '20261008000000_baseline.sql'
+    Add-Content -LiteralPath $dirtyMigration -Value '-- synthetic dirty source'
+    $failed = $false
+    try { $null = Get-ApprovedMigrationManifest } catch { $failed = $true }
+    Assert-That $failed 'Modified approved migration source should fail hash verification.'
+    $script:checks += 1
+    Write-Host 'PASS: migration source provenance is pinned to reviewed hashes'
+
+    $backupSource = Join-Path $testScripts 'backup-prod.ps1'
+    Add-Content -LiteralPath $backupSource -Value '# synthetic source modification'
+    $failed = $false
+    try { $null = Get-SourceProvenance (Get-ApprovedMigrationManifest) } catch { $failed = $true }
+    Assert-That $failed 'Relevant backup-tool working-tree changes should be rejected.'
+    $script:checks += 1
+    Write-Host 'PASS: dirty relevant working tree is rejected'
+
+    Write-Host "Synthetic backup validation and orchestration checks passed: $checks"
 }
 finally {
-    if (Test-Path -LiteralPath $temporaryDirectory) {
-        Remove-Item -LiteralPath $temporaryDirectory -Recurse -Force
+    if (Test-Path -LiteralPath $temporaryRoot) {
+        Remove-Item -LiteralPath $temporaryRoot -Recurse -Force
     }
 }
