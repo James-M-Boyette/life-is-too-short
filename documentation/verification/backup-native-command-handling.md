@@ -45,13 +45,31 @@ The existing partial/failed artifact and non-overwrite checks remain included in
 
 | Check | Result | Notes |
 | --- | --- | --- |
-| Windows PowerShell 5.1 native-process suite | **Passed** | 40 checks; stderr never appears in parsed stdout; nonzero and missing-command cases fail closed. |
+| Windows PowerShell 5.1 native-process suite | **Passed** | 40 checks; stderr never appears in parsed stdout; nonzero and missing-command cases fail closed. Re-run after the recurrence test correction: 40/40. |
 | Existing backup validation and publication protections | **Passed** | 33 existing cases retained and passed. |
 | Pinned Supabase CLI version through corrected PowerShell boundary | **Passed** | `supabase.exe --version` returned `2.120.0` with a disposable local CLI profile and no database/network request. |
 | Actual Supabase CLI dump through the corrected PowerShell boundary | **Blocked** | The local Docker Linux-engine named pipe was absent before the harness could create its isolated network. No container, network, or database call was made. No Docker restart was attempted. The earlier direct CLI acceptance from PR #147 is not equivalent evidence for this new PowerShell boundary. |
 | Hosted backup, credentials, migrations, grants, Cron, or activation | **Not run by design** | This correction does not authorize production access or retry the owner's backup. |
 
-No Angular tests were run because application code is unchanged. The Windows CI job will provide clean-checkout automated verification for the native process regressions.
+## PR #148 recurrence date-test follow-up
+
+GitHub Actions run `48707829732` passed all 40 Windows backup workflow checks. Its Angular Verify job reported 875 passing tests, three failures, and three existing skips. The failures were two TasksPage management actions and a fixed-rule Repeat Editor action, each supplying December 10, 2026 while managed eligibility was computed from the real current date.
+
+The diagnosis was reproduced locally on December 11. Before correction, the Repeat Editor suite had two failures (including the Los Angeles timezone case after local midnight), and the TasksPage suite had both reported failures. `eligibleToday` intentionally reads the current instant in the managed rule timezone; production date validation was correct. The failure was date-dependent fixture design, not an application defect.
+
+The tests now set Vitest's system clock before their first fixture change-detection/component initialization and restore real timers in `afterEach`. The affected management tests use explicit December 9, 10, or 11 clocks according to the behavior they test. A new regression confirms that a December 10 occurrence remains rejected when the UTC managed-rule date is December 11. The Los Angeles management test freezes at `2026-12-11T00:30:00Z`, when UTC is December 11 but Los Angeles is still December 10, and verifies the date remains eligible. No recurrence business logic changed.
+
+| Follow-up check | Result | Notes |
+| --- | --- | --- |
+| Repeat Editor suite | **Passed** | 20/20 under UTC and 20/20 under America/New_York. Includes a genuine past-date rejection and the UTC/Los Angeles midnight boundary. |
+| TasksPage suite | **Passed** | 105/105 under UTC and 105/105 under America/New_York. |
+| Full Angular suite | **Passed** | 879 passed, three existing skips, zero failures. |
+| Formatting | **Passed** | Repository-wide Prettier check. |
+| Production build | **Passed with existing warnings** | No budget changes; warnings remain for `task-row`, `app-sidebar`, and `repeat-editor` component styles. |
+| Windows PowerShell backup validation/orchestration | **Passed** | 40/40, including all 33 existing safeguards. |
+| Docker availability / CLI database-dump boundary | **Blocked** | `docker info` could not connect to `npipe:////./pipe/dockerDesktopLinuxEngine`; no dump retry was attempted. Docker, firewall, and antivirus settings were untouched. |
+
+This checkout had no active NVM-managed Node version (`nvm list` reported none installed), so Angular and Prettier commands were run through the available bundled Node 24 runtime and repository-local CLI entry points. No runtime installation or global configuration change was made. The Windows PowerShell suite used `powershell.exe` directly.
 
 ## Remaining limitation
 

@@ -1,5 +1,5 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { vi } from 'vitest';
+import { afterEach, vi } from 'vitest';
 
 import { DatePicker } from 'primeng/datepicker';
 import { Select } from 'primeng/select';
@@ -28,6 +28,8 @@ const task = (overrides: Partial<Task> = {}): Task => ({
 
 describe('RepeatEditorComponent', () => {
     let fixture: ComponentFixture<RepeatEditorComponent>;
+
+    afterEach(() => vi.useRealTimers());
 
     beforeEach(async () => {
         Object.defineProperty(window, 'matchMedia', {
@@ -452,6 +454,8 @@ describe('RepeatEditorComponent', () => {
     });
 
     it('revises a fixed weekly rule without confusing its calendar anchor with the first occurrence', () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date('2026-12-10T12:00:00.000Z'));
         fixture = TestBed.createComponent(RepeatEditorComponent);
         fixture.componentRef.setInput('task', task());
         fixture.componentRef.setInput('today', '2026-12-09');
@@ -507,6 +511,9 @@ describe('RepeatEditorComponent', () => {
     });
 
     it('preserves the managed rule timezone and calendar anchor when changing Planned or Due', () => {
+        // It is Dec 10 in the managed Los Angeles timezone, though UTC has crossed midnight.
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date('2026-12-11T00:30:00.000Z'));
         fixture = TestBed.createComponent(RepeatEditorComponent);
         fixture.componentRef.setInput('task', task({ due_date: '2026-12-12' }));
         fixture.componentRef.setInput('today', '2026-12-09');
@@ -553,6 +560,8 @@ describe('RepeatEditorComponent', () => {
     });
 
     it('rejects a first future occurrence after its selected inclusive end date', () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date('2026-12-09T12:00:00.000Z'));
         fixture = TestBed.createComponent(RepeatEditorComponent);
         fixture.componentRef.setInput('task', task());
         fixture.componentRef.setInput('today', '2026-12-09');
@@ -586,6 +595,8 @@ describe('RepeatEditorComponent', () => {
     });
 
     it('does not offer headless restart when the series names an invalid advancing head', () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date('2026-12-09T12:00:00.000Z'));
         fixture = TestBed.createComponent(RepeatEditorComponent);
         fixture.componentRef.setInput('task', task());
         fixture.componentRef.setInput('today', '2026-12-09');
@@ -618,5 +629,38 @@ describe('RepeatEditorComponent', () => {
         expect(dialog().textContent).toContain(
             'The designated completion occurrence is missing or no longer eligible',
         );
+    });
+
+    it('rejects a genuinely past first occurrence in the managed rule timezone', () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date('2026-12-11T12:00:00.000Z'));
+        fixture = TestBed.createComponent(RepeatEditorComponent);
+        fixture.componentRef.setInput('task', task());
+        fixture.componentRef.setInput('today', '2026-12-11');
+        fixture.componentRef.setInput('managementMode', 'revise');
+        fixture.componentRef.setInput('initialRule', {
+            id: 'rule-1',
+            user_id: 'user-1',
+            series_id: 'series-1',
+            mode: 'fixed',
+            version_no: 1,
+            definition_version: 1,
+            frequency: 'week',
+            interval: 1,
+            weekdays: [4],
+            anchor_date: '2026-12-07',
+            end_date: null,
+            date_field: 'planned_date',
+            timezone: 'UTC',
+            unfinished_policy: 'replace',
+            calendar_policy: 'clamp',
+            generation_from: '2026-12-10',
+            generation_until: null,
+            created_at: '',
+        });
+        fixture.detectChanges();
+        setDate('repeat-first-occurrence', '2026-12-10');
+
+        expect(button('Save future rule').disabled).toBe(true);
     });
 });
