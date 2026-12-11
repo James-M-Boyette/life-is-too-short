@@ -1,12 +1,12 @@
 {
   "cli_version": "2.120.0",
   "target": "synthetic local PostgreSQL only",
-  "actual_cli_db_dump": "passed against synthetic internal-network PostgreSQL",
+  "actual_cli_db_dump": "passed through Windows PowerShell 5.1 Invoke-BackupCli against synthetic internal-network PostgreSQL",
   "application_copy_sections": 10,
   "dump_bytes": 4369,
   "container_isolation": {
     "network_internal": true,
-    "network_mode": "fe50309ed72bb3e68c2c190a79447bf8f24dbfa251e60071a6898247fe716bd7",
+    "network_mode": "25f0462b7562b3ae128b107a736bd0a553ef64b3682d0a5b41aa830e9a6d778f",
     "container_exposed_ports_without_host_bindings": {
       "5432/tcp": null
     },

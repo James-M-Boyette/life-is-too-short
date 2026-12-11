@@ -98,8 +98,9 @@ def main():
             ('recurrence_private', 'reconciliation_turns'),
         }
         with tempfile.TemporaryDirectory(prefix='lits-supabase-cli-') as temp:
-            isolated_env = os.environ.copy()
+            isolated_env = {key: value for key, value in os.environ.items() if not key.upper().startswith('SUPABASE_')}
             isolated_env.update({'USERPROFILE': temp, 'APPDATA': str(pathlib.Path(temp) / 'AppData'), 'LOCALAPPDATA': str(pathlib.Path(temp) / 'LocalAppData')})
+            isolated_env['SUPABASE_TELEMETRY_DISABLED'] = 'true'
             dump_path = pathlib.Path(temp) / 'application-data.sql'
             seed_dump_path = pathlib.Path(temp) / 'validator-seed.sql'
             version_path = pathlib.Path(temp) / 'cli-version.txt'
