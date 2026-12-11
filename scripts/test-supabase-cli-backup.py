@@ -90,28 +90,47 @@ def main():
         cli = ROOT / 'node_modules/.pnpm/@supabase+cli-windows-x64@2.120.0/node_modules/@supabase/cli-windows-x64/bin/supabase.exe'
         if not cli.exists():
             raise RuntimeError('Pinned Windows Supabase CLI binary is unavailable in node_modules')
+        expected = {
+            ('public', 'projects'), ('public', 'tasks'), ('project_hierarchy_private', 'account_guards'),
+            ('public', 'recurring_series'), ('public', 'recurring_rule_versions'),
+            ('recurrence_private', 'action_receipts'), ('recurrence_private', 'completion_restart_origins'),
+            ('recurrence_private', 'generation_progress'), ('recurrence_private', 'reconciliation_budgets'),
+            ('recurrence_private', 'reconciliation_turns'),
+        }
         with tempfile.TemporaryDirectory(prefix='lits-supabase-cli-') as temp:
             isolated_env = os.environ.copy()
             isolated_env.update({'USERPROFILE': temp, 'APPDATA': str(pathlib.Path(temp) / 'AppData'), 'LOCALAPPDATA': str(pathlib.Path(temp) / 'LocalAppData')})
-            version = run([str(cli), '--version'], env=isolated_env).stdout.strip()
-            if version != '2.120.0':
-                raise RuntimeError('Installed CLI binary differs from the pinned 2.120.0 version')
             dump_path = pathlib.Path(temp) / 'application-data.sql'
+            seed_dump_path = pathlib.Path(temp) / 'validator-seed.sql'
+            version_path = pathlib.Path(temp) / 'cli-version.txt'
             db_url = f'postgresql://postgres:synthetic-only@{container}:5432/hierarchy'
-            cli_call = [str(cli), 'db', 'dump', '--db-url', db_url, '--data-only',
-                        '--schema', 'public,project_hierarchy_private,recurrence_private',
-                        '--use-copy', '--file', str(dump_path), '--network-id', network_id,
-                        '--workdir', str(ROOT)]
-            run(cli_call, env=isolated_env, timeout=150)
+            seed_lines = ['-- PostgreSQL database dump']
+            for schema, table in sorted(expected):
+                seed_lines.extend([f'COPY {schema}.{table} (id) FROM stdin;', r'\.'])
+            seed_lines.extend(['-- PostgreSQL database dump complete', r'\unrestrict synthetic-token'])
+            seed_dump_path.write_text('\n'.join(seed_lines) + '\n', encoding='utf-8')
+            isolated_env.update({
+                'LITS_TEST_REPO': str(ROOT),
+                'LITS_SUPABASE_CLI': str(cli),
+                'LITS_SUPABASE_DB_URL': db_url,
+                'LITS_SUPABASE_NETWORK_ID': network_id,
+                'LITS_SUPABASE_DUMP_PATH': str(dump_path),
+                'LITS_SUPABASE_SEED_DUMP': str(seed_dump_path),
+                'LITS_SUPABASE_VERSION_PATH': str(version_path),
+            })
+            powershell_script = pathlib.Path(temp) / 'invoke-cli-through-backup.ps1'
+            powershell_script.write_text(r"""$ErrorActionPreference = 'Stop'
+$backupScript = Join-Path $env:LITS_TEST_REPO 'scripts\backup-prod.ps1'
+. $backupScript -ExpectedProjectRef 'aaaaaaaaaaaaaaaaaaaa' -ExpectedSchemaMode 'recurrence-installed' -ValidateDumpPath $env:LITS_SUPABASE_SEED_DUMP | Out-Null
+$version = Invoke-BackupCli -Arguments @('--version') -Executable $env:LITS_SUPABASE_CLI
+if ($version.Trim() -cne '2.120.0') { throw 'The native PowerShell boundary did not return pinned Supabase CLI 2.120.0 stdout.' }
+[System.IO.File]::WriteAllText($env:LITS_SUPABASE_VERSION_PATH, $version.Trim(), [System.Text.UTF8Encoding]::new($false))
+[void](Invoke-BackupCli -Arguments @('db', 'dump', '--db-url', $env:LITS_SUPABASE_DB_URL, '--data-only', '--schema', 'public,project_hierarchy_private,recurrence_private', '--use-copy', '--file', $env:LITS_SUPABASE_DUMP_PATH, '--network-id', $env:LITS_SUPABASE_NETWORK_ID, '--workdir', $env:LITS_TEST_REPO) -Executable $env:LITS_SUPABASE_CLI)
+""", encoding='utf-8')
+            run(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(powershell_script)], env=isolated_env, timeout=150)
+            version = version_path.read_text(encoding='utf-8')
             dump = dump_path.read_text(encoding='utf-8')
             headers = re.findall(r'^COPY\s+"?([\w]+)"?\."?([\w]+)"?\s*\(', dump, re.M)
-            expected = {
-                ('public','projects'),('public','tasks'),('project_hierarchy_private','account_guards'),
-                ('public','recurring_series'),('public','recurring_rule_versions'),
-                ('recurrence_private','action_receipts'),('recurrence_private','completion_restart_origins'),
-                ('recurrence_private','generation_progress'),('recurrence_private','reconciliation_budgets'),
-                ('recurrence_private','reconciliation_turns'),
-            }
             if set(headers) != expected or len(headers) != len(expected) or '-- PostgreSQL database dump complete' not in dump:
                 raise RuntimeError('Actual pinned CLI output did not include exactly the ten required COPY sections and footer')
             validator = run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
@@ -121,7 +140,7 @@ def main():
             if validator.returncode:
                 raise RuntimeError('Repository validator rejected actual CLI header/footer. Last lines: ' + repr(dump.splitlines()[-14:]) + '; validator: ' + validator.stdout[-500:])
             validator_result = json.loads(validator.stdout)
-            result.update({'cli_version': version, 'actual_cli_db_dump': 'passed against synthetic internal-network PostgreSQL', 'application_copy_sections': len(headers), 'dump_bytes': dump_path.stat().st_size, 'container_isolation': {'network_internal': True, 'network_mode': host['NetworkMode'], 'container_exposed_ports_without_host_bindings': ports or {}, 'host_port_bindings': host.get('PortBindings') or {}}})
+            result.update({'cli_version': version, 'actual_cli_db_dump': 'passed through Windows PowerShell 5.1 Invoke-BackupCli against synthetic internal-network PostgreSQL', 'application_copy_sections': len(headers), 'dump_bytes': dump_path.stat().st_size, 'container_isolation': {'network_internal': True, 'network_mode': host['NetworkMode'], 'container_exposed_ports_without_host_bindings': ports or {}, 'host_port_bindings': host.get('PortBindings') or {}}})
             if validator_result.get('observedTables') is None or len(validator_result['observedTables']) != 10:
                 raise RuntimeError('Repository backup validator rejected the actual pinned CLI output')
             result['repository_validator_accepted_actual_cli_output'] = True

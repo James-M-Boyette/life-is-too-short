@@ -140,13 +140,14 @@ function Get-SourceProvenance($MigrationManifest) {
         'scripts/recurring-tasks-local-acceptance.mjs',
         'supabase/migrations'
     )
-    $status = & git -C $script:BackupRootPath status --porcelain --untracked-files=all -- @trackedPaths 2>$null
-    if ($LASTEXITCODE -ne 0 -or @($status).Count -gt 0) {
+    $statusResult = Invoke-BackupNativeCommand 'git' (@('-C', $script:BackupRootPath, 'status', '--porcelain', '--untracked-files=all', '--') + $trackedPaths)
+    if ($statusResult.ExitCode -ne 0 -or $statusResult.Output.Length -gt 0) {
         throw 'Relevant migration, backup tool, package or lockfile sources have working-tree differences; commit or resolve them before backup.'
     }
 
-    $commit = & git -C $script:BackupRootPath rev-parse HEAD 2>$null
-    if ($LASTEXITCODE -ne 0 -or $commit -notmatch '^[a-f0-9]{40}$') {
+    $commitResult = Invoke-BackupNativeCommand 'git' @('-C', $script:BackupRootPath, 'rev-parse', 'HEAD')
+    $commit = $commitResult.Output
+    if ($commitResult.ExitCode -ne 0 -or $commit -notmatch '^[a-f0-9]{40}$') {
         throw 'The exact source commit could not be established.'
     }
 
@@ -343,19 +344,64 @@ function Confirm-ExpectedProjectRef([string]$ExpectedRef) {
     }
 }
 
-function Invoke-BackupCli([string[]]$Arguments) {
-    $oldLocation = Get-Location
+function Invoke-BackupNativeCommand([string]$Executable, [string[]]$Arguments) {
     try {
-        Push-Location -LiteralPath $script:BackupRootPath
-        $output = & pnpm @Arguments 2>&1
-        $exitCode = $LASTEXITCODE
-        if ($exitCode -ne 0) {
-            throw "Pinned CLI command failed with exit code $exitCode."
+        $null = Get-Command -Name $Executable -ErrorAction Stop
+    }
+    catch {
+        throw "Required backup command '$Executable' is unavailable."
+    }
+
+    $oldErrorActionPreference = $ErrorActionPreference
+    $hadLastExitCode = $null -ne (Get-Variable -Name LASTEXITCODE -Scope Global -ErrorAction SilentlyContinue)
+    $oldLastExitCode = if ($hadLastExitCode) { $global:LASTEXITCODE } else { $null }
+    try {
+        $ErrorActionPreference = 'Continue'
+        $global:LASTEXITCODE = $null
+        try {
+            $output = & $Executable @Arguments 2>$null
+            $exitCode = $global:LASTEXITCODE
         }
-        return ($output | ForEach-Object { [string]$_ }) -join "`n"
+        catch {
+            throw "Failed to launch required backup command '$Executable'."
+        }
     }
     finally {
-        Pop-Location
+        $ErrorActionPreference = $oldErrorActionPreference
+        if ($hadLastExitCode) {
+            $global:LASTEXITCODE = $oldLastExitCode
+        }
+        else {
+            Remove-Variable -Name LASTEXITCODE -Scope Global -ErrorAction SilentlyContinue
+        }
+    }
+
+    if ($null -eq $exitCode -or [int]$exitCode -lt 0) {
+        throw "Required backup command '$Executable' did not return a valid process exit code."
+    }
+
+    return [pscustomobject]@{
+        Output = (@($output | ForEach-Object { [string]$_ }) -join "`n")
+        ExitCode = [int]$exitCode
+    }
+}
+
+function Invoke-BackupCli([string[]]$Arguments, [string]$Executable = 'pnpm') {
+    $oldLocation = Get-Location
+    $locationPushed = $false
+    try {
+        Push-Location -LiteralPath $script:BackupRootPath
+        $locationPushed = $true
+        $result = Invoke-BackupNativeCommand $Executable $Arguments
+        if ($result.ExitCode -ne 0) {
+            throw "Pinned CLI command failed with exit code $($result.ExitCode)."
+        }
+        return $result.Output
+    }
+    finally {
+        if ($locationPushed) {
+            Pop-Location
+        }
         if ((Get-Location).Path -cne $oldLocation.Path) {
             Set-Location -LiteralPath $oldLocation.Path
         }
