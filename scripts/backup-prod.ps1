@@ -170,34 +170,113 @@ function Get-SourceProvenance($MigrationManifest) {
     }
 }
 
+function Remove-SupabaseMigrationCellQuoting([string]$Cell, [int]$LineNumber, [string]$ColumnName) {
+    $value = $Cell.Trim()
+    if ($value.Contains('`')) {
+        if ($value.Length -lt 2 -or $value[0] -cne '`' -or $value[$value.Length - 1] -cne '`') {
+            throw "Supabase migration list has malformed quoting in the $ColumnName column at line $LineNumber."
+        }
+        $value = $value.Substring(1, $value.Length - 2).Trim()
+        if ($value.Contains('`')) {
+            throw "Supabase migration list has malformed quoting in the $ColumnName column at line $LineNumber."
+        }
+    }
+
+    return $value
+}
+
 function Get-MigrationBaseline([string]$Output, $MigrationManifest, [string]$Mode) {
-    $rows = @()
+    $rows = [System.Collections.Generic.List[object]]::new()
     $hasHeader = $false
-    foreach ($line in ($Output -split "`r?`n")) {
-        if ($line -match 'LOCAL\s*(?:\u2502|\|)\s*REMOTE\s*(?:\u2502|\|)\s*TIME') {
+    $hasDivider = $false
+    $trailingBlankLine = $false
+    $lineNumber = 0
+    $columnSeparatorPattern = '(?:\||' + [regex]::Escape([string][char]0x2502) + ')'
+    foreach ($line in ($Output -split '\r?\n')) {
+        $lineNumber += 1
+        if ([string]::IsNullOrWhiteSpace($line)) {
+            if ($rows.Count -gt 0) {
+                $trailingBlankLine = $true
+            }
+            continue
+        }
+        if ($trailingBlankLine) {
+            throw "Supabase migration list has non-empty content after its table at line $lineNumber."
+        }
+
+        $cells = @($line.Trim() -split ('\s*' + $columnSeparatorPattern + '\s*'))
+        if (!$hasHeader) {
+            if ($cells.Count -ne 3 -or
+                $cells[0].Trim() -ine 'Local' -or
+                $cells[1].Trim() -ine 'Remote' -or
+                $cells[2].Trim() -ine 'Time (UTC)') {
+                throw 'Supabase migration list output did not match the supported pinned CLI table format.'
+            }
             $hasHeader = $true
             continue
         }
 
-        if ($line -match '^\s*(?<local>\d{14})?\s*(?:\u2502|\|)\s*(?<remote>\d{14})?\s*(?:\u2502|\|)\s*\d{4}-\d\d-\d\d') {
-            $rows += [pscustomobject]@{
-                local = [string]$Matches.local
-                remote = [string]$Matches.remote
-            }
+        if ($cells.Count -ne 3) {
+            throw "Supabase migration list has an unexpected column count at line $lineNumber."
         }
+
+        $cells = @($cells | ForEach-Object { $_.Trim() })
+        if (($cells | Where-Object { $_ -notmatch '^-+$' }).Count -eq 0) {
+            if ($hasDivider -or $rows.Count -gt 0) {
+                throw "Supabase migration list has an unexpected table divider at line $lineNumber."
+            }
+            $hasDivider = $true
+            continue
+        }
+
+        $localId = Remove-SupabaseMigrationCellQuoting $cells[0] $lineNumber 'local'
+        $remoteId = Remove-SupabaseMigrationCellQuoting $cells[1] $lineNumber 'remote'
+        $timestamp = Remove-SupabaseMigrationCellQuoting $cells[2] $lineNumber 'timestamp'
+        if (($localId -and $localId -cnotmatch '^\d{14}$') -or
+            ($remoteId -and $remoteId -cnotmatch '^\d{14}$')) {
+            throw "Supabase migration list has an invalid migration identifier at line $lineNumber."
+        }
+        if ($timestamp -cnotmatch '^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$') {
+            throw "Supabase migration list has an invalid timestamp or malformed row at line $lineNumber."
+        }
+        try {
+            [void][datetime]::ParseExact(
+                $timestamp,
+                'yyyy-MM-dd HH:mm:ss',
+                [System.Globalization.CultureInfo]::InvariantCulture
+            )
+        }
+        catch {
+            throw "Supabase migration list has an invalid timestamp or malformed row at line $lineNumber."
+        }
+        if (!$localId -and !$remoteId) {
+            throw "Supabase migration list has a row with no migration identifier at line $lineNumber."
+        }
+
+        $rows.Add([pscustomobject]@{
+            local = $localId
+            remote = $remoteId
+        })
     }
 
     if (!$hasHeader -or $rows.Count -eq 0) {
         throw 'Supabase migration list output did not match the supported pinned CLI table format.'
     }
 
-    $localIds = @($rows | Where-Object { $_.local } | ForEach-Object { $_.local } | Sort-Object -Unique)
+    $localIds = @($rows | Where-Object { $_.local } | ForEach-Object { $_.local })
+    $remoteIds = @($rows | Where-Object { $_.remote } | ForEach-Object { $_.remote })
+    if (@($localIds | Sort-Object -Unique).Count -ne $localIds.Count -or
+        @($remoteIds | Sort-Object -Unique).Count -ne $remoteIds.Count) {
+        throw 'Supabase migration list contains duplicate local or remote migration identifiers.'
+    }
+
+    $localIds = @($localIds | Sort-Object)
     $expectedLocal = @($MigrationManifest.approved + $MigrationManifest.excluded | ForEach-Object { $_.name.Substring(0, 14) } | Sort-Object -Unique)
     if (($localIds -join ',') -cne ($expectedLocal -join ',')) {
         throw 'Local CLI migration rows differ from the exact reviewed source manifest.'
     }
 
-    $remoteIds = @($rows | Where-Object { $_.remote } | ForEach-Object { $_.remote } | Sort-Object -Unique)
+    $remoteIds = @($remoteIds | Sort-Object)
     $expectedNames = if ($Mode -ceq 'pre-recurrence') { @($MigrationManifest.pre) } else { @($MigrationManifest.pre + $MigrationManifest.recurrence) }
     $expectedRemote = @($expectedNames | ForEach-Object { $_.Substring(0, 14) } | Sort-Object -Unique)
     if (($remoteIds -join ',') -cne ($expectedRemote -join ',')) {
