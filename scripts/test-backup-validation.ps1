@@ -179,13 +179,14 @@ $ownerSuppliedMigrationList = @'
    `20261203080000` | ` `              | `2026-12-03 08:00:00`
    `20261203090000` | ` `              | `2026-12-03 09:00:00`
    `20261207000000` | ` `              | `2026-12-07 00:00:00`
+   `20261207010000` | ` `              | `2026-12-07 01:00:00`
    `20261208000000` | ` `              | `2026-12-08 00:00:00`
 '@
 
-$ownerMigrationListWithCurrentLocalInventory = $ownerSuppliedMigrationList.Replace(
-    '   `20261208000000` | ` `              | `2026-12-08 00:00:00`',
-    '   `20261207010000` | ` `              | `2026-12-07 01:00:00`' + "`n" +
-    '   `20261208000000` | ` `              | `2026-12-08 00:00:00`'
+$syntheticMissingWorkingSetMigrationList = [regex]::Replace(
+    $ownerSuppliedMigrationList,
+    '(?m)^   `20261207010000` \| ` ` +\| `2026-12-07 01:00:00`\r?\n?',
+    ''
 )
 
 function Reset-FakeCli([string]$Mode = 'recurrence-installed') {
@@ -306,11 +307,10 @@ try {
     $script:checks += 1
     Write-Host 'PASS: stdout remains parseable for CLI versions and migration lists'
 
-    Assert-MigrationBaselineFailureContains 'parses the exact owner table but rejects its missing current local migration' $ownerSuppliedMigrationList 'pre-recurrence' 'Local CLI migration rows differ from the exact reviewed source manifest.'
-    $ownerBaseline = Assert-MigrationBaselineCheck 'accepts the owner table format when the manifest migration row is present' $ownerMigrationListWithCurrentLocalInventory 'pre-recurrence' $true
-    Assert-That ($ownerBaseline.localMigrationIds.Count -eq 22 -and $ownerBaseline.installedMigrationNames.Count -eq 8 -and $ownerBaseline.pendingApprovedMigrationNames.Count -eq 13 -and $ownerBaseline.excludedMigrationNames.Count -eq 1) 'Owner-format migration table did not preserve the exact installed/pending/deferred inventory.'
+    $ownerBaseline = Assert-MigrationBaselineCheck 'accepts the complete owner-supplied migration table' $ownerSuppliedMigrationList 'pre-recurrence' $true
+    Assert-That ($ownerBaseline.localMigrationIds.Count -eq 22 -and $ownerBaseline.installedMigrationNames.Count -eq 8 -and $ownerBaseline.pendingApprovedMigrationNames.Count -eq 13 -and $ownerBaseline.excludedMigrationNames.Count -eq 1) 'Owner-supplied table did not establish the exact 22/8/13/1 inventory.'
     $script:checks += 1
-    Write-Host 'PASS: owner-format table retains exact 8/13/deferred baseline'
+    Write-Host 'PASS: owner-supplied table establishes 22 local / 8 installed / 13 pending / 1 deferred'
 
     $recurrenceList = New-BacktickMigrationListOutput 'recurrence-installed'
     $recurrenceBaseline = Assert-MigrationBaselineCheck 'accepts complete recurrence installation with wrapped cells' $recurrenceList 'recurrence-installed' $true
@@ -320,8 +320,7 @@ try {
 
     $remoteOnlyUnexpected = $recurrenceList + "`n   `` `` | ``99999999999999`` | ``2026-12-10 12:00:00``"
     [void](Assert-MigrationBaselineCheck 'rejects a remote-only unexpected migration' $remoteOnlyUnexpected 'recurrence-installed' $false)
-    $missingLocal = $ownerSuppliedMigrationList.Replace("   ``20261008000000`` | ``20261008000000`` | ``2026-10-08 00:00:00```n", '')
-    [void](Assert-MigrationBaselineCheck 'rejects a missing local migration' $missingLocal 'pre-recurrence' $false)
+    [void](Assert-MigrationBaselineFailureContains 'rejects a synthetic table missing the working-set read migration' $syntheticMissingWorkingSetMigrationList 'pre-recurrence' 'Local CLI migration rows differ from the exact reviewed source manifest.')
     $ownerRows = @($ownerSuppliedMigrationList -split '\r?\n' | Where-Object { ![string]::IsNullOrWhiteSpace($_) })
     $ownerTableNoTrailingLine = $ownerRows -join "`n"
     $extraLocal = $ownerTableNoTrailingLine + "`n   ``99999999999999`` | `` `` | ``2026-12-10 12:00:00``"
@@ -332,23 +331,20 @@ try {
     [void](Assert-MigrationBaselineCheck 'rejects partial recurrence installation' (New-BacktickMigrationListOutput 'pre-recurrence') 'recurrence-installed' $false)
     [void](Assert-MigrationBaselineCheck 'rejects installed deferred Broadcast migration' (New-BacktickMigrationListOutput 'recurrence-installed' $true) 'recurrence-installed' $false)
 
-    $ownerCrlf = $ownerMigrationListWithCurrentLocalInventory.Replace("`r`n", "`n").Replace("`n", "`r`n")
+    $ownerCrlf = $ownerSuppliedMigrationList.Replace("`r`n", "`n").Replace("`n", "`r`n")
     $ownerWhitespace = "`r`n`r`n  " + $ownerCrlf.Replace("`r`n", "`r`n  ") + "`r`n`r`n  "
     [void](Assert-MigrationBaselineCheck 'accepts CRLF rows and surrounding whitespace' $ownerWhitespace 'pre-recurrence' $true)
-    [void](Assert-MigrationBaselineCheck 'accepts the supported box-drawing separator' ($ownerMigrationListWithCurrentLocalInventory.Replace('|', [string][char]0x2502)) 'pre-recurrence' $true)
+    [void](Assert-MigrationBaselineCheck 'accepts the supported box-drawing separator' ($ownerSuppliedMigrationList.Replace('|', [string][char]0x2502)) 'pre-recurrence' $true)
     [void](Assert-MigrationBaselineCheck 'retains the previously supported unwrapped table' (New-MigrationListOutput 'pre-recurrence') 'pre-recurrence' $true)
-    [void](Assert-MigrationBaselineCheck 'rejects invalid calendar timestamps' ($ownerMigrationListWithCurrentLocalInventory.Replace('2026-10-08 00:00:00', '2026-13-08 00:00:00')) 'pre-recurrence' $false)
+    [void](Assert-MigrationBaselineCheck 'rejects invalid calendar timestamps' ($ownerSuppliedMigrationList.Replace('2026-10-08 00:00:00', '2026-13-08 00:00:00')) 'pre-recurrence' $false)
     Assert-MigrationBaselineFailureContains 'rejects migration identifiers that are not fourteen digits' ($ownerTableNoTrailingLine.Replace('`20261008000000`', '`2026100800000`')) 'pre-recurrence' 'invalid migration identifier'
     [void](Assert-MigrationBaselineCheck 'rejects unexpected columns' ($ownerSuppliedMigrationList.Replace('Local            | Remote           | Time (UTC)', 'Local | Remote | Time (UTC) | Extra')) 'pre-recurrence' $false)
 
     $ownerTablePath = Join-Path $temporaryRoot 'owner-migration-list.txt'
     [System.IO.File]::WriteAllText($ownerTablePath, $ownerSuppliedMigrationList, [System.Text.UTF8Encoding]::new($false))
     $capturedOwnerTable = Invoke-BackupCli -Arguments @('/d', '/c', "type `"$ownerTablePath`"") -Executable $nativeExecutable
-    Assert-MigrationBaselineFailureContains 'native process preserves the exact owner table and exposes its missing local migration' $capturedOwnerTable 'pre-recurrence' 'Local CLI migration rows differ from the exact reviewed source manifest.'
-    [System.IO.File]::WriteAllText($ownerTablePath, $ownerMigrationListWithCurrentLocalInventory, [System.Text.UTF8Encoding]::new($false))
-    $capturedOwnerTable = Invoke-BackupCli -Arguments @('/d', '/c', "type `"$ownerTablePath`"") -Executable $nativeExecutable
-    $capturedOwnerBaseline = Assert-MigrationBaselineCheck 'parses the corrected owner table through the native process boundary' $capturedOwnerTable 'pre-recurrence' $true
-    Assert-That ($capturedOwnerBaseline.installedMigrationNames.Count -eq 8 -and $capturedOwnerBaseline.pendingApprovedMigrationNames.Count -eq 13) 'Captured owner table changed the observed pre-recurrence baseline.'
+    $capturedOwnerBaseline = Assert-MigrationBaselineCheck 'parses the complete owner table through the native process boundary' $capturedOwnerTable 'pre-recurrence' $true
+    Assert-That ($capturedOwnerBaseline.localMigrationIds.Count -eq 22 -and $capturedOwnerBaseline.installedMigrationNames.Count -eq 8 -and $capturedOwnerBaseline.pendingApprovedMigrationNames.Count -eq 13 -and $capturedOwnerBaseline.excludedMigrationNames.Count -eq 1) 'Native process changed the owner-supplied 22/8/13/1 baseline.'
     $script:checks += 1
     Write-Host 'PASS: actual cmd.exe stdout uses the supported migration table contract'
 
