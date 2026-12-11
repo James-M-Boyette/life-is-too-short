@@ -1,0 +1,73 @@
+{
+  "migration_count": 21,
+  "broadcast_excluded": true,
+  "containers": {
+    "source": {
+      "network": "none",
+      "port_bindings": {},
+      "published_ports": {}
+    },
+    "fresh_target": {
+      "network": "none",
+      "port_bindings": {},
+      "published_ports": {}
+    }
+  },
+  "backup_bytes": 13442,
+  "backup_sha256": "1a041d441ca1be1e76ac311b9a9b79ca360f19f4ef4202d3051fa585db9fabc6",
+  "table_copy_headers": 10,
+  "all_selected_table_rows_match": true,
+  "all_empty_tables_have_headers": true,
+  "all_selected_foreign_keys_validated": 23,
+  "fresh_target_schema_catalogs_match": true,
+  "required_role_memberships_match": true,
+  "durable_lifecycle_receipt_replay": "actual Skip RPC receipt replay returned the original receipt without a second mutation",
+  "predecessor_schema_support": "missing optional recurrence schema does not prevent base table export",
+  "foreign_key_and_owner_integrity": "passed",
+  "trigger_positive_control": "passed",
+  "client_write_and_rpc_privileges": "passed",
+  "synthetic_owner_rls_isolation": "passed",
+  "cross_owner_task_access_denied": true,
+  "post_restore_reconciliation": {
+    "first_run_generated_one_due_occurrence": true,
+    "second_run_idempotent": true,
+    "before": {
+      "task_count": 1,
+      "cursor": 1,
+      "revision": 1,
+      "rules": 1
+    },
+    "after_first_run": {
+      "task_count": 2,
+      "cursor": 2,
+      "revision": 2,
+      "rules": 1
+    }
+  },
+  "synthetic_accounts": 2,
+  "synthetic_tasks": 9,
+  "synthetic_projects": 3,
+  "selected_table_rows": {
+    "public.projects": 3,
+    "public.tasks": 9,
+    "project_hierarchy_private.account_guards": 2,
+    "public.recurring_series": 6,
+    "public.recurring_rule_versions": 8,
+    "recurrence_private.action_receipts": 5,
+    "recurrence_private.completion_restart_origins": 1,
+    "recurrence_private.generation_progress": 3,
+    "recurrence_private.reconciliation_budgets": 1,
+    "recurrence_private.reconciliation_turns": 1
+  },
+  "synthetic_series_states": {
+    "active": 4,
+    "paused_headless": 1,
+    "ended": 1
+  },
+  "completion_timestamps": {
+    "historical_non_null_preserved": true,
+    "legacy_null_preserved": true
+  },
+  "auth_service_continuity": "not tested; auth.users is only a synthetic foreign-key fixture",
+  "schema_objects_reconstructed_from": "exact 21-migration chain applied independently to a fresh disposable PostgreSQL 17 target container"
+}

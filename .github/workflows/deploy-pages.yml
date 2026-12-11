@@ -45,9 +45,20 @@ jobs:
             - name: Build production application
               run: pnpm build:prod
 
+    backup-validation:
+        name: Backup workflow validation
+        runs-on: windows-latest
+        steps:
+            - name: Checkout
+              uses: actions/checkout@v4
+
+            - name: Run PowerShell backup validator and orchestration tests
+              shell: powershell
+              run: .\scripts\test-backup-validation.ps1
+
     build:
         if: github.event_name != 'pull_request'
-        needs: verify
+        needs: [verify, backup-validation]
         runs-on: ubuntu-latest
         permissions:
             contents: read
@@ -80,7 +91,7 @@ jobs:
 
     deploy:
         if: github.event_name != 'pull_request'
-        needs: [verify, build]
+        needs: [verify, backup-validation, build]
         runs-on: ubuntu-latest
         permissions:
             contents: read

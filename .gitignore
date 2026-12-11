@@ -48,6 +48,12 @@ Thumbs.db
 
 .+_DATA_BACKUPS/
 
+# Private application-data exports and their manifests must never enter Git.
+app-data-*/
+.partial-*/
+backup-manifest*.json
+application-data.sql
+
 # Local-only browser acceptance workspace (including Angular/Vite caches)
 /.task-card-acceptance/
 .env

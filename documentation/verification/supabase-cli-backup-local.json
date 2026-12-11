@@ -1,0 +1,16 @@
+{
+  "cli_version": "2.120.0",
+  "target": "synthetic local PostgreSQL only",
+  "actual_cli_db_dump": "passed against synthetic internal-network PostgreSQL",
+  "application_copy_sections": 10,
+  "dump_bytes": 4369,
+  "container_isolation": {
+    "network_internal": true,
+    "network_mode": "fe50309ed72bb3e68c2c190a79447bf8f24dbfa251e60071a6898247fe716bd7",
+    "container_exposed_ports_without_host_bindings": {
+      "5432/tcp": null
+    },
+    "host_port_bindings": {}
+  },
+  "repository_validator_accepted_actual_cli_output": true
+}
