@@ -8,7 +8,7 @@ import { BehaviorSubject } from 'rxjs';
 import { MOBILE_LAYOUT_QUERY } from '@/shared/utils/mobile-layout';
 import { Router, provideRouter } from '@angular/router';
 import { By } from '@angular/platform-browser';
-import { vi } from 'vitest';
+import { afterEach, vi } from 'vitest';
 import { TasksStore } from '@/features/tasks/state/tasks.store';
 import { TASK_SYNC_CONFIG } from '@/features/tasks/state/task-sync.config';
 import { ProjectsStore } from '@/features/projects/state/projects.store';
@@ -41,6 +41,8 @@ const task = (id: string, plannedDate: string | null, overrides: Partial<Task> =
 describe('TasksPage', () => {
     let component: TasksPage;
     let fixture: ComponentFixture<TasksPage>;
+
+    afterEach(() => vi.useRealTimers());
     const viewport = new BehaviorSubject({ matches: false, breakpoints: {} });
     const tasks = signal<Task[]>([]);
     const recurrenceServerSnapshot = signal<RecurrenceAwareWorkingSet | null>(null);
@@ -1646,6 +1648,8 @@ describe('TasksPage', () => {
     });
 
     it('opens fixed rule editing from coherent metadata without allowing a basis switch', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date('2026-12-10T12:00:00.000Z'));
         syncConfig.recurrenceReadEnabled = true;
         setRecurringSnapshot('fixed', 'active');
         fixture.detectChanges();
@@ -1686,6 +1690,8 @@ describe('TasksPage', () => {
     });
 
     it('requires an explicit date when resuming a headless completion-based series', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date('2026-12-10T12:00:00.000Z'));
         syncConfig.recurrenceReadEnabled = true;
         setRecurringSnapshot('after_completion', 'paused');
         fixture.detectChanges();

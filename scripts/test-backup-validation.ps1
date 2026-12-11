@@ -160,6 +160,72 @@ try {
     & git -C $testRepository add -- supabase/migrations
     Assert-That ($LASTEXITCODE -eq 0) 'Failed to stage line-ending-normalized migration sources in the synthetic checkout.'
     . (Join-Path $testScripts 'backup-prod.ps1') -ExpectedProjectRef $expectedRef -ExpectedSchemaMode 'recurrence-installed' -VerifyBackupDirectory (Join-Path $syntheticOutputRoot 'not-used')
+
+    $nativeExecutable = $env:ComSpec
+    $nativeCallerLocation = (Get-Location).Path
+    $nativeCallerPreference = $ErrorActionPreference
+    $nativeOutput = Invoke-BackupCli -Arguments @('/d', '/c', 'echo stdout-only') -Executable $nativeExecutable
+    Assert-That ($nativeOutput.Trim() -ceq 'stdout-only') 'A native command did not preserve stdout-only output.'
+    $script:checks += 1
+    Write-Host 'PASS: actual native process stdout with exit code zero'
+
+    $nativeOutput = Invoke-BackupCli -Arguments @('/d', '/c', 'echo synthetic diagnostic 1>&2 & echo valid-stdout') -Executable $nativeExecutable
+    Assert-That ($nativeOutput.Trim() -ceq 'valid-stdout') 'Native stderr was not isolated from successful stdout.'
+    $script:checks += 1
+    Write-Host 'PASS: informational native stderr does not terminate a successful process'
+
+    $failed = $false
+    try {
+        [void](Invoke-BackupCli -Arguments @('/d', '/c', 'echo synthetic failure diagnostic 1>&2 & exit /b 7') -Executable $nativeExecutable)
+    }
+    catch {
+        $failed = $_.Exception.Message -match 'exit code 7'
+    }
+    Assert-That $failed 'A native process with stderr and exit code 7 was not rejected by its exit status.'
+    $script:checks += 1
+    Write-Host 'PASS: native stderr with nonzero exit code fails closed'
+
+    $failed = $false
+    try {
+        [void](Invoke-BackupCli -Arguments @('/d', '/c', 'exit /b 9') -Executable $nativeExecutable)
+    }
+    catch {
+        $failed = $_.Exception.Message -match 'exit code 9'
+    }
+    Assert-That $failed 'A native process without stderr and exit code 9 was not rejected.'
+    $script:checks += 1
+    Write-Host 'PASS: native nonzero exit code without stderr fails closed'
+
+    $failed = $false
+    try {
+        [void](Invoke-BackupCli -Arguments @() -Executable (Join-Path $temporaryRoot 'missing-native-command.exe'))
+    }
+    catch {
+        $failed = $_.Exception.Message -match 'unavailable'
+    }
+    Assert-That $failed 'A missing native executable was not rejected before invocation.'
+    $script:checks += 1
+    Write-Host 'PASS: missing native executable fails closed'
+
+    $nativeVersion = Invoke-BackupCli -Arguments @('/d', '/c', 'echo version diagnostic 1>&2 & echo 2.120.0') -Executable $nativeExecutable
+    $migrationBatchPath = Join-Path $temporaryRoot 'synthetic-migration-list.cmd'
+    $migrationBatchLines = @('@echo off', '1>&2 echo migration diagnostic')
+    foreach ($line in ((New-MigrationListOutput 'pre-recurrence') -split "`n")) {
+        $escapedLine = $line.Replace('^', '^^').Replace('|', '^|').Replace('(', '^(').Replace(')', '^)')
+        $migrationBatchLines += "echo $escapedLine"
+    }
+    $migrationBatchLines += 'exit /b 0'
+    [System.IO.File]::WriteAllLines($migrationBatchPath, $migrationBatchLines, [System.Text.UTF8Encoding]::new($false))
+    $nativeMigrationOutput = Invoke-BackupCli -Arguments @('/d', '/c', "`"$migrationBatchPath`"") -Executable $nativeExecutable
+    $nativeMigrationBaseline = Get-MigrationBaseline $nativeMigrationOutput (Get-ApprovedMigrationManifest) 'pre-recurrence'
+    Assert-That ($nativeVersion.Trim() -ceq '2.120.0' -and $nativeMigrationBaseline.installedMigrationNames.Count -eq 8 -and $nativeMigrationBaseline.pendingApprovedMigrationNames.Count -eq 13 -and ($nativeMigrationOutput -notmatch 'diagnostic')) 'Native diagnostics contaminated version or migration-list parsing.'
+    $script:checks += 1
+    Write-Host 'PASS: stdout remains parseable for CLI versions and migration lists'
+
+    Assert-That ($ErrorActionPreference -ceq $nativeCallerPreference -and (Get-Location).Path -ceq $nativeCallerLocation) 'Native command invocation did not restore strict error handling and caller working directory.'
+    $script:checks += 1
+    Write-Host 'PASS: native command restores strict error handling and caller working directory'
+
     $crlfManifest = Get-ApprovedMigrationManifest
     Assert-That ($crlfManifest.approved.Count -eq 21) 'A clean CRLF Windows checkout failed the reviewed migration hash check.'
     $script:checks += 1
