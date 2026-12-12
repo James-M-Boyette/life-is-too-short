@@ -1,6 +1,6 @@
 # Application Database Backup and Recovery
 
-**Status:** Proposed owner-operated process. The script is not permission to connect to hosted Supabase or to change hosted state. The owner must approve backup cadence, retention, encrypted off-device storage, recovery authority, and each use of the linked hosted target.
+**Status:** Proposed owner-operated process. The script is not permission to connect to hosted Supabase or to change hosted state. For the current two-user recurrence release, the owner must confirm recovery authority and an available Dashboard recovery path, and explicitly accept that automated cadence/retention and off-device copies are deferred. Each use of a linked hosted target still requires owner authorization.
 
 Supabase currently recommends that Free-plan projects export database data with the CLI and maintain off-site copies; managed daily backups are documented for paid plans. See [Supabase Database Backups](https://supabase.com/docs/guides/platform/backups). The project plan statement in the hosted preflight remains owner-reported and should be rechecked in Dashboard before activation.
 
@@ -50,16 +50,16 @@ The existing external `Invoke-WithLitsSupabaseCredentials` DPAPI helper can cont
 
 The dump contains private task descriptions, project names, account UUID references and recurrence history. Do not commit it, attach it to an issue/PR, or send it to an unapproved service. Windows BitLocker protects only the local device while its volume is locked; it does not protect a file copied to an unencrypted drive or provide off-device recovery.
 
-For this two-user beta, a practical recommendation is an encrypted archive (for example, an already available Windows-compatible AES-256 archive tool) copied to owner-approved off-device storage. Keep the decryption secret in an independently recoverable password manager or sealed recovery record, not beside the ciphertext, in this repository, or only on the same PC. Test decrypting a synthetic archive and confirm the recovery secret is accessible from a replacement device before relying on the process. No storage provider or key-custody arrangement is selected by this report; the owner must choose and test one before activation.
+For the immediate two-user beta, this project has deferred off-device backup integration and automated retention. Keep any manually downloaded recovery artifact on an owner-approved encrypted device, do not commit it or expose it in logs, and recognize that this does not protect against loss of that device. An encrypted off-device copy and independently recoverable decryption secret are wider-beta improvements, not prerequisites imposed by this assignment. The owner must explicitly accept the single-device and manual-recovery limits before recurrence activation.
 
-Suggested initial operating targets, for owner approval:
+Possible later operating targets (deferred; not requirements for this two-user release):
 
 - **Frequency:** weekly while the two-user beta is low-churn; immediately before any production recurrence migration, grant change, worker change, or other risky database operation. Increase to daily if losing one week of user changes is unacceptable.
 - **RPO:** seven days with weekly copies, or one day with daily copies. These are maximum data-loss windows, not platform guarantees.
 - **Retention:** four weekly and three monthly encrypted off-device recovery points, plus the newest seven daily copies if daily backup is selected.
 - **RTO:** one business day for a rehearsed application-data restore into a replacement database, excluding Supabase support, Auth recovery, user communications, and platform provisioning time.
 
-The owner should approve retention, RPO/RTO, storage provider, encryption tool, recovery-secret custody, restore authority and deletion schedule. Confirm available egress and storage quotas before increasing backup frequency; a full logical export transfers the selected tables each time.
+These targets are examples for a later operational review. No schedule, retention, storage provider, RPO/RTO service target, or deletion automation is selected for the current assignment. Confirm egress and storage quotas before increasing backup frequency; a full logical export transfers the selected tables each time.
 
 ## Restore safely
 
@@ -78,25 +78,28 @@ The Phase 1 synthetic restore rehearsal reconstructed the exact approved schema 
 
 The current production application-data workflow selects only `public`, `project_hierarchy_private`, and `recurrence_private`; it does not select `auth` and does not recover user identities. Do not use placeholder Auth users as proof of account recovery. Current Supabase CLI documentation describes excluding managed schemas such as `auth` by default. A v2.120.0 local dry-run in the Auth recovery report generated a default `pg_dump` plan whose exclusion list did not name `auth`, and an explicit `--schema auth` plan selected it. That dry-run did not connect or export data and conflicts with the current general documentation. Until the pinned version is exercised against an Auth-populated disposable project, rely on the current backup's explicit schema allowlist: Auth is absent.
 
-Supabase documents supported Auth-user migration paths. The synthetic acceptance in [Auth recovery design](../verification/auth-recovery-design.md) demonstrated retaining two synthetic user UUIDs, email identities and password authentication by restoring selected persistent Auth rows into a matching local GoTrue schema alongside app data. It used actual local GoTrue and PostgREST services; it was not an Auth export from a hosted project, an Angular AuthStore recovery, or a full Supabase disaster-recovery rehearsal. No production Auth data or backup contents were accessed.
+Supabase documents that Auth users, hashed passwords, and other Auth tables can be migrated using a full Dashboard `.backup` or SQL export/import. Restoring `auth.users` and linked identity rows with their original IDs preserves the IDs referenced by `projects`, `tasks`, and recurring ownership rows; Auth and application data must correspond to the same recovery boundary. A same-project database recovery is the simplest path when the project's Dashboard provides an appropriate recovery point. A replacement project needs the supported Auth migration path plus the application-data restore and compatibility checks. See [Supabase's Auth migration guidance](https://supabase.com/kb/troubleshooting/migrating-auth-users-between-projects) and the [Auth recovery design](../verification/auth-recovery-design.md).
 
-For this beta, the recommended design is to preserve stable user UUIDs and email/password identities, omit sessions and refresh tokens, and require users to sign in again using a new replacement signing key. Recreating accounts would lose passwords and ordinarily create different UUIDs; remapping every owner reference across tasks, projects, recurrence state, receipts and provenance is a larger untested recovery operation. Neither approach is approved for production until the exact encrypted backup/export and hosted replacement procedure is separately rehearsed.
+The synthetic acceptance demonstrated retaining two synthetic user UUIDs, email identities and password authentication by restoring selected persistent Auth rows into a matching local GoTrue schema alongside app data. It used actual local GoTrue and PostgREST services; it was not an Auth export from a hosted project, an Angular AuthStore recovery, or a full Supabase disaster-recovery rehearsal. No production Auth data or backup contents were accessed. The production app-data script still omits Auth and was not changed by this assignment.
+
+For this beta, preserve stable user UUIDs and email/password identities, omit sessions and refresh tokens, and require users to sign in again using a new replacement signing key. Recreating accounts would lose passwords and ordinarily create different UUIDs; remapping every owner reference across tasks, projects, recurrence state, receipts and provenance is a larger untested recovery operation. A confirmed same-project Dashboard recovery path is the minimum route for the current release. If the owner needs a replacement-project recovery path, the actual Dashboard/SQL Auth export and restore must be separately validated before relying on it.
 
 No Supabase Storage usage was found in the application source. If Storage is introduced later, database rows alone do not contain object bytes. Supabase platform backup guidance distinguishes database backups from Storage file objects. Auth configuration, API keys, signing keys, Edge Functions, secrets, project settings, extensions and API resource limits also require separate platform procedures.
 
 Migration history is not included in this data dump. Reconstruct schema from the manifest's migration files and verify target migration history separately; resolve any ledger/source mismatch before importing. Scheduled Cron jobs, their connection-based authentication, timeouts and extension configuration are also managed state. After restore, install the approved worker only through its separately authorized local/hosted procedure, then verify due-series reconciliation. Do not import or start a production Cron job from backup data.
 
-## Pre-activation versus disaster-recovery work
+## Minimum viable recurrence recovery versus wider-beta improvements
 
-Required before recurrence activation:
+For the current two-user recurrence release, before activation:
 
-- Owner-approved and rehearsed backup covering all listed application schemas and current recurrence data.
-- Independent encrypted off-device copy and recoverable decryption-secret custody.
-- An isolated restore rehearsal with Auth/UUID strategy, FK/hierarchy checks, exact migration/ACL review and recurrence receipt/progress idempotency.
-- Owner-approved backup frequency, RPO/RTO and restore authority.
-- Hosted API/resource limits, connection-authenticated Cron and timeout acceptance, browser/device acceptance, and a recurrence-compatible rollback/kill-switch plan.
+- Create and locally verify a recent application-data backup using the exact installed-schema mode. Before recurrence migration use `pre-recurrence`; before enabling recurrence on the migrated schema use `recurrence-installed`.
+- Confirm in the Supabase Dashboard that the owner can access a database recovery method/recovery point and identify the restore authority. Availability and exact behavior depend on the actual project plan/configuration and must be confirmed by the owner; this document does not claim hosted inspection.
+- Preserve the same project's Auth data when using same-project recovery. If a replacement project is needed, follow Supabase's documented full Dashboard backup or SQL Auth migration path, preserving original user UUIDs and linked identities, then restore application rows from the matching boundary. Require fresh sign-in with a new signing key; do not attempt session preservation.
+- Use the completed isolated application-data restore and synthetic Auth continuity evidence as supporting evidence, while recognizing that hosted Auth export/import itself has not been rehearsed.
+- Accept explicitly that backups remain manual and may be on the same encrypted device. This leaves a device-loss gap by the owner's chosen scope.
+- Keep the already documented recurrence security, API/resource, authenticated worker, timeout, browser acceptance, migration/grant manifest and recurrence-aware rollback gates. This recovery scope does not clear those separate release gates.
 
-Longer-term disaster-recovery improvements include a repeatable scheduled export workflow, routine restore drills, a platform/Auth configuration inventory, and automated retention/deletion with audit evidence. They must not be approximated by placing credentials or cleartext dumps in CI.
+Deferred wider-beta improvements include automated Auth backups, cloud/off-device backup integration, automated scheduling and retention, comprehensive disaster-recovery automation and preservation of active authentication sessions. Do not approximate these by placing credentials or cleartext dumps in CI.
 
 ## Current evidence boundaries
 
