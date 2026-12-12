@@ -1,0 +1,50 @@
+{
+  "test": "synthetic-supabase-auth-application-recovery",
+  "status": "passed",
+  "generated_data_only": true,
+  "images": {
+    "postgres": "public.ecr.aws/supabase/postgres:17.11.0.004",
+    "gotrue": "public.ecr.aws/supabase/gotrue:v2.197.0",
+    "postgrest": "public.ecr.aws/supabase/postgrest:v14.5"
+  },
+  "network_mode": "two isolated Docker internal networks; no host ports, no host network, no mounts",
+  "migration_manifest_count": 21,
+  "broadcast_migration_excluded": true,
+  "migration_manifest_sha256": "8c6f81870c0dc9db5ac2acab116aee3ba470a736b3ce7a1e6a5be983210d2956",
+  "auth_export_tables": [
+    "auth.users",
+    "auth.identities"
+  ],
+  "application_export_tables": [
+    "public.projects",
+    "public.tasks",
+    "public.recurring_series",
+    "public.recurring_rule_versions",
+    "project_hierarchy_private.account_guards",
+    "recurrence_private.action_receipts",
+    "recurrence_private.completion_restart_origins",
+    "recurrence_private.generation_progress",
+    "recurrence_private.reconciliation_budgets",
+    "recurrence_private.reconciliation_turns"
+  ],
+  "completed": [
+    "two real GoTrue email/password accounts authenticate",
+    "two distinct project owners create data through authenticated PostgREST",
+    "one owner converts a task to fixed recurrence through the actual RPC adapter endpoint",
+    "source PostgREST RLS denies cross-owner visibility",
+    "public signup is disabled while admin-created users can authenticate",
+    "application foreign keys validate and no pg_cron job catalog is installed",
+    "persistent auth.users/auth.identities and app/recurrence row images match from one pg_dump snapshot",
+    "application foreign-key relationships validate; transient source sessions and refresh tokens were not restored",
+    "replacement GoTrue accepts original synthetic passwords and retains original account UUIDs",
+    "replacement PostgREST preserves RLS isolation and recurring task ownership",
+    "different replacement signing key invalidates source access tokens; unexported source refresh tokens fail",
+    "replacement public signup remains disabled"
+  ],
+  "single_snapshot_export_bytes": 7925,
+  "account_count": 2,
+  "email_identity_count": 2,
+  "restored_row_hashes_match": true,
+  "source_access_token_rejected_by_replacement": true,
+  "source_refresh_token_rejected_by_replacement": true
+}

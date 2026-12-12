@@ -1,0 +1,546 @@
+"""Synthetic Supabase Auth and application-data recovery acceptance.
+
+Runs two isolated Supabase PostgreSQL/GoTrue/PostgREST stacks on separate
+Docker-internal networks. No ports or host paths are published or mounted.
+All users and task data are synthetic; dump bytes and credentials stay in
+process memory and are never written to stdout or disk.
+
+Run: python scripts/test-auth-recovery.py --report documentation/verification/auth-recovery-local.json
+"""
+import argparse
+import base64
+import hashlib
+import hmac
+import json
+import pathlib
+import re
+import secrets
+import subprocess
+import sys
+import time
+import uuid
+
+sys.dont_write_bytecode = True
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+POSTGRES = 'public.ecr.aws/supabase/postgres:17.11.0.004'
+GOTRUE = 'public.ecr.aws/supabase/gotrue:v2.197.0'
+POSTGREST = 'public.ecr.aws/supabase/postgrest:v14.5'
+LABEL = 'life-is-too-short.disposable'
+OWNER_LABEL = 'auth-recovery'
+BASELINE = '20261008000000_baseline.sql'
+BROADCAST = '20261109060000_add_private_task_broadcast.sql'
+APP_TABLES = [
+    'public.projects',
+    'public.tasks',
+    'public.recurring_series',
+    'public.recurring_rule_versions',
+    'project_hierarchy_private.account_guards',
+    'recurrence_private.action_receipts',
+    'recurrence_private.completion_restart_origins',
+    'recurrence_private.generation_progress',
+    'recurrence_private.reconciliation_budgets',
+    'recurrence_private.reconciliation_turns',
+]
+AUTH_TABLES = ['auth.users', 'auth.identities']
+
+
+def run(args, *, data=None, check=True, timeout=60):
+    result = subprocess.run(
+        args,
+        input=data,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=timeout,
+    )
+    if check and result.returncode:
+        # Never echo SQL, environment, dump bytes, response bodies, or process args.
+        raise RuntimeError(f'Isolated command failed ({pathlib.Path(args[0]).name}, exit {result.returncode})')
+    return result
+
+
+def sql(container, statement, *, user='postgres', check=True):
+    result = run(
+        ['docker', 'exec', '-i', container, 'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1',
+         '-U', user, '-d', 'postgres'],
+        data=statement.encode(),
+        check=check,
+    )
+    return result.stdout.decode().strip()
+
+
+def inspect(container):
+    result = run(['docker', 'inspect', container])
+    return json.loads(result.stdout)[0]
+
+
+def verify_isolation(container, network, expected_image=None):
+    item = inspect(container)
+    labels = item['Config'].get('Labels') or {}
+    assert labels.get(LABEL) == OWNER_LABEL, 'temporary container ownership label mismatch'
+    assert item['HostConfig']['NetworkMode'] == network, 'temporary container escaped its internal network'
+    assert not item['HostConfig'].get('PortBindings'), 'temporary service has host port bindings'
+    assert all(value is None for value in (item['NetworkSettings'].get('Ports') or {}).values()), \
+        'temporary service has an active published port'
+    assert not item.get('Mounts'), 'temporary service has an unexpected host mount'
+    assert set(item['NetworkSettings'].get('Networks', {})) == {network}, \
+        'temporary service is attached to an unexpected network'
+    if expected_image:
+        assert item['Config']['Image'] == expected_image, 'temporary service image differs from the pinned test image'
+
+
+def wait_for(container, command, deadline_seconds=60):
+    deadline = time.monotonic() + deadline_seconds
+    while time.monotonic() < deadline:
+        if run(['docker', 'exec', container, *command], check=False, timeout=10).returncode == 0:
+            return
+        time.sleep(0.25)
+    raise RuntimeError('isolated service did not become ready before its deadline')
+
+
+def manifest():
+    source = (ROOT / 'scripts/recurring-tasks-local-acceptance.mjs').read_text(encoding='utf-8')
+    match = re.search(r'const migrations = \[(.*?)\];', source, re.S)
+    if not match:
+        raise RuntimeError('approved local migration manifest not found')
+    names = re.findall(r"'([^']+\.sql)'", match.group(1))
+    available = {path.name for path in (ROOT / 'supabase/migrations').glob('*.sql')}
+    if len(names) != 21 or names != sorted(names) or BROADCAST in names:
+        raise RuntimeError('approved migration manifest changed; acceptance stopped')
+    if any(name not in available for name in names):
+        raise RuntimeError('approved migration file is absent')
+    return names
+
+
+def jwt(secret, claims):
+    encode = lambda value: base64.urlsafe_b64encode(
+        json.dumps(value, separators=(',', ':')).encode()
+    ).rstrip(b'=').decode()
+    header = encode({'alg': 'HS256', 'typ': 'JWT'})
+    payload = encode(claims)
+    message = f'{header}.{payload}'.encode()
+    signature = base64.urlsafe_b64encode(hmac.new(secret, message, hashlib.sha256).digest()).rstrip(b'=').decode()
+    return f'{header}.{payload}.{signature}'
+
+
+def http(db, host, method, path, *, headers=None, body=None):
+    args = ['docker', 'exec', '-i', db, 'curl', '--silent', '--show-error', '--max-time', '10',
+            '--write-out', '\n%{http_code}', '-X', method]
+    for name, value in (headers or {}).items():
+        args += ['-H', f'{name}: {value}']
+    if body is not None:
+        args += ['--data-binary', '@-']
+    args.append(f'http://{host}{path}')
+    result = run(args, data=json.dumps(body).encode() if body is not None else None, check=False, timeout=15)
+    if result.returncode:
+        raise RuntimeError('synthetic API request failed before receiving an HTTP response')
+    response, status_text = result.stdout.rsplit(b'\n', 1)
+    try:
+        decoded = json.loads(response) if response else None
+    except json.JSONDecodeError:
+        decoded = None
+    return int(status_text), decoded
+
+
+class Stack:
+    def __init__(self, label):
+        suffix = uuid.uuid4().hex[:10]
+        self.tag = suffix
+        self.network = f'lits-auth-{label}-{suffix}'
+        self.db = f'lits-auth-db-{label}-{suffix}'
+        self.auth = f'lits-auth-gotrue-{label}-{suffix}'
+        self.rest = f'lits-auth-postgrest-{label}-{suffix}'
+        self.db_password = secrets.token_urlsafe(28)
+        self.auth_password = secrets.token_urlsafe(28)
+        self.rest_password = secrets.token_urlsafe(28)
+        self.jwt_secret = secrets.token_urlsafe(48)
+        self.containers = []
+        self.network_created = False
+
+    def create_service(self, container, alias, image, environment, command=()):
+        args = ['docker', 'create', '--pull=never', '--network', self.network,
+                '--network-alias', alias, '--name', container,
+                '--label', f'{LABEL}={OWNER_LABEL}']
+        for item in environment:
+            args += ['--env', item]
+        args.append(image)
+        args.extend(command)
+        run(args)
+        self.containers.append(container)
+        verify_isolation(container, self.network, image)
+        run(['docker', 'start', container])
+        verify_isolation(container, self.network, image)
+
+    def start(self):
+        run(['docker', 'network', 'create', '--driver', 'bridge', '--internal', self.network])
+        self.network_created = True
+        self.create_service(self.db, 'db', POSTGRES,
+                            [f'POSTGRES_PASSWORD={self.db_password}', 'POSTGRES_DB=postgres'],
+                            ['postgres', '-c', 'listen_addresses=*'])
+        wait_for(self.db, ['pg_isready', '-h', 'db', '-U', 'postgres', '-d', 'postgres'])
+
+        # Use Supabase's local bootstrap administrator only to establish the
+        # normal non-superuser Auth/PostgREST database roles in this disposable DB.
+        bootstrap = (
+            f"ALTER ROLE supabase_auth_admin WITH LOGIN PASSWORD '{self.auth_password}';"
+            f"ALTER SCHEMA auth OWNER TO supabase_auth_admin;"
+            f"GRANT USAGE, CREATE ON SCHEMA auth TO supabase_auth_admin;"
+            f"ALTER ROLE authenticator WITH LOGIN PASSWORD '{self.rest_password}';"
+        )
+        sql(self.db, bootstrap, user='supabase_admin')
+
+        self.create_service(self.auth, 'auth', GOTRUE, [
+            'GOTRUE_API_HOST=0.0.0.0', 'GOTRUE_API_PORT=9999',
+            'GOTRUE_DB_DRIVER=postgres',
+            f'GOTRUE_DB_DATABASE_URL=postgres://supabase_auth_admin:{self.auth_password}@db:5432/postgres?sslmode=disable',
+            'GOTRUE_DB_MIGRATIONS_PATH=/usr/local/etc/auth/migrations',
+            f'GOTRUE_JWT_SECRET={self.jwt_secret}', 'GOTRUE_JWT_AUD=authenticated',
+            'GOTRUE_JWT_DEFAULT_GROUP_NAME=authenticated', 'GOTRUE_JWT_EXP=600',
+            'GOTRUE_JWT_ADMIN_ROLES=service_role,supabase_admin', 'API_EXTERNAL_URL=http://auth:9999',
+            'GOTRUE_SITE_URL=http://localhost', 'GOTRUE_DISABLE_SIGNUP=true',
+            'GOTRUE_EXTERNAL_EMAIL_ENABLED=true', 'GOTRUE_EXTERNAL_PHONE_ENABLED=false',
+            'GOTRUE_MAILER_AUTOCONFIRM=true', 'GOTRUE_SMTP_ADMIN_EMAIL=synthetic@example.invalid',
+            'GOTRUE_SMTP_SENDER_NAME=Synthetic', 'GOTRUE_SMTP_HOST=localhost', 'GOTRUE_SMTP_PORT=1025',
+        ])
+        try:
+            wait_for(self.db, ['curl', '--silent', '--fail', 'http://auth:9999/health'])
+        except RuntimeError as error:
+            log_result = run(['docker', 'logs', self.auth], check=False)
+            log = (log_result.stdout + log_result.stderr).decode(errors='replace')
+            safe_tail = '\n'.join(log.splitlines()[-12:])
+            raise RuntimeError(f'{error}\nGoTrue startup log (tail):\n{safe_tail}') from None
+
+        self.create_service(self.rest, 'rest', POSTGREST, [
+            f'PGRST_DB_URI=postgres://authenticator:{self.rest_password}@db:5432/postgres?sslmode=disable',
+            'PGRST_DB_SCHEMAS=public', 'PGRST_DB_ANON_ROLE=anon',
+            'PGRST_DB_EXTRA_SEARCH_PATH=public,extensions', f'PGRST_JWT_SECRET={self.jwt_secret}',
+            'PGRST_SERVER_PORT=3000',
+        ])
+        try:
+            wait_for(self.db, ['curl', '--silent', '--fail', 'http://rest:3000/'])
+        except RuntimeError as error:
+            log_result = run(['docker', 'logs', self.rest], check=False)
+            log = (log_result.stdout + log_result.stderr).decode(errors='replace')
+            safe_tail = '\n'.join(log.splitlines()[-12:])
+            raise RuntimeError(f'{error}\nPostgREST startup log (tail):\n{safe_tail}') from None
+        return self
+
+    def apply_application_migrations(self, names):
+        for name in names[names.index(BASELINE):]:
+            path = ROOT / 'supabase/migrations' / name
+            result = run(
+                ['docker', 'exec', '-i', self.db, 'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1',
+                 '-U', 'postgres', '-d', 'postgres'],
+                data=path.read_bytes(), check=False, timeout=60,
+            )
+            if result.returncode:
+                raise RuntimeError(f'approved application migration failed ({name}, exit {result.returncode})')
+
+    def cleanup(self):
+        for container in reversed(self.containers):
+            inspected = run(['docker', 'inspect', container], check=False)
+            if inspected.returncode == 0:
+                item = json.loads(inspected.stdout)[0]
+                labels = item['Config'].get('Labels') or {}
+                if labels.get(LABEL) != OWNER_LABEL or container not in (self.db, self.auth, self.rest):
+                    raise RuntimeError('refused cleanup of a container not owned by this harness')
+                run(['docker', 'rm', '--force', container])
+        if self.network_created:
+            network = run(['docker', 'network', 'inspect', self.network], check=False)
+            if network.returncode == 0:
+                item = json.loads(network.stdout)[0]
+                assert item['Internal'] and not item['Containers'], 'refused cleanup of a nonempty or external network'
+                run(['docker', 'network', 'rm', self.network])
+
+
+def enable_local_conversion(stack):
+    # Temporary test-only client grant; never part of a checked-in migration.
+    sql(stack.db, "GRANT EXECUTE ON FUNCTION public.convert_task_to_recurring(uuid,uuid,timestamptz,jsonb) TO authenticated; NOTIFY pgrst, 'reload schema';", user='supabase_admin')
+
+
+def app_headers(stack, access_token):
+    anon_key = jwt(stack.jwt_secret.encode(), {'role': 'anon', 'iat': int(time.time()), 'exp': int(time.time()) + 600})
+    return {'apikey': anon_key, 'Authorization': f'Bearer {access_token}', 'Content-Type': 'application/json'}
+
+
+def create_and_login(stack, email):
+    service_key = jwt(stack.jwt_secret.encode(), {'role': 'service_role', 'iat': int(time.time()), 'exp': int(time.time()) + 600})
+    password = f'Synthetic-{secrets.token_urlsafe(15)}-9A!'
+    status, user = http(stack.db, 'auth:9999', 'POST', '/admin/users',
+                        headers={'Authorization': f'Bearer {service_key}', 'Content-Type': 'application/json'},
+                        body={'email': email, 'password': password, 'email_confirm': True})
+    assert status == 200 and isinstance(user, dict) and user.get('id'), 'synthetic Auth admin user creation failed'
+    status, session = http(stack.db, 'auth:9999', 'POST', '/token?grant_type=password',
+                           headers={'Content-Type': 'application/json'},
+                           body={'email': email, 'password': password})
+    assert status == 200 and session.get('access_token') and session.get('refresh_token'), \
+        'synthetic email/password sign-in failed'
+    return {'id': user['id'], 'email': email, 'password': password,
+            'access': session['access_token'], 'refresh': session['refresh_token']}
+
+
+def create_owned_records(stack, user, other):
+    headers = app_headers(stack, user['access'])
+    status, project = http(stack.db, 'rest:3000', 'POST', '/projects?select=id,user_id,name',
+                           headers={**headers, 'Prefer': 'return=representation'},
+                           body={'user_id': user['id'], 'name': 'Synthetic owner project'})
+    assert status == 201 and project and project[0]['user_id'] == user['id'], \
+        f'owner project creation through PostgREST failed (HTTP {status}, error code {project.get("code") if isinstance(project, dict) else "none"}, message {project.get("message") if isinstance(project, dict) else "none"})'
+    status, other_project = http(stack.db, 'rest:3000', 'POST', '/projects?select=id,user_id,name',
+                                 headers=app_headers(stack, other['access']) | {'Prefer': 'return=representation'},
+                                 body={'user_id': other['id'], 'name': 'Synthetic other-owner project'})
+    assert status == 201 and other_project and other_project[0]['user_id'] == other['id'], \
+        f'second owner project creation through PostgREST failed (HTTP {status}, error code {other_project.get("code") if isinstance(other_project, dict) else "none"})'
+    planned = sql(stack.db, 'SELECT (current_date + 7)::text')
+    status, task = http(stack.db, 'rest:3000', 'POST', '/tasks?select=id,user_id,title,updated_at,planned_date,project_id',
+                        headers={**headers, 'Prefer': 'return=representation'},
+                        body={'user_id': user['id'], 'title': 'Synthetic recurring routine', 'project_id': project[0]['id'],
+                              'planned_date': planned, 'is_done': False, 'status': 'todo'})
+    assert status == 201 and task and task[0]['user_id'] == user['id'], \
+        f'owner task creation through PostgREST failed (HTTP {status}, error code {task.get("code") if isinstance(task, dict) else "none"})'
+    request_id = str(uuid.uuid4())
+    rule = {'mode': 'fixed', 'frequency': 'day', 'interval': 1, 'weekdays': None,
+            'anchor_date': planned, 'end_date': None, 'date_field': 'planned_date',
+            'timezone': 'UTC', 'unfinished_policy': 'replace'}
+    status, receipt = http(stack.db, 'rest:3000', 'POST', '/rpc/convert_task_to_recurring',
+                           headers=headers, body={'p_task_id': task[0]['id'], 'p_request_id': request_id,
+                                                  'p_expected_updated_at': task[0]['updated_at'], 'p_rule': rule})
+    assert status == 200 and receipt and receipt.get('series_id') and receipt.get('rule_id'), \
+        'recurring conversion RPC through authenticated PostgREST failed'
+    return {'owner_project_id': project[0]['id'], 'other_project_id': other_project[0]['id'],
+            'task_id': task[0]['id'], 'series_id': receipt['series_id'], 'rule_id': receipt['rule_id'],
+            'request_id': request_id}
+
+
+def validate_owner_api(stack, owner, other, ids):
+    for user, hidden in ((owner, ids['other_project_id']), (other, ids['owner_project_id'])):
+        headers = app_headers(stack, user['access'])
+        status, rows = http(stack.db, 'rest:3000', 'GET', '/projects?select=id,user_id,name&order=name', headers=headers)
+        assert status == 200 and rows and all(row['user_id'] == user['id'] for row in rows), \
+            'PostgREST owner-scoped project read failed'
+        assert not any(row['id'] == hidden for row in rows), 'cross-owner project row was visible'
+    status, hidden_task = http(stack.db, 'rest:3000', 'GET', f"/tasks?id=eq.{ids['task_id']}&select=id,user_id,recurring_series_id",
+                              headers=app_headers(stack, other['access']))
+    assert status == 200 and hidden_task == [], 'cross-owner task read was not filtered by RLS'
+    status, recurring = http(stack.db, 'rest:3000', 'GET', f"/tasks?id=eq.{ids['task_id']}&select=id,user_id,recurring_series_id,recurrence_rule_id",
+                             headers=app_headers(stack, owner['access']))
+    assert status == 200 and len(recurring) == 1 and recurring[0]['recurring_series_id'] == ids['series_id'], \
+        'owner could not read recurrence state through PostgREST'
+
+
+def table_hash(stack, table):
+    # Hash row images in process memory; never write or print credential rows.
+    schema, name = table.split('.', 1)
+    sql_name = '"' + schema + '"."' + name + '"'
+    expression = f"coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text),'[]'::jsonb)::text"
+    value = sql(stack.db, f'SELECT {expression} FROM {sql_name} t', user='supabase_admin')
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def export_selected_rows(stack, tables):
+    args = ['docker', 'exec', stack.db, 'pg_dump', '-U', 'supabase_admin', '-d', 'postgres',
+            '--data-only', '--no-owner', '--no-privileges', '--no-comments']
+    for table in tables:
+        args += ['--table', table]
+    result = run(args, check=False, timeout=120)
+    if result.returncode:
+        raise RuntimeError('single-snapshot synthetic Auth/application export failed')
+    return bytearray(result.stdout)
+
+
+def import_selected_rows(stack, dump):
+    prefix = b'BEGIN;\nSET LOCAL session_replication_role = replica;\n'
+    suffix = b'\nCOMMIT;\n'
+    result = run(['docker', 'exec', '-i', stack.db, 'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1',
+                  '-U', 'supabase_admin', '-d', 'postgres'], data=prefix + bytes(dump) + suffix,
+                 check=False, timeout=120)
+    if result.returncode:
+        raise RuntimeError('synthetic selected-row restore failed')
+    restored_setting = sql(stack.db, 'SHOW session_replication_role', user='supabase_admin')
+    assert restored_setting == 'origin', 'restore session replication state leaked into a new connection'
+
+
+def assert_catalog_integrity(stack):
+    query = """
+    SELECT count(*) FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace
+    WHERE c.contype='f' AND n.nspname IN ('public','project_hierarchy_private','recurrence_private') AND NOT c.convalidated
+    """
+    assert sql(stack.db, query, user='supabase_admin') == '0', 'an application foreign key is unvalidated'
+    audit = """
+    DO $$
+    DECLARE f record; joins text; all_present text; all_empty text; predicate text; violations bigint;
+    BEGIN
+      FOR f IN
+        SELECT c.conname,c.conrelid,c.confrelid,c.conkey,c.confkey,c.confmatchtype
+        FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace
+        WHERE c.contype='f' AND n.nspname IN ('public','project_hierarchy_private','recurrence_private')
+      LOOP
+        SELECT string_agg(format('child.%I = parent.%I',ca.attname,pa.attname),' AND ' ORDER BY k.ordinality),
+               string_agg(format('child.%I IS NOT NULL',ca.attname),' AND ' ORDER BY k.ordinality),
+               string_agg(format('child.%I IS NULL',ca.attname),' AND ' ORDER BY k.ordinality)
+        INTO joins,all_present,all_empty
+        FROM unnest(f.conkey,f.confkey) WITH ORDINALITY k(child_key,parent_key,ordinality)
+        JOIN pg_attribute ca ON ca.attrelid=f.conrelid AND ca.attnum=k.child_key
+        JOIN pg_attribute pa ON pa.attrelid=f.confrelid AND pa.attnum=k.parent_key;
+        predicate := CASE WHEN f.confmatchtype='s' THEN all_present ELSE 'NOT ('||all_empty||')' END;
+        EXECUTE format('SELECT count(*) FROM %s child WHERE %s AND NOT EXISTS (SELECT 1 FROM %s parent WHERE %s)',
+                       f.conrelid::regclass,predicate,f.confrelid::regclass,joins) INTO violations;
+        IF violations <> 0 THEN
+          RAISE EXCEPTION 'foreign key % has % unmatched row(s)',f.conname,violations;
+        END IF;
+      END LOOP;
+    END $$;
+    """
+    sql(stack.db, audit, user='supabase_admin')
+    assert sql(stack.db, "SELECT count(*) FROM public.projects p LEFT JOIN auth.users u ON u.id=p.user_id WHERE u.id IS NULL", user='supabase_admin') == '0'
+    assert sql(stack.db, "SELECT count(*) FROM public.tasks t LEFT JOIN auth.users u ON u.id=t.user_id WHERE u.id IS NULL", user='supabase_admin') == '0'
+    assert sql(stack.db, "SELECT count(*) FROM public.tasks t LEFT JOIN public.recurring_series s ON s.id=t.recurring_series_id AND s.user_id=t.user_id WHERE t.recurring_series_id IS NOT NULL AND s.id IS NULL", user='supabase_admin') == '0'
+    assert sql(stack.db, "SELECT to_regclass('cron.job') IS NULL", user='supabase_admin') == 't', \
+        'unexpected pg_cron job catalog present in the isolated recovery environment'
+
+
+def auth_settings(stack):
+    status, body = http(stack.db, 'auth:9999', 'GET', '/settings')
+    assert status == 200 and body.get('disable_signup') is True, 'GoTrue public registration was not disabled'
+    return True
+
+
+def signup_denied(stack, email):
+    before = sql(stack.db, 'SELECT count(*) FROM auth.users', user='supabase_admin')
+    status, _ = http(stack.db, 'auth:9999', 'POST', '/signup', headers={'Content-Type': 'application/json'},
+                     body={'email': email, 'password': 'Synthetic-NoSignup-9A!'})
+    after = sql(stack.db, 'SELECT count(*) FROM auth.users', user='supabase_admin')
+    assert status in (400, 403, 422) and before == after, \
+        f'public signup was not denied without creating an Auth user (HTTP {status}, count {before}->{after})'
+
+
+def refresh_rejected(stack, token):
+    status, _ = http(stack.db, 'auth:9999', 'POST', '/token?grant_type=refresh_token',
+                     headers={'Content-Type': 'application/json'}, body={'refresh_token': token})
+    assert status in (400, 401), 'source refresh token unexpectedly worked on replacement Auth'
+
+
+def application_manifest_hash(names):
+    entries = []
+    for name in names:
+        contents = (ROOT / 'supabase/migrations' / name).read_bytes()
+        entries.append(f'{name} {hashlib.sha256(contents).hexdigest()}')
+    return hashlib.sha256('\n'.join(entries).encode()).hexdigest()
+
+
+def run_acceptance():
+    names = manifest()
+    tables = AUTH_TABLES + APP_TABLES
+    source = target = None
+    report = {
+        'test': 'synthetic-supabase-auth-application-recovery',
+        'status': 'passed',
+        'generated_data_only': True,
+        'images': {'postgres': POSTGRES, 'gotrue': GOTRUE, 'postgrest': POSTGREST},
+        'network_mode': 'two isolated Docker internal networks; no host ports, no host network, no mounts',
+        'migration_manifest_count': len(names),
+        'broadcast_migration_excluded': BROADCAST not in names,
+        'migration_manifest_sha256': application_manifest_hash(names),
+        'auth_export_tables': AUTH_TABLES,
+        'application_export_tables': APP_TABLES,
+        'completed': [],
+    }
+    try:
+        source = Stack('source')
+        source.start()
+        source.apply_application_migrations(names)
+        enable_local_conversion(source)
+        assert auth_settings(source)
+        owner = create_and_login(source, f'owner-{source.tag}@example.invalid')
+        other = create_and_login(source, f'other-{source.tag}@example.invalid')
+        ids = create_owned_records(source, owner, other)
+        validate_owner_api(source, owner, other, ids)
+        signup_denied(source, f'signup-blocked-{source.tag}@example.invalid')
+        assert_catalog_integrity(source)
+        report['completed'] += [
+            'two real GoTrue email/password accounts authenticate',
+            'two distinct project owners create data through authenticated PostgREST',
+            'one owner converts a task to fixed recurrence through the actual RPC adapter endpoint',
+            'source PostgREST RLS denies cross-owner visibility',
+            'public signup is disabled while admin-created users can authenticate',
+            'application foreign keys validate and no pg_cron job catalog is installed',
+        ]
+
+        before = {table: table_hash(source, table) for table in tables}
+        dump = export_selected_rows(source, tables)
+        report['single_snapshot_export_bytes'] = len(dump)
+        if not dump or b'auth.users' not in dump or b'public.recurring_series' not in dump:
+            raise RuntimeError('single-snapshot dump did not contain all expected selected tables')
+
+        target = Stack('target')
+        target.start()
+        target.apply_application_migrations(names)
+        assert auth_settings(target)
+        import_selected_rows(target, dump)
+        dump[:] = b'\0' * len(dump)
+        del dump
+        after = {table: table_hash(target, table) for table in tables}
+        assert before == after, 'restored persistent Auth/application row images differ from source snapshot'
+        assert_catalog_integrity(target)
+        assert sql(target.db, 'SELECT count(*) FROM auth.sessions', user='supabase_admin') == '0'
+        assert sql(target.db, 'SELECT count(*) FROM auth.refresh_tokens', user='supabase_admin') == '0'
+
+        # Existing accounts are restored, so sign in rather than admin-create them.
+        def login_existing(stack, account):
+            status, session = http(stack.db, 'auth:9999', 'POST', '/token?grant_type=password',
+                                   headers={'Content-Type': 'application/json'},
+                                   body={'email': account['email'], 'password': account['password']})
+            assert status == 200 and session.get('access_token') and session.get('refresh_token'), \
+                'restored synthetic account did not accept its original password'
+            return session
+
+        owner_target = login_existing(target, owner)
+        other_target = login_existing(target, other)
+        assert owner_target.get('user', {}).get('id') == owner['id']
+        assert other_target.get('user', {}).get('id') == other['id']
+        target_owner = {'id': owner['id'], 'access': owner_target['access_token']}
+        target_other = {'id': other['id'], 'access': other_target['access_token']}
+        validate_owner_api(target, target_owner, target_other, ids)
+        signup_denied(target, f'replacement-signup-blocked-{target.tag}@example.invalid')
+        source_token_status, _ = http(target.db, 'rest:3000', 'GET', '/projects?select=id',
+                                      headers=app_headers(target, owner['access']))
+        assert source_token_status == 401, 'source project access token remained valid against replacement PostgREST'
+        refresh_rejected(target, owner['refresh'])
+
+        count_identities = sql(target.db, 'SELECT count(*) FROM auth.identities', user='supabase_admin')
+        count_users = sql(target.db, 'SELECT count(*) FROM auth.users', user='supabase_admin')
+        assert count_users == '2' and count_identities == '2', 'restored account or email identity count was unexpected'
+        report['completed'] += [
+            'persistent auth.users/auth.identities and app/recurrence row images match from one pg_dump snapshot',
+            'application foreign-key relationships validate; transient source sessions and refresh tokens were not restored',
+            'replacement GoTrue accepts original synthetic passwords and retains original account UUIDs',
+            'replacement PostgREST preserves RLS isolation and recurring task ownership',
+            'different replacement signing key invalidates source access tokens; unexported source refresh tokens fail',
+            'replacement public signup remains disabled',
+        ]
+        report['account_count'] = 2
+        report['email_identity_count'] = 2
+        report['restored_row_hashes_match'] = True
+        report['source_access_token_rejected_by_replacement'] = True
+        report['source_refresh_token_rejected_by_replacement'] = True
+        return report
+    finally:
+        for stack in (target, source):
+            if stack is not None:
+                stack.cleanup()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--report', type=pathlib.Path)
+    args = parser.parse_args()
+    report = run_acceptance()
+    rendered = json.dumps(report, indent=2) + '\n'
+    if args.report:
+        path = args.report if args.report.is_absolute() else ROOT / args.report
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(rendered, encoding='utf-8')
+    print(rendered, end='')
+
+
+if __name__ == '__main__':
+    main()
