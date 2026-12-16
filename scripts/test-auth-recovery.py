@@ -12,11 +12,13 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 import pathlib
 import re
 import secrets
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 
@@ -44,13 +46,14 @@ APP_TABLES = [
 AUTH_TABLES = ['auth.users', 'auth.identities']
 
 
-def run(args, *, data=None, check=True, timeout=60):
+def run(args, *, data=None, check=True, timeout=60, env=None):
     result = subprocess.run(
         args,
         input=data,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         timeout=timeout,
+        env=env,
     )
     if check and result.returncode:
         # Never echo SQL, environment, dump bytes, response bodies, or process args.
@@ -224,8 +227,11 @@ class Stack:
             raise RuntimeError(f'{error}\nPostgREST startup log (tail):\n{safe_tail}') from None
         return self
 
-    def apply_application_migrations(self, names):
-        for name in names[names.index(BASELINE):]:
+    def apply_application_migrations(self, names, *, schema_mode='recurrence-installed'):
+        migration_names = names if schema_mode == 'recurrence-installed' else names[:8]
+        if schema_mode not in ('pre-recurrence', 'recurrence-installed'):
+            raise RuntimeError('unsupported synthetic recovery schema mode')
+        for name in migration_names[migration_names.index(BASELINE):]:
             path = ROOT / 'supabase/migrations' / name
             result = run(
                 ['docker', 'exec', '-i', self.db, 'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1',
@@ -359,7 +365,221 @@ def import_selected_rows(stack, dump):
     assert restored_setting == 'origin', 'restore session replication state leaked into a new connection'
 
 
-def assert_catalog_integrity(stack):
+def create_pre_recurrence_records(stack, owner, other):
+    owner_headers = app_headers(stack, owner['access'])
+    other_headers = app_headers(stack, other['access'])
+    status, project = http(stack.db, 'rest:3000', 'POST', '/projects?select=id,user_id,name',
+                           headers={**owner_headers, 'Prefer': 'return=representation'},
+                           body={'user_id': owner['id'], 'name': 'Synthetic pre-recurrence project'})
+    assert status == 201 and project and project[0]['user_id'] == owner['id'], \
+        'pre-recurrence owner project creation failed'
+    status, other_project = http(stack.db, 'rest:3000', 'POST', '/projects?select=id,user_id,name',
+                                 headers={**other_headers, 'Prefer': 'return=representation'},
+                                 body={'user_id': other['id'], 'name': 'Synthetic second-owner project'})
+    assert status == 201 and other_project and other_project[0]['user_id'] == other['id'], \
+        'pre-recurrence second-owner project creation failed'
+    planned = sql(stack.db, 'SELECT (current_date + 7)::text')
+    status, task = http(stack.db, 'rest:3000', 'POST', '/tasks?select=id,user_id,title,planned_date,project_id',
+                        headers={**owner_headers, 'Prefer': 'return=representation'},
+                        body={'user_id': owner['id'], 'title': 'Synthetic pre-recurrence task',
+                              'project_id': project[0]['id'], 'planned_date': planned,
+                              'is_done': False, 'status': 'todo'})
+    assert status == 201 and task and task[0]['user_id'] == owner['id'], \
+        'pre-recurrence owner task creation failed'
+    return {'owner_project_id': project[0]['id'], 'other_project_id': other_project[0]['id'],
+            'task_id': task[0]['id']}
+
+
+def validate_pre_recurrence_api(stack, owner, other, ids):
+    for user, hidden in ((owner, ids['other_project_id']), (other, ids['owner_project_id'])):
+        status, rows = http(stack.db, 'rest:3000', 'GET', '/projects?select=id,user_id,name&order=name',
+                            headers=app_headers(stack, user['access']))
+        assert status == 200 and rows and all(row['user_id'] == user['id'] for row in rows), \
+            'pre-recurrence owner-scoped project read failed'
+        assert not any(row['id'] == hidden for row in rows), 'pre-recurrence cross-owner project was visible'
+    status, hidden_task = http(stack.db, 'rest:3000', 'GET',
+                               f"/tasks?id=eq.{ids['task_id']}&select=id,user_id",
+                               headers=app_headers(stack, other['access']))
+    assert status == 200 and hidden_task == [], 'pre-recurrence cross-owner task was visible'
+
+
+def export_with_pinned_supabase_cli(stack, schema_mode):
+    cli = ROOT / 'node_modules/.pnpm/@supabase+cli-windows-x64@2.120.0/node_modules/@supabase/cli-windows-x64/bin/supabase.exe'
+    if not cli.is_file():
+        raise RuntimeError('pinned Windows Supabase CLI binary is unavailable in node_modules')
+    auth_tables = sql(stack.db, "SELECT tablename FROM pg_tables WHERE schemaname='auth' ORDER BY tablename",
+                      user='supabase_admin').splitlines()
+    excluded_auth_tables = [f'auth.{name}' for name in auth_tables if name not in ('users', 'identities')]
+    schemas = ('auth,public,project_hierarchy_private' if schema_mode == 'pre-recurrence'
+               else 'auth,public,project_hierarchy_private,recurrence_private')
+    network_id = run(['docker', 'network', 'inspect', '--format', '{{.Id}}', stack.network]).stdout.decode().strip()
+    with tempfile.TemporaryDirectory(prefix='lits-auth-cli-') as temp:
+        temp_path = pathlib.Path(temp)
+        dump_path = temp_path / 'auth-and-app.sql'
+        seed_path = temp_path / 'validator-seed.sql'
+        version_path = temp_path / 'cli-version.txt'
+        seed_tables = (['public.projects', 'public.tasks', 'project_hierarchy_private.account_guards']
+                       if schema_mode == 'pre-recurrence' else APP_TABLES)
+        seed_lines = ['-- PostgreSQL database dump']
+        for table in seed_tables:
+            schema, name = table.split('.', 1)
+            seed_lines.extend([f'COPY {schema}.{name} (id) FROM stdin;', r'\.'])
+        seed_lines.extend(['-- PostgreSQL database dump complete', r'\unrestrict synthetic-token'])
+        seed_path.write_text('\n'.join(seed_lines) + '\n', encoding='utf-8')
+        isolated_env = {key: value for key, value in os.environ.items()
+                        if not key.upper().startswith('SUPABASE_')}
+        isolated_env.update({
+            'USERPROFILE': temp,
+            'APPDATA': str(temp_path / 'AppData'),
+            'LOCALAPPDATA': str(temp_path / 'LocalAppData'),
+            'SUPABASE_TELEMETRY_DISABLED': 'true',
+            'LITS_TEST_REPO': str(ROOT),
+            'LITS_SUPABASE_CLI': str(cli),
+            'LITS_SUPABASE_DB_URL': f'postgresql://postgres:{stack.db_password}@db:5432/postgres',
+            'LITS_SUPABASE_NETWORK_ID': network_id,
+            'LITS_SUPABASE_DUMP_PATH': str(dump_path),
+            'LITS_SUPABASE_SEED_DUMP': str(seed_path),
+            'LITS_SUPABASE_VERSION_PATH': str(version_path),
+            'LITS_SUPABASE_SCHEMA_MODE': schema_mode,
+            'LITS_SUPABASE_SCHEMAS': schemas,
+            'LITS_SUPABASE_EXCLUDED_AUTH_TABLES': json.dumps(excluded_auth_tables),
+        })
+        powershell_script = temp_path / 'invoke-cli-through-backup.ps1'
+        powershell_script.write_text(r"""$ErrorActionPreference = 'Stop'
+$backupScript = Join-Path $env:LITS_TEST_REPO 'scripts\backup-prod.ps1'
+. $backupScript -ExpectedProjectRef 'aaaaaaaaaaaaaaaaaaaa' -ExpectedSchemaMode $env:LITS_SUPABASE_SCHEMA_MODE -ValidateDumpPath $env:LITS_SUPABASE_SEED_DUMP | Out-Null
+$version = Invoke-BackupCli -Arguments @('--version') -Executable $env:LITS_SUPABASE_CLI
+if ($version.Trim() -cne '2.120.0') { throw 'The isolated command did not return the pinned Supabase CLI version.' }
+[System.IO.File]::WriteAllText($env:LITS_SUPABASE_VERSION_PATH, $version.Trim(), [System.Text.UTF8Encoding]::new($false))
+$excludedTables = ConvertFrom-Json -InputObject $env:LITS_SUPABASE_EXCLUDED_AUTH_TABLES
+$cliArguments = @('db', 'dump', '--db-url', $env:LITS_SUPABASE_DB_URL, '--data-only', '--schema', $env:LITS_SUPABASE_SCHEMAS, '--use-copy', '--file', $env:LITS_SUPABASE_DUMP_PATH, '--network-id', $env:LITS_SUPABASE_NETWORK_ID, '--workdir', $env:LITS_TEST_REPO)
+foreach ($table in $excludedTables) { $cliArguments += @('--exclude', $table) }
+[void](Invoke-BackupCli -Arguments $cliArguments -Executable $env:LITS_SUPABASE_CLI)
+""", encoding='utf-8')
+        result = run(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+                      str(powershell_script)], check=False, timeout=180, env=isolated_env)
+        if result.returncode:
+            diagnostics = result.stdout.decode(errors='replace') + result.stderr.decode(errors='replace')
+            diagnostics = diagnostics.replace(stack.db_password, '<synthetic-password-redacted>')
+            diagnostics = re.sub(r'postgresql://[^\s\"\']+', '<synthetic-db-url-redacted>', diagnostics)
+            diagnostics = '\n'.join(line for line in diagnostics.splitlines()
+                                    if not re.match(r'\s*(COPY\s|INSERT\s|UPDATE\s|DELETE\s|-- PostgreSQL)', line))
+            raise RuntimeError(
+                f'pinned Supabase CLI synthetic export failed in {schema_mode} mode '
+                f'(exit {result.returncode}); sanitized diagnostic tail: {diagnostics[-1200:]}'
+            )
+        if not dump_path.is_file() or dump_path.stat().st_size == 0:
+            raise RuntimeError(f'pinned Supabase CLI produced no dump in {schema_mode} mode')
+        version = version_path.read_text(encoding='utf-8')
+        dump_bytes = dump_path.read_bytes()
+        digest = hashlib.sha256(dump_bytes).hexdigest()
+        if not hmac.compare_digest(digest, hashlib.sha256(dump_path.read_bytes()).hexdigest()):
+            raise RuntimeError('synthetic CLI dump changed before transactional restore')
+        dump_text = dump_bytes.decode('utf-8')
+        headers = re.findall(r'^COPY\s+"?([\w]+)"?\."?([\w]+)"?\s*\(', dump_text, re.M)
+        observed = [f'{schema}.{table}' for schema, table in headers]
+        expected_app = (['public.projects', 'public.tasks', 'project_hierarchy_private.account_guards']
+                        if schema_mode == 'pre-recurrence' else APP_TABLES)
+        expected_tables = set(['auth.users', 'auth.identities', *expected_app])
+        if set(observed) != expected_tables or len(observed) != len(expected_tables):
+            raise RuntimeError(f'pinned CLI emitted unexpected table coverage in {schema_mode} mode')
+        if '-- PostgreSQL database dump complete' not in dump_text:
+            raise RuntimeError(f'pinned CLI dump was incomplete in {schema_mode} mode')
+        return {
+            'cli_version': version,
+            'schema_mode': schema_mode,
+            'auth_table_inventory': auth_tables,
+            'excluded_auth_table_count': len(excluded_auth_tables),
+            'copy_table_count': len(observed),
+            'copy_tables': observed,
+            'dump_bytes': len(dump_bytes),
+            'dump_sha256_rechecked_before_restore': True,
+            'dump': bytearray(dump_bytes),
+        }
+
+
+def run_cli_recovery_mode(schema_mode, names):
+    recurrence = schema_mode == 'recurrence-installed'
+    source = target = None
+    try:
+        source = Stack(f'cli-{schema_mode}-source')
+        source.start()
+        source.apply_application_migrations(names, schema_mode=schema_mode)
+        if recurrence:
+            enable_local_conversion(source)
+        assert auth_settings(source)
+        owner = create_and_login(source, f'cli-owner-{source.tag}@example.invalid')
+        other = create_and_login(source, f'cli-other-{source.tag}@example.invalid')
+        ids = (create_owned_records(source, owner, other) if recurrence
+               else create_pre_recurrence_records(source, owner, other))
+        if recurrence:
+            validate_owner_api(source, owner, other, ids)
+        else:
+            validate_pre_recurrence_api(source, owner, other, ids)
+        assert int(sql(source.db, 'SELECT count(*) FROM auth.sessions', user='supabase_admin')) >= 2
+        assert int(sql(source.db, 'SELECT count(*) FROM auth.refresh_tokens', user='supabase_admin')) >= 2
+        assert_catalog_integrity(source, recurrence=recurrence)
+        app_tables = APP_TABLES if recurrence else [
+            'public.projects', 'public.tasks', 'project_hierarchy_private.account_guards']
+        tables = AUTH_TABLES + app_tables
+        before = {table: table_hash(source, table) for table in tables}
+        cli_result = export_with_pinned_supabase_cli(source, schema_mode)
+
+        target = Stack(f'cli-{schema_mode}-target')
+        target.start()
+        target.apply_application_migrations(names, schema_mode=schema_mode)
+        assert auth_settings(target)
+        import_selected_rows(target, cli_result['dump'])
+        cli_result['dump'][:] = b'\0' * len(cli_result['dump'])
+        del cli_result['dump']
+        after = {table: table_hash(target, table) for table in tables}
+        assert before == after, f'pinned CLI {schema_mode} restore changed persistent Auth/application rows'
+        assert_catalog_integrity(target, recurrence=recurrence)
+        assert sql(target.db, 'SELECT count(*) FROM auth.sessions', user='supabase_admin') == '0'
+        assert sql(target.db, 'SELECT count(*) FROM auth.refresh_tokens', user='supabase_admin') == '0'
+
+        def login_existing(stack, account):
+            status, session = http(stack.db, 'auth:9999', 'POST', '/token?grant_type=password',
+                                   headers={'Content-Type': 'application/json'},
+                                   body={'email': account['email'], 'password': account['password']})
+            assert status == 200 and session.get('access_token') and session.get('refresh_token'), \
+                f'{schema_mode} CLI-restored password sign-in failed'
+            assert session.get('user', {}).get('id') == account['id'], \
+                f'{schema_mode} CLI restore changed a persistent Auth UUID'
+            return session
+
+        owner_target = login_existing(target, owner)
+        other_target = login_existing(target, other)
+        target_owner = {'id': owner['id'], 'access': owner_target['access_token']}
+        target_other = {'id': other['id'], 'access': other_target['access_token']}
+        if recurrence:
+            validate_owner_api(target, target_owner, target_other, ids)
+        else:
+            validate_pre_recurrence_api(target, target_owner, target_other, ids)
+        signup_denied(target, f'cli-signup-blocked-{target.tag}@example.invalid')
+        source_status, _ = http(target.db, 'rest:3000', 'GET', '/projects?select=id',
+                                headers=app_headers(target, owner['access']))
+        assert source_status == 401, f'{schema_mode} source access token was accepted by replacement'
+        refresh_rejected(target, owner['refresh'])
+        return {
+            **{key: value for key, value in cli_result.items() if key != 'dump'},
+            'transactional_restore': 'passed',
+            'persistent_auth_and_application_row_images_match': True,
+            'password_authentication_and_original_uuids': 'passed',
+            'rls_owner_isolation': 'passed',
+            'foreign_key_integrity': 'passed',
+            'transient_tokens_omitted': 'passed',
+            'old_access_and_refresh_tokens_rejected': 'passed',
+            'public_registration_disabled': 'passed',
+            'worker_execution_absent': 'passed',
+        }
+    finally:
+        for stack in (target, source):
+            if stack is not None:
+                stack.cleanup()
+
+
+def assert_catalog_integrity(stack, *, recurrence=True):
     query = """
     SELECT count(*) FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace
     WHERE c.contype='f' AND n.nspname IN ('public','project_hierarchy_private','recurrence_private') AND NOT c.convalidated
@@ -393,7 +613,8 @@ def assert_catalog_integrity(stack):
     sql(stack.db, audit, user='supabase_admin')
     assert sql(stack.db, "SELECT count(*) FROM public.projects p LEFT JOIN auth.users u ON u.id=p.user_id WHERE u.id IS NULL", user='supabase_admin') == '0'
     assert sql(stack.db, "SELECT count(*) FROM public.tasks t LEFT JOIN auth.users u ON u.id=t.user_id WHERE u.id IS NULL", user='supabase_admin') == '0'
-    assert sql(stack.db, "SELECT count(*) FROM public.tasks t LEFT JOIN public.recurring_series s ON s.id=t.recurring_series_id AND s.user_id=t.user_id WHERE t.recurring_series_id IS NOT NULL AND s.id IS NULL", user='supabase_admin') == '0'
+    if recurrence:
+        assert sql(stack.db, "SELECT count(*) FROM public.tasks t LEFT JOIN public.recurring_series s ON s.id=t.recurring_series_id AND s.user_id=t.user_id WHERE t.recurring_series_id IS NOT NULL AND s.id IS NULL", user='supabase_admin') == '0'
     assert sql(stack.db, "SELECT to_regclass('cron.job') IS NULL", user='supabase_admin') == 't', \
         'unexpected pg_cron job catalog present in the isolated recovery environment'
 
@@ -436,7 +657,7 @@ def run_acceptance():
         'status': 'passed',
         'generated_data_only': True,
         'images': {'postgres': POSTGRES, 'gotrue': GOTRUE, 'postgrest': POSTGREST},
-        'network_mode': 'two isolated Docker internal networks; no host ports, no host network, no mounts',
+        'network_mode': 'all source/replacement pairs use owned Docker internal networks; no host ports, host networking, or mounts',
         'migration_manifest_count': len(names),
         'broadcast_migration_excluded': BROADCAST not in names,
         'migration_manifest_sha256': application_manifest_hash(names),
@@ -522,6 +743,15 @@ def run_acceptance():
         report['restored_row_hashes_match'] = True
         report['source_access_token_rejected_by_replacement'] = True
         report['source_refresh_token_rejected_by_replacement'] = True
+        cli_results = [run_cli_recovery_mode(mode, names)
+                       for mode in ('pre-recurrence', 'recurrence-installed')]
+        report['pinned_cli_schema_mode_roundtrips'] = cli_results
+        report['auth_table_inventory_from_synthetic_gotrue'] = cli_results[-1]['auth_table_inventory']
+        report['completed'] += [
+            'pinned Supabase CLI v2.120.0 exports and transactionally restores both supported schema modes through Windows PowerShell 5.1',
+            'CLI Auth COPY coverage is allowlisted to users and identities; all other discovered Auth tables are excluded',
+            'CLI dump hashes are rechecked before restore and complete COPY/footer framing is validated',
+        ]
         return report
     finally:
         for stack in (target, source):

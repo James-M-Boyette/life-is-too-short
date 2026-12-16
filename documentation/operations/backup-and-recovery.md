@@ -93,14 +93,15 @@ Before relying on a Dashboard restore feature, inspect these items in the owner-
 3. In **Authentication → Sign In / Providers** (Dashboard labels can move), verify which providers, MFA, SSO, and identity types are active. This written minimum assumes the existing two-user email/password setup. If another provider, MFA, passkeys, SSO, or custom Auth hook is active, stop and review its tables/configuration before using this subset.
 4. Confirm the project reference privately against `supabase/.temp/project-ref` and the source configuration. Do not put credentials or raw Dashboard output into the recovery report.
 
-If the Dashboard has no usable managed recovery point, the owner can take one manual SQL export without changing plans or the production backup script. The export command below follows the pinned repository versions (`pnpm` 9.15.9 and Supabase CLI 2.120.0), but its exact combined Auth command has not yet been exercised end-to-end on the pinned CLI. See the evidence distinction and smallest verification step in the [Auth recovery report](../verification/auth-recovery-design.md). Do not run it on production until that synthetic command check has passed and the owner approves the specific export.
+If the Dashboard has no usable managed recovery point, the owner can take one manual SQL export without changing plans or the production backup script. The exact pinned Supabase CLI v2.120.0 export/transactional-restore path was exercised through Windows PowerShell 5.1 in both schema modes against synthetic Auth/PostgreSQL/PostgREST stacks. The documented command below additionally requires an owner-confirmed project and write freeze; no hosted export or restore was run. See the [Auth recovery report](../verification/auth-recovery-design.md) for evidence and release order.
 
 #### Prerequisites and protected destination
 
-- Windows PowerShell 5.1, Node.js configured for this checkout, repository-pinned pnpm/Supabase CLI, Docker Desktop for CLI `db dump`, the existing repository link to the intended project, and the existing external DPAPI credential helper.
+- Windows PowerShell 5.1, Node.js 24 configured for this checkout, repository-pinned pnpm 9.15.9 / Supabase CLI 2.120.0, Docker Desktop for CLI `db dump`, the existing repository link to the intended project, and the existing external DPAPI credential helper.
 - A PostgreSQL 17 `psql` client is required for a future SQL restore. Supabase's Windows migration guide documents installing PostgreSQL and adding its `bin` directory to `PATH`; do not install tooling as part of this documentation change. Check `psql --version` and stop if it is unavailable or incompatible.
 - Choose a unique folder outside the repository on an owner-approved BitLocker-protected volume, for example under `D:\Coding - Code Files\+_DATA_BACKUPS\LifeIsTooShort`. Before creating it, inspect `manage-bde -status D:` and confirm protection is on for the destination volume. If not, stop and select an approved encrypted destination. Auth SQL contains email addresses, stable UUIDs, account metadata, identities, and password hashes; never write it to an unencrypted temp folder, repository, CI artifact, or shared log.
 - A single combined `pg_dump` reads Auth and application data from one coherent PostgreSQL snapshot. If you also want the app-only validated export to match that exact state, coordinate a short freeze with both users and ensure there are no task edits, completions, sign-up/account changes, migrations, or worker runs until both exports finish. If writes cannot be paused, keep the combined dump as the coherent recovery point and treat the app-only verified dump as a separate app recovery point. Never run migrations concurrently with either export.
+- The tested GoTrue v2.197.0 schema exposed 27 Auth tables. This recovery exports only `auth.users` and `auth.identities`; exclude the other 25 listed below, including audit, provider, MFA, SSO, SCIM, WebAuthn, instance, session, token, and migration tables. The exact COPY allowlist below fails closed if a new or unexpected table with data appears in a CLI dump. If Dashboard shows a non-email/password Auth feature, stop rather than expanding the export ad hoc.
 
 #### Owner-run procedure
 
@@ -118,6 +119,33 @@ else {
     'public,project_hierarchy_private,recurrence_private'
 }
 $dumpSchemas = "auth,$appSchemas"
+$excludedAuthTables = @(
+    'auth.audit_log_entries',
+    'auth.custom_oauth_providers',
+    'auth.flow_state',
+    'auth.instances',
+    'auth.mfa_amr_claims',
+    'auth.mfa_challenges',
+    'auth.mfa_factors',
+    'auth.mfa_recovery_code_sets',
+    'auth.mfa_recovery_codes',
+    'auth.oauth_authorizations',
+    'auth.oauth_client_states',
+    'auth.oauth_clients',
+    'auth.oauth_consents',
+    'auth.one_time_tokens',
+    'auth.refresh_tokens',
+    'auth.saml_providers',
+    'auth.saml_relay_states',
+    'auth.schema_migrations',
+    'auth.scim_tokens',
+    'auth.scim_users',
+    'auth.sessions',
+    'auth.sso_domains',
+    'auth.sso_providers',
+    'auth.webauthn_challenges',
+    'auth.webauthn_credentials'
+)
 $backupRoot = 'D:\Coding - Code Files\+_DATA_BACKUPS\LifeIsTooShort'
 $runDirectory = Join-Path $backupRoot ('manual-auth-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 $linkFile = Join-Path $repoRoot 'supabase\.temp\project-ref'
@@ -163,15 +191,18 @@ If the installed CLI help does not list `--schema`, `--exclude`, `--use-copy`, `
 
    ```powershell
    $combinedDump = Join-Path $runDirectory 'auth-and-app-data.sql'
+   $cliArguments = @(
+       'exec', 'supabase', 'db', 'dump', '--linked', '--data-only',
+       '--schema', $dumpSchemas, '--use-copy', '--file', $combinedDump,
+       '--workdir', $repoRoot
+   )
+   foreach ($table in $excludedAuthTables) {
+       $cliArguments += @('--exclude', $table)
+   }
    $savedErrorActionPreference = $ErrorActionPreference
    try {
        $ErrorActionPreference = 'Continue'
-       & pnpm exec supabase db dump --linked --data-only `
-           --schema $dumpSchemas `
-           --exclude 'auth.sessions' --exclude 'auth.refresh_tokens' `
-           --exclude 'auth.one_time_tokens' --exclude 'auth.flow_state' `
-           --exclude 'auth.mfa_challenges' `
-           --use-copy --file $combinedDump --workdir $repoRoot 2>$null | Out-Null
+       & pnpm @cliArguments 2>$null | Out-Null
        $dumpExitCode = $LASTEXITCODE
    }
    finally {
@@ -203,12 +234,32 @@ If the installed CLI help does not list `--schema`, `--exclude`, `--use-copy`, `
    }
    $missing = @($requiredTables | Where-Object { $_ -notin $copyRefs })
    if ($missing.Count -gt 0) { throw ('Required COPY sections are missing: ' + ($missing -join ', ')) }
-   $forbiddenTables = @('auth.sessions', 'auth.refresh_tokens', 'auth.one_time_tokens', 'auth.flow_state', 'auth.mfa_challenges')
-   if (@($forbiddenTables | Where-Object { $_ -in $copyRefs }).Count -gt 0) { throw 'Volatile Auth session/token sections were included.' }
+   $allowedTables = @($requiredTables | Sort-Object -Unique)
+   $unexpectedTables = @($copyRefs | Where-Object { $_ -notin $allowedTables })
+   if ($unexpectedTables.Count -gt 0) {
+       throw ('Unexpected COPY table coverage; do not restore this export: ' + ($unexpectedTables -join ', '))
+   }
+   if (@($copyRefs | Sort-Object -Unique).Count -ne $copyRefs.Count) {
+       throw 'Duplicate COPY table sections were found.'
+   }
    $fileInfo = Get-Item -LiteralPath $combinedDump
    if ($fileInfo.Length -le 0) { throw 'Combined dump is empty.' }
    $sha256 = (Get-FileHash -LiteralPath $combinedDump -Algorithm SHA256).Hash.ToLowerInvariant()
-   "Combined export local checks passed: required tables=$($requiredTables.Count); bytes=$($fileInfo.Length); SHA-256=$sha256"
+   $combinedManifest = [ordered]@{
+       schemaMode = $schemaMode
+       supabaseCliVersion = '2.120.0'
+       capturedUtc = [datetime]::UtcNow.ToString('o')
+       bytes = $fileInfo.Length
+       sha256 = $sha256
+       copyTables = @($copyRefs | Sort-Object -Unique)
+   }
+   $manifestPath = Join-Path $runDirectory 'auth-and-app-data.manifest.json'
+   [System.IO.File]::WriteAllText(
+       $manifestPath,
+       ($combinedManifest | ConvertTo-Json -Depth 4),
+       [System.Text.UTF8Encoding]::new($false)
+   )
+   "Combined export local checks passed: schema=$schemaMode; COPY tables=$($copyRefs.Count); bytes=$($fileInfo.Length); private SHA-256 manifest saved."
    ```
 
 3. Keep the app-only `app-data-*` directory, manifest, combined SQL dump, byte count, hash, project reference, schema mode, capture time, CLI/pnpm versions, and the private recovery notes together on the protected volume. Do not paste table rows, passwords, hashes, project credentials, or full diagnostic output into a report. If you paused writes to align the two artifacts, reopen writes only after both exports and checks succeed. If either export fails or the target/version/mode is uncertain, stop, preserve partial evidence privately, and do not call it a recovery point.
@@ -216,6 +267,14 @@ If the installed CLI help does not list `--schema`, `--exclude`, `--use-copy`, `
 4. For a replacement-project restore, first provision a compatible Supabase project, let Supabase initialize its managed Auth schema, and apply only the approved application migration chain (8 predecessors plus 13 recurrence migrations when applicable; exclude Broadcast). The official CLI restore guide requires a PostgreSQL 17 `psql` client and documents a single-transaction import with `ON_ERROR_STOP`. From PowerShell, adapt the host/port/user from Dashboard **Connect** (use its session pooler if direct IPv6 is unavailable), omit the database password from the connection arguments, and let `psql -W` prompt:
 
    ```powershell
+   $restoreManifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+   $restoreBytes = (Get-Item -LiteralPath $combinedDump).Length
+   $restoreHash = (Get-FileHash -LiteralPath $combinedDump -Algorithm SHA256).Hash.ToLowerInvariant()
+   if ($restoreManifest.schemaMode -cne $schemaMode -or
+       $restoreManifest.bytes -ne $restoreBytes -or
+       $restoreManifest.sha256 -cne $restoreHash) {
+       throw 'The protected export changed since verification; restore stopped.'
+   }
    psql --no-psqlrc --single-transaction --variable ON_ERROR_STOP=1 `
        --command 'SET session_replication_role = replica' `
        --file $combinedDump `
@@ -225,9 +284,9 @@ If the installed CLI help does not list `--schema`, `--exclude`, `--use-copy`, `
 
    Never import the dump back into the source. The restore role must be permitted to set `session_replication_role`; stop if it is not. Since this suppresses triggers, audit all foreign keys and ownership links after import. Also recheck row counts, UUIDs, RLS/effective grants, recurrence provenance and RPC behavior before reopening access. Recreate Auth settings/providers/API keys separately. Use a new signing key; both users sign in again. Stop on any permission, version, missing-table or row-count error; never disable constraints or triggers ad hoc.
 
-The pinned CLI dry-run in the Auth report showed explicit `--schema auth` selects Auth, but it did not exercise this exact combined/excluded command. The environment used for this documentation correction had no active Node version, so `pnpm exec supabase db dump --help` and an Auth CLI dump were not run here. The [official CLI reference](https://supabase.com/docs/reference/cli/supabase-db-dump) documents these flags, and the [official restore guide](https://supabase.com/docs/guides/platform/migrating-within-supabase/backup-restore) documents `pg_dump`/`psql` data migration. Before the first production use, run the exact command once against Auth-populated synthetic Supabase/Postgres data using the pinned CLI, assert that it includes `auth.users`, `auth.identities`, and all required app tables, omits the excluded volatile tables, and restores successfully to a compatible disposable target. This targeted command check does not require a full CLI-managed Supabase stack.
+The exact CLI command path has now passed against synthetic Auth-populated source/target stacks for both schema modes using pinned Supabase CLI v2.120.0 and Windows PowerShell 5.1. It proved table allowlisting, repeated exclusions, complete dump framing, hash recheck and transactional restore; it does not establish production's Auth schema/version, credentials, hosted config, or hosted restore. The [official CLI reference](https://supabase.com/docs/reference/cli/supabase-db-dump) documents these flags, and the [official restore guide](https://supabase.com/docs/guides/platform/migrating-within-supabase/backup-restore) documents `pg_dump`/`psql` migration. The existing app-only `backup:prod` flow still verifies only the application portion; the combined Auth dump and its manifest remain sensitive and must stay on protected local storage.
 
-For this beta, preserve stable user UUIDs and email/password identities, omit sessions and refresh tokens, and require users to sign in again using a new replacement signing key. Recreating accounts would lose passwords and ordinarily create different UUIDs; remapping every owner reference across tasks, projects, recurrence state, receipts and provenance is a larger untested recovery operation. The minimum route for the current Free-plan release is a manual, protected SQL export and replacement-project import. The exact pinned-CLI combined command still requires the focused synthetic verification described above.
+For this beta, preserve stable user UUIDs and email/password identities, omit sessions and refresh tokens, and require users to sign in again using a new replacement signing key. Recreating accounts would lose passwords and ordinarily create different UUIDs; remapping every owner reference across tasks, projects, recurrence state, receipts and provenance is a larger untested recovery operation. The minimum route for the current Free-plan release is a manual, protected SQL export and replacement-project import. The pinned CLI procedure fails closed on any COPY table outside the exact allowlist and rechecks its recorded hash immediately before restore.
 
 No Supabase Storage usage was found in the application source. If Storage is introduced later, database rows alone do not contain object bytes. Supabase platform backup guidance distinguishes database backups from Storage file objects. Auth configuration, API keys, signing keys, Edge Functions, secrets, project settings, extensions and API resource limits also require separate platform procedures.
 
@@ -240,7 +299,7 @@ For the current two-user recurrence release, before activation:
 - Create and locally verify a recent application-data backup using the exact installed-schema mode. Before recurrence migration use `pre-recurrence`; before enabling recurrence on the migrated schema use `recurrence-installed`.
 - Check the Dashboard organization plan and selected project's **Database → Backups** view for any visible recovery points, retention/restore controls, and PITR status. Supabase's Free-plan documentation says no automatic backups/PITR are included; a missing managed recovery point is expected and does not require upgrading for manual CLI export.
 - Run the Windows manual combined Auth/application export above on an owner-approved encrypted local volume, along with the existing `backup:prod` application export and its `-VerifyBackupDirectory` check. Keep app writes, Auth changes, migrations, and workers paused across the exports.
-- For replacement recovery, use Supabase's documented SQL migration path, preserve original Auth UUIDs and matching application owner IDs, restore into a compatible initialized project, and require fresh sign-in with a new key. The pinned CLI combined export/restore needs one targeted synthetic command check before the owner relies on it; no hosted export/restore has been rehearsed.
+- For replacement recovery, use Supabase's documented SQL migration path, preserve original Auth UUIDs and matching application owner IDs, restore into a compatible initialized project, and require fresh sign-in with a new key. The pinned CLI combined export/restore has passed the targeted synthetic test in both schema modes; no hosted export/restore has been rehearsed.
 - Accept explicitly that backups remain manual and may be on the same encrypted device. This leaves a device-loss gap by the owner's chosen scope.
 - Keep the already documented recurrence security, API/resource, authenticated worker, timeout, browser acceptance, migration/grant manifest and recurrence-aware rollback gates. This recovery scope does not clear those separate release gates.
 
@@ -248,4 +307,4 @@ Deferred wider-beta improvements include automated Auth backups, cloud/off-devic
 
 ## Current evidence boundaries
 
-The owner completed substantial read-only hosted inspection and supplied sanitized findings; direct agent-hosted inspection remains blocked. Existing owner-run evidence is summarized in the [hosted preflight report](../verification/recurring-tasks-hosted-preflight.md). The synthetic restore covered selected application rows and database schema/security state, but was not an Auth or full-platform recovery. Local synthetic CLI/database acceptance, actual GoTrue/Auth integration, and hosted Cron/service acceptance are distinct evidence categories.
+The owner completed substantial read-only hosted inspection and supplied sanitized findings; direct agent-hosted inspection remains blocked. Existing owner-run evidence is summarized in the [hosted preflight report](../verification/recurring-tasks-hosted-preflight.md). Local synthetic CLI/database acceptance now covers Auth and selected application rows in both schema modes, but not hosted Auth configuration or full-platform recovery. Local acceptance and hosted Cron/service acceptance remain distinct evidence categories.
