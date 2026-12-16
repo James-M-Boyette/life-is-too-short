@@ -1,12 +1,14 @@
 # Authentication Recovery Design and Isolated Acceptance
 
-*Scope updated December 12, 2026 on `codex/auth-recovery-design` after main `2495e53`. PR #150 is open for independent review. No hosted Auth records, credentials, or backup contents were accessed.*
+*Scope updated December 16, 2026 on `codex/auth-recovery-design` after main `2495e53`. PR #150 is open for independent review. No hosted Auth records, credentials, or backup contents were accessed.*
 
 ## Recommendation
 
 Original Auth user UUIDs, ownership relationships, and email/password authentication are reasonably recoverable using Supabase's documented Auth migration path: migrate the Auth database tables (including user records and password hashes) with a full Dashboard `.backup` or SQL export/import into a compatible Supabase project. Restoring the original user rows preserves their UUIDs; restoring application rows with those same owner UUIDs preserves ownership. The synthetic GoTrue/PostgREST rehearsal demonstrated this behavior. Use a new replacement signing key and require both users to sign in again; preserving sessions is deferred.
 
-For this two-user recurrence release, a practical minimum is an owner-run Dashboard database recovery point before schema/activation changes, plus the existing application-data backup and restore procedure. Confirm in the owner's Dashboard that a suitable recovery point is available and that its restore path can return the project to a working state; this preserves Auth in the project rather than requiring a separate account reconstruction. If recovery requires a replacement project, use the documented Auth migration method and restore app data containing the same UUIDs from a matching recovery boundary. This report does not claim that either Dashboard operation was performed or rehearsed against hosted data.
+The hosted preflight records the production project as Free, based on owner-supplied inspection. Current Supabase guidance says Free projects do not receive automatic database backups/PITR and can use manual CLI exports. The owner should confirm the displayed organization plan and inspect the project's **Database → Backups** page for any available recovery point, timestamp/retention, restore/download action, and PITR status. For the recorded Free plan, plan on no managed recovery point; the manual SQL procedure in the [backup runbook](../operations/backup-and-recovery.md) does not require a plan upgrade. This report does not claim a live Dashboard check.
+
+For this two-user recurrence release, the practical minimum is a manually captured, protected SQL recovery export that includes Auth and application tables. The proposed combined CLI export reads both in one PostgreSQL snapshot. The existing app-only validated backup is a separate, supplementary artifact that validates the repository's exact schema/migration manifest; if the two exports must represent identical contents, pause app writes, account changes, migrations, and worker execution across both. Treat the combined SQL file as the coherent recovery point if writes cannot be paused. The runbook gives Windows PowerShell commands, target checks, protected destination requirements, file verification and restore steps. If a replacement project is needed, restore into a compatible Supabase project and preserve the same Auth UUIDs and matching application owner UUIDs. A Dashboard recovery point is useful if actually available, but it is not a prerequisite assumed for Free.
 
 The existing application backup script remains unchanged and does not include `auth`. No automated Auth backup, cloud/off-device integration, schedule/retention automation, comprehensive disaster-recovery system, or session-preservation work is required by this scope. An owner may retain a one-time manually created Dashboard recovery file on an already encrypted local device if available; that does not establish off-device recovery and the owner must accept that limitation explicitly.
 
@@ -20,7 +22,7 @@ This is owner-operated production export and local verification acceptance. The 
 
 ## Official guidance and pinned-CLI findings
 
-Supabase documents migration of Auth tables, including users and hashed passwords, using a full dashboard backup or SQL export/import. It warns that a different signing key invalidates existing tokens and requires users to sign in again; only reusable signing-key configurations can preserve token validity. The general CLI restore guide separately calls out Auth settings/API keys and other project configuration that must be reconfigured. See [Supabase Auth migration guidance](https://supabase.com/kb/troubleshooting/migrating-auth-users-between-projects), [backup and restore](https://supabase.com/docs/guides/platform/migrating-within-supabase/backup-restore), [database backups](https://supabase.com/docs/guides/platform/backups), [CLI `db dump` reference](https://supabase.com/docs/reference/cli/supabase-db-dump), and [Auth signing keys](https://supabase.com/docs/guides/auth/signing-keys).
+Supabase documents migration of Auth tables, including users and hashed passwords, using a full Dashboard backup or SQL export/import. It warns that a different signing key invalidates existing tokens and requires users to sign in again; only reusable signing-key configurations can preserve token validity. The general CLI restore guide separately calls out Auth settings/API keys and other project configuration that must be reconfigured. See [Supabase Auth migration guidance](https://supabase.com/kb/troubleshooting/migrating-auth-users-between-projects), [Free-plan backup FAQ](https://supabase.com/kb/faqs/platform/free-plan-backups), [backup and restore](https://supabase.com/docs/guides/platform/migrating-within-supabase/backup-restore), [database backups](https://supabase.com/docs/guides/platform/backups), [CLI `db dump` reference](https://supabase.com/docs/reference/cli/supabase-db-dump), and [Auth signing keys](https://supabase.com/docs/guides/auth/signing-keys).
 
 The pinned Supabase CLI is v2.120.0. A local `db dump --dry-run` using a synthetic unreachable URL made no connection. Its default data-only plan generated `pg_dump --schema "*"` with a platform-schema exclusion list; the list did not contain `auth`. An explicit `--schema auth` plan generated `pg_dump --exclude-schema "" --schema=auth`. These are command-plan observations only, not a completed CLI export. Current CLI documentation describes default exclusions for managed `auth` and `storage` schemas, so this version-specific behavior needs a real pinned-CLI synthetic export test before relying on it. Most importantly, the existing application backup explicitly selects only `public`, `project_hierarchy_private`, and `recurrence_private`; it currently omits Auth regardless of the CLI's default behavior.
 
@@ -51,7 +53,7 @@ Do not copy `auth.sessions`, `auth.refresh_tokens`, one-time tokens, flow state,
 
 ### Sensitive material and consistency
 
-Auth export material contains email addresses, stable user IDs, user metadata, identity data and password hashes. Password hashes are still credential material. Store any resulting archive encrypted at rest and off-device, restrict it to named recovery operators, separate decryption-key custody from the archive, audit access, define retention/deletion, and test key recovery independently. Do not place plaintext SQL, hashes, access tokens, service keys, or decryption secrets in Git, CI artifacts, issue/PR comments, or ordinary logs. The current local application backup's plaintext staging behavior must be reviewed before adding Auth tables; this report does not authorize that change.
+Auth export material contains email addresses, stable user IDs, user metadata, identity data and password hashes. Password hashes are still credential material. For this release, store any resulting archive encrypted at rest on the owner-approved protected local volume, restrict access, and keep it out of Git, CI artifacts, issue/PR comments and ordinary logs. The accepted scope defers off-device copies and separate key custody; the owner accepts that device-loss gap. The current local application backup's plaintext staging behavior must be reviewed before adding Auth tables; this report does not authorize changing it.
 
 Auth and application data should come from the same `pg_dump` snapshot. Separate Auth and app exports can race with signup, account deletion, or task writes and can produce orphaned ownership rows or unused accounts. If the backup product cannot create one atomic combined snapshot, define a short controlled write/auth-change freeze and record its boundary; do not call independently timed files a coherent backup.
 
@@ -65,14 +67,14 @@ Recreating accounts is a possible fallback if compatible Auth row restore is una
 
 ### Essential for the two-user recurrence release
 
-1. Before applying recurrence migrations or changing grants/worker state, create and locally verify the existing app-data backup against the actual installed migration mode. Retain the exact migration manifest and keep the deferred Broadcast migration excluded.
-2. Confirm the project has an owner-accessible Supabase Dashboard recovery method/recovery point. The owner should identify who can initiate it and how to restore the project; do not infer availability from local evidence or a plan label.
-3. Keep the current project/Auth records as the primary recovery path where possible. For a recovery point restore into the same project, restore database state coherently so Auth rows and application ownership rows return together.
-4. If replacement-project recovery is needed, use Supabase's documented full Dashboard backup or SQL Auth export/import mechanism alongside application data from the same recovery boundary. Import into a compatible initialized Supabase project; preserve `auth.users.id` and the linked email identity rows. Do not copy managed Auth schema definitions over the target's platform-managed DDL.
-5. Reconstruct the approved application migration chain for the backup mode, preserve the Broadcast exclusion, and verify UUID ownership links, foreign keys, RLS, RPC grants, recurrence provenance and post-restore API behavior before reopening writes.
-6. Expect fresh sign-in if the replacement uses a new signing key. Do not restore sessions or refresh-token rows. Confirm both users can authenticate using their existing credentials if the selected supported export/import path preserves password hashes; otherwise stop and use the documented account recovery/password-reset process rather than inventing UUID mappings.
+1. Check the owner-controlled Dashboard organization plan and project's **Database → Backups** page. Free plan means no automatic backup/PITR under current Supabase guidance; record any visible capability but do not require an upgrade.
+2. Before applying recurrence migrations or changing grants/worker state, create and locally verify the existing app-data backup against the actual installed migration mode. Retain the exact migration manifest and keep the deferred Broadcast migration excluded.
+3. Pause app writes, account changes, migrations, and worker execution; then create the combined Auth/application SQL export described in the [backup runbook](../operations/backup-and-recovery.md) on a protected Windows volume. It is a manual event-driven operation, not a scheduled service.
+4. Use a compatible initialized Supabase project for replacement recovery, let Supabase own the managed Auth schema, apply the approved application migrations, and import only the data. Preserve `auth.users.id` and linked email identities along with the same application owner UUIDs. Do not copy managed Auth DDL onto the target.
+5. Verify row counts, UUID ownership links, foreign keys, RLS, RPC grants, recurrence provenance and post-restore API behavior before reopening writes.
+6. Use a new signing key and require fresh sign-in. Do not restore sessions or refresh tokens. If existing password authentication does not work after restore, stop and use documented account recovery/password reset rather than inventing UUID mappings.
 
-These are manual, event-driven steps. The immediate scope does not require scheduled Auth exports or off-device integration. The owner must accept the resulting recovery-point and single-device-loss risks for this small beta. If the Dashboard cannot provide a usable recovery point or a replacement-project path cannot preserve Auth UUIDs, that is a recurrence activation blocker and requires a separately approved recovery choice.
+These are manual, event-driven steps. A Dashboard recovery point is not assumed on Free and its absence is not itself a blocker. The owner must accept the manual recovery-point and single-device-loss risks for this small beta. The combined Auth CLI export and replacement restore remain documentation-derived until the exact pinned CLI command has passed the narrow synthetic verification below; do not rely on it for production until then.
 
 ### Deferred wider-beta operational improvements
 
@@ -82,7 +84,7 @@ These are manual, event-driven steps. The immediate scope does not require sched
 - Preservation of active authentication sessions across project replacement.
 - Full Supabase CLI-managed stack acceptance and hosted Auth export/restore rehearsal.
 
-The local isolated acceptance is complete and passing; no additional Docker troubleshooting is planned for this assignment. The prior CLI-managed `supabase start` probe remains a failed baseline probe, not a blocker for the manual supported recovery path above. It should be revisited only if a later scope specifically requires full CLI-managed local-stack coverage.
+The existing local isolated acceptance is complete and passing; no additional Docker troubleshooting is planned. The prior CLI-managed `supabase start` probe remains a failed baseline probe and is not needed to test the direct CLI export. The smallest remaining verification is to run the exact pinned v2.120.0 combined `db dump` command from the runbook once against the existing kind of synthetic Auth-populated PostgreSQL/Supabase service container, verify required/omitted COPY sections, and import it transactionally into a clean compatible disposable target. No full CLI-managed stack is required.
 
 ## Synthetic integrated acceptance
 
@@ -110,6 +112,27 @@ The harness creates two independently initialized source/replacement stacks usin
 | Angular AuthStore/TasksStore recovery workflow | **Not Run** | The test covers real Auth and PostgREST service APIs and SQL persistence, not browser/client recovery or actual application startup against a replacement. |
 | Hosted Auth export, actual hosted restore, Storage, config, signing keys, or full disaster recovery | **Not Run by design** | No hosted credentials, Auth records, or production backup contents were accessed. |
 
-The exact sanitized run is [machine-readable evidence](auth-recovery-local.json). It establishes behavior for these local image tags and the tested email/password configuration, not every hosted platform version or Auth feature.
+The exact sanitized run is [machine-readable evidence](auth-recovery-local.json). It establishes behavior for these local image tags and the tested email/password configuration, not every hosted platform version or Auth feature. It used native `pg_dump` with exact table selection of `auth.users`, `auth.identities`, and the ten approved app tables in one snapshot; it did not use the pinned Supabase CLI schema-based command or its exclusions.
 
-No production Auth backup, hosted migration, role/grant change, Cron configuration, recurrence activation, or application code change was made. The owner still needs to confirm the available Dashboard recovery point and accept the manual recovery limits before activation; all broader improvements above remain deferred.
+No production Auth backup, hosted migration, role/grant change, Cron configuration, recurrence activation, or application code change was made. The owner should confirm the Free plan and Dashboard backup/PITR display, then accept the manual, same-device recovery limits before activation. The exact pinned-CLI combined export command still needs its one focused synthetic export/restore check. Broader improvements above remain deferred.
+
+## Recurrence activation checklist
+
+**Completed evidence**
+
+- Synthetic GoTrue/PostgREST acceptance restored persistent Auth and application ownership rows with the original synthetic UUIDs; both synthetic users authenticated again, owner RLS held, and source access/refresh tokens were rejected.
+- The approved application migration manifest, Broadcast exclusion, recurrence-aware application-data restore, database-native worker acceptance, CI and prior owner-operated `pre-recurrence` app-data backup verification are recorded in the linked reports. The production backup itself was not opened here.
+
+**Owner-executable checks**
+
+- Confirm the organization plan and inspect the project's **Database → Backups** page for visible recovery points, retention, restore/download controls and PITR status. For the reported Free plan, expect no managed backups/PITR and use manual SQL export; do not upgrade solely for this.
+- Confirm the actual Auth providers/MFA/SSO settings and the Dashboard project reference. Use the protected manual combined export and the existing app backup verifier after the approved schema is installed; accept and record the manual same-device limitation privately.
+
+**Outstanding engineering work**
+
+- Run the exact pinned Supabase CLI v2.120.0 combined Auth/schema/exclusion command once against Auth-populated synthetic data and restore it transactionally into a compatible disposable target. This is a focused acceptance gap; the earlier full CLI-managed stack failure does not need renewed troubleshooting.
+- Separately complete the remaining recurrence activation gates in the integrated acceptance and final readiness reports: production RPC grants, effective service timeouts/resource limits, hosted worker authentication/timeout, client compatibility, browser/device acceptance, and recurrence-aware rollback controls.
+
+**Deferred wider-beta work**
+
+- Automated Auth backup, cloud/off-device backup integration, automated schedules/retention, comprehensive disaster-recovery automation, formal service recovery objectives, and preservation of active sessions.
