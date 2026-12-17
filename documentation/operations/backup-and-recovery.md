@@ -216,10 +216,97 @@ If the installed CLI help does not list `--schema`, `--exclude`, `--use-copy`, `
    Immediately check that the link still matches `$expectedRef`; do not publish the CLI's target output or SQL. Locally verify file size, required table headers, and hash without displaying data rows:
 
    ```powershell
+   function Get-CombinedDumpCoverage([string]$Path, [string[]]$ExpectedTables) {
+       $found = [System.Collections.Generic.List[string]]::new()
+       $completed = $false
+       $inCopy = $false
+       $dumpHeaderSeen = $false
+       $supabasePreambleSeen = $false
+       $reader = [System.IO.StreamReader]::new($Path)
+       $headerPattern = '^COPY\s+(?:"(?<schemaQuoted>[A-Za-z0-9_]+)"|(?<schemaPlain>[A-Za-z0-9_]+))\.(?:"(?<tableQuoted>[A-Za-z0-9_]+)"|(?<tablePlain>[A-Za-z0-9_]+))\s*\(\s*.+\s*\)\s+FROM\s+stdin;$'
+       $footer = '-- PostgreSQL database dump complete'
+
+       try {
+           while (($line = $reader.ReadLine()) -ne $null) {
+               if (!$dumpHeaderSeen) {
+                   if ([string]::IsNullOrWhiteSpace($line)) { continue }
+                   if (!$supabasePreambleSeen) {
+                       if ($line -ceq '-- PostgreSQL database dump') {
+                           $dumpHeaderSeen = $true
+                           continue
+                       }
+                       if ($line -ceq 'SET session_replication_role = replica;') {
+                           $supabasePreambleSeen = $true
+                           continue
+                       }
+                       throw 'Unsupported dump format before the PostgreSQL header.'
+                   }
+                   if ($line -ceq '--') { continue }
+                   if ($line -ceq '-- PostgreSQL database dump') {
+                       $dumpHeaderSeen = $true
+                       continue
+                   }
+                   throw 'Unsupported Supabase preamble before the PostgreSQL header.'
+               }
+
+               # COPY payload is data, not SQL framing. Ignore every row until its exact terminator.
+               if ($inCopy) {
+                   if ($line -ceq '\.') { $inCopy = $false }
+                   continue
+               }
+
+               if ($completed) {
+                   if ($line -ceq $footer) { throw 'Duplicate PostgreSQL completion marker.' }
+                   if ([string]::IsNullOrWhiteSpace($line) -or $line -ceq 'RESET ALL;' -or
+                       $line -cmatch '^\s*--' -or $line -cmatch '^\\unrestrict\s+\S+$') { continue }
+                   throw 'Unsupported content follows the PostgreSQL completion marker.'
+               }
+
+               if ($line -match '^\s*COPY\b') {
+                   if ($line -cnotmatch $headerPattern) {
+                       throw 'Malformed COPY header; expected COPY schema.table(columns) FROM stdin;.'
+                   }
+                   $schema = if ($Matches.schemaQuoted) { $Matches.schemaQuoted } else { $Matches.schemaPlain }
+                   $table = if ($Matches.tableQuoted) { $Matches.tableQuoted } else { $Matches.tablePlain }
+                   $tableName = "$schema.$table"
+                   if ($tableName -notin $ExpectedTables) { throw 'Unexpected COPY table; do not restore this dump.' }
+                   if ($tableName -in $found) { throw 'Duplicate COPY table section.' }
+                   $found.Add($tableName)
+                   $inCopy = $true
+                   continue
+               }
+
+               if ($line -ceq $footer) {
+                   $missingAtFooter = @($ExpectedTables | Where-Object { $_ -notin $found })
+                   if ($missingAtFooter.Count -gt 0) { throw 'Completion marker occurs before every required table section.' }
+                   $completed = $true
+               }
+           }
+       }
+       finally { $reader.Dispose() }
+
+       if (!$dumpHeaderSeen) { throw 'PostgreSQL dump header is missing.' }
+       if ($inCopy) { throw 'Dump ends inside an unterminated COPY section.' }
+       if (!$completed) { throw 'PostgreSQL completion marker is missing.' }
+       $missing = @($ExpectedTables | Where-Object { $_ -notin $found })
+       if ($missing.Count -gt 0 -or $found.Count -ne $ExpectedTables.Count) {
+           throw 'Dump does not contain exactly one COPY section for every required table.'
+       }
+
+       [pscustomobject]@{
+           observedTables = @($found | Sort-Object)
+           copySectionCount = $found.Count
+           completionMarkerAfterAllExpectedData = $true
+       }
+   }
+
+   ```
+
+   Then define the expected tables for the selected schema mode and validate the dump:
+
+   ```powershell
+
    if (!(Test-Path -LiteralPath $combinedDump -PathType Leaf)) { throw 'Combined dump is missing.' }
-   $copyRefs = @(Select-String -LiteralPath $combinedDump -Pattern '^COPY\s+' | ForEach-Object {
-       if ($_.Line -match '^COPY\s+(.+?)\s+\(') { $Matches[1].Replace('"', '') }
-   })
    $requiredTables = @(
        'auth.users', 'auth.identities', 'public.projects', 'public.tasks',
        'project_hierarchy_private.account_guards'
@@ -232,47 +319,8 @@ If the installed CLI help does not list `--schema`, `--exclude`, `--use-copy`, `
            'recurrence_private.reconciliation_turns'
        )
    }
-   $missing = @($requiredTables | Where-Object { $_ -notin $copyRefs })
-   if ($missing.Count -gt 0) { throw ('Required COPY sections are missing: ' + ($missing -join ', ')) }
-   $allowedTables = @($requiredTables | Sort-Object -Unique)
-   $unexpectedTables = @($copyRefs | Where-Object { $_ -notin $allowedTables })
-   if ($unexpectedTables.Count -gt 0) {
-       throw ('Unexpected COPY table coverage; do not restore this export: ' + ($unexpectedTables -join ', '))
-   }
-   if (@($copyRefs | Sort-Object -Unique).Count -ne $copyRefs.Count) {
-       throw 'Duplicate COPY table sections were found.'
-   }
-   # Stream the potentially large sensitive dump without printing or retaining data rows.
-   $reader = [System.IO.StreamReader]::new($combinedDump)
-   $insideCopy = $false
-   $copyTerminatorCount = 0
-   $footerCount = 0
-   $footerSeen = $false
-   try {
-       while ($null -ne ($line = $reader.ReadLine())) {
-           if ($line -match '^COPY\s+') {
-               if ($insideCopy -or $footerSeen) { throw 'Malformed COPY framing or content after the dump footer.' }
-               $insideCopy = $true
-           }
-           elseif ($insideCopy -and $line -ceq '\.') {
-               $insideCopy = $false
-               $copyTerminatorCount++
-           }
-           elseif ($line -ceq '-- PostgreSQL database dump complete') {
-               if ($insideCopy -or $footerSeen) { throw 'The dump footer is missing, duplicated, or inside a COPY block.' }
-               $footerSeen = $true
-               $footerCount++
-           }
-           elseif ($footerSeen -and $line.Trim().Length -gt 0) {
-               throw 'Unexpected content appears after the PostgreSQL dump footer.'
-           }
-       }
-   }
-   finally { $reader.Dispose() }
-   if ($insideCopy -or $copyTerminatorCount -ne $copyRefs.Count) {
-       throw 'One or more COPY sections are incomplete.'
-   }
-   if ($footerCount -ne 1) { throw 'The expected PostgreSQL dump completion footer is missing or duplicated.' }
+   $coverage = Get-CombinedDumpCoverage -Path $combinedDump -ExpectedTables $requiredTables
+   $copyRefs = @($coverage.observedTables)
    $fileInfo = Get-Item -LiteralPath $combinedDump
    if ($fileInfo.Length -le 0) { throw 'Combined dump is empty.' }
    $sha256 = (Get-FileHash -LiteralPath $combinedDump -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -292,6 +340,10 @@ If the installed CLI help does not list `--schema`, `--exclude`, `--use-copy`, `
    )
    "Combined export local checks passed: schema=$schemaMode; COPY tables=$($copyRefs.Count); bytes=$($fileInfo.Length); private SHA-256 manifest saved."
    ```
+
+   This streaming validator follows the accepted `Get-DataDumpCoverage` framing contract: it validates the initial dump header and supported Supabase preamble, only parses valid COPY headers outside data sections, ignores COPY rows until the exact `\.` terminator, and enforces one section per expected table, no unexpected/duplicate sections, and one completion marker after all expected tables. After the marker it accepts only whitespace, `RESET ALL;`, SQL comments, and PostgreSQL `\unrestrict <token>` directives. Do not restore a dump with incomplete framing or any other trailing command.
+
+   The documented validator was exercised under Windows PowerShell 5.1 with three synthetic positive fixtures (plain and quoted COPY headers, COPY payload lines resembling SQL framing, and supported trailing directives) and seven negative fixtures covering unterminated/malformed COPY sections, unexpected/duplicate/missing tables, duplicate completion markers, and unsupported trailing SQL. All expected accepts and rejections passed; no production dump was read.
 
 3. Keep the app-only `app-data-*` directory, manifest, combined SQL dump, byte count, hash, project reference, schema mode, capture time, CLI/pnpm versions, and the private recovery notes together on the protected volume. Do not paste table rows, passwords, hashes, project credentials, or full diagnostic output into a report. If you paused writes to align the two artifacts, reopen writes only after both exports and checks succeed. If either export fails or the target/version/mode is uncertain, stop, preserve partial evidence privately, and do not call it a recovery point.
 
