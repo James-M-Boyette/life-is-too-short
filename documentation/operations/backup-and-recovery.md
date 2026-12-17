@@ -242,6 +242,37 @@ If the installed CLI help does not list `--schema`, `--exclude`, `--use-copy`, `
    if (@($copyRefs | Sort-Object -Unique).Count -ne $copyRefs.Count) {
        throw 'Duplicate COPY table sections were found.'
    }
+   # Stream the potentially large sensitive dump without printing or retaining data rows.
+   $reader = [System.IO.StreamReader]::new($combinedDump)
+   $insideCopy = $false
+   $copyTerminatorCount = 0
+   $footerCount = 0
+   $footerSeen = $false
+   try {
+       while ($null -ne ($line = $reader.ReadLine())) {
+           if ($line -match '^COPY\s+') {
+               if ($insideCopy -or $footerSeen) { throw 'Malformed COPY framing or content after the dump footer.' }
+               $insideCopy = $true
+           }
+           elseif ($insideCopy -and $line -ceq '\.') {
+               $insideCopy = $false
+               $copyTerminatorCount++
+           }
+           elseif ($line -ceq '-- PostgreSQL database dump complete') {
+               if ($insideCopy -or $footerSeen) { throw 'The dump footer is missing, duplicated, or inside a COPY block.' }
+               $footerSeen = $true
+               $footerCount++
+           }
+           elseif ($footerSeen -and $line.Trim().Length -gt 0) {
+               throw 'Unexpected content appears after the PostgreSQL dump footer.'
+           }
+       }
+   }
+   finally { $reader.Dispose() }
+   if ($insideCopy -or $copyTerminatorCount -ne $copyRefs.Count) {
+       throw 'One or more COPY sections are incomplete.'
+   }
+   if ($footerCount -ne 1) { throw 'The expected PostgreSQL dump completion footer is missing or duplicated.' }
    $fileInfo = Get-Item -LiteralPath $combinedDump
    if ($fileInfo.Length -le 0) { throw 'Combined dump is empty.' }
    $sha256 = (Get-FileHash -LiteralPath $combinedDump -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -275,16 +306,37 @@ If the installed CLI help does not list `--schema`, `--exclude`, `--use-copy`, `
        $restoreManifest.sha256 -cne $restoreHash) {
        throw 'The protected export changed since verification; restore stopped.'
    }
-   psql --no-psqlrc --single-transaction --variable ON_ERROR_STOP=1 `
-       --command 'SET session_replication_role = replica' `
-       --file $combinedDump `
-       --dbname 'host=<new-project-host> port=5432 dbname=postgres user=postgres sslmode=require' `
-       --password
+   $restoreArguments = @(
+       '--no-psqlrc', '--single-transaction', '--variable', 'ON_ERROR_STOP=1',
+       '--command', 'SET session_replication_role = replica',
+       '--file', $combinedDump,
+       '--dbname', 'host=<new-project-host> port=5432 dbname=postgres user=postgres sslmode=require',
+       '--password'
+   )
+   $restoreExitCode = $null
+   $savedErrorActionPreference = $ErrorActionPreference
+   try {
+       # Windows PowerShell 5.1 can turn native stderr into NativeCommandError records
+       # under Stop. Keep strict handling outside this one native process boundary.
+       $ErrorActionPreference = 'Continue'
+       # Keep stderr visible so psql can prompt for the password; do not capture or share it.
+       & psql @restoreArguments | Out-Null
+       $restoreExitCode = $LASTEXITCODE
+   }
+   catch {
+       throw 'Could not start the PostgreSQL restore process; the target was not accepted as restored.'
+   }
+   finally {
+       $ErrorActionPreference = $savedErrorActionPreference
+   }
+   if ($null -eq $restoreExitCode -or $restoreExitCode -ne 0) {
+       throw 'The PostgreSQL restore process failed; keep the target closed and inspect it before retrying.'
+   }
    ```
 
    Never import the dump back into the source. The restore role must be permitted to set `session_replication_role`; stop if it is not. Since this suppresses triggers, audit all foreign keys and ownership links after import. Also recheck row counts, UUIDs, RLS/effective grants, recurrence provenance and RPC behavior before reopening access. Recreate Auth settings/providers/API keys separately. Use a new signing key; both users sign in again. Stop on any permission, version, missing-table or row-count error; never disable constraints or triggers ad hoc.
 
-The exact CLI command path has now passed against synthetic Auth-populated source/target stacks for both schema modes using pinned Supabase CLI v2.120.0 and Windows PowerShell 5.1. It proved table allowlisting, repeated exclusions, complete dump framing, hash recheck and transactional restore; it does not establish production's Auth schema/version, credentials, hosted config, or hosted restore. The [official CLI reference](https://supabase.com/docs/reference/cli/supabase-db-dump) documents these flags, and the [official restore guide](https://supabase.com/docs/guides/platform/migrating-within-supabase/backup-restore) documents `pg_dump`/`psql` migration. The existing app-only `backup:prod` flow still verifies only the application portion; the combined Auth dump and its manifest remain sensitive and must stay on protected local storage.
+The exact CLI command path has now passed against synthetic Auth-populated source/target stacks for both schema modes using pinned Supabase CLI v2.120.0 and Windows PowerShell 5.1. It proved table allowlisting, repeated exclusions, complete dump framing, hash recheck and transactional restore; it does not establish production's Auth schema/version, credentials, hosted config, or hosted restore. During the documented PowerShell restore, stderr remains visible for the interactive password prompt and diagnostics; treat console output as private and never capture or share it. The [official CLI reference](https://supabase.com/docs/reference/cli/supabase-db-dump) documents these flags, and the [official restore guide](https://supabase.com/docs/guides/platform/migrating-within-supabase/backup-restore) documents `pg_dump`/`psql` migration. The existing app-only `backup:prod` flow still verifies only the application portion; the combined Auth dump and its manifest remain sensitive and must stay on protected local storage.
 
 For this beta, preserve stable user UUIDs and email/password identities, omit sessions and refresh tokens, and require users to sign in again using a new replacement signing key. Recreating accounts would lose passwords and ordinarily create different UUIDs; remapping every owner reference across tasks, projects, recurrence state, receipts and provenance is a larger untested recovery operation. The minimum route for the current Free-plan release is a manual, protected SQL export and replacement-project import. The pinned CLI procedure fails closed on any COPY table outside the exact allowlist and rechecks its recorded hash immediately before restore.
 
