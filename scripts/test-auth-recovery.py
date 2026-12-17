@@ -107,7 +107,7 @@ def manifest():
         raise RuntimeError('approved local migration manifest not found')
     names = re.findall(r"'([^']+\.sql)'", match.group(1))
     available = {path.name for path in (ROOT / 'supabase/migrations').glob('*.sql')}
-    if len(names) != 21 or names != sorted(names) or BROADCAST in names:
+    if len(names) != 22 or names != sorted(names) or BROADCAST in names:
         raise RuntimeError('approved migration manifest changed; acceptance stopped')
     if any(name not in available for name in names):
         raise RuntimeError('approved migration file is absent')

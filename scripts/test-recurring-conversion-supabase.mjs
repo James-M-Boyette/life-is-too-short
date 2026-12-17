@@ -101,6 +101,18 @@ try {
     fs.copyFileSync(path.join(root, 'supabase/migrations', candidate), path.join(work, 'supabase/migrations', candidate));
     assert(fs.readFileSync(path.join(root, 'supabase/migrations', candidate)).equals(fs.readFileSync(path.join(work, 'supabase/migrations', candidate))));
     localCli(['migration', 'up', '--local']);
+    const conversionStopMigration='20261216000000_add_recurring_conversion_emergency_stop.sql';
+    const conversionStopBytes=fs.readFileSync(path.join(root,'supabase/migrations',conversionStopMigration));
+    fs.writeFileSync(path.join(work,'supabase/migrations',conversionStopMigration),conversionStopBytes);
+    assert(conversionStopBytes.equals(fs.readFileSync(path.join(work,'supabase/migrations',conversionStopMigration))));
+    localCli(['migration','up','--local']);
+    for (const role of ['anon','authenticated','service_role']) {
+        assert.equal(sql(`SELECT NOT has_table_privilege('${role}','recurrence_private.conversion_controls','SELECT')
+            AND NOT has_table_privilege('${role}','recurrence_private.conversion_controls','INSERT')
+            AND NOT has_table_privilege('${role}','recurrence_private.conversion_controls','UPDATE')
+            AND NOT has_table_privilege('${role}','recurrence_private.conversion_controls','DELETE')`),'t');
+    }
+    assert.equal(sql("SELECT count(*) FROM recurrence_private.conversion_controls"),'0');
     if (outcomes) {
         const lifecycle = '20261203020000_add_recurring_task_outcomes.sql';
         fs.copyFileSync(path.join(root,'supabase/migrations',lifecycle),path.join(work,'supabase/migrations',lifecycle));
@@ -265,6 +277,12 @@ try {
     sql(`BEGIN; GRANT recurrence_converter TO postgres WITH SET TRUE, INHERIT FALSE;
         SET LOCAL ROLE recurrence_converter; GRANT EXECUTE ON FUNCTION ${signature} TO authenticated;
         RESET ROLE; REVOKE recurrence_converter FROM postgres; NOTIFY pgrst, 'reload schema'; COMMIT;`);
+    assert.equal((await a.rpc('convert_task_to_recurring',args)).error?.code,'55000',
+        'The migration must leave new conversions stopped until explicit operator enablement');
+    sql('INSERT INTO recurrence_private.conversion_controls(singleton,enabled) VALUES (true,true)');
+    assert.equal((await a.rpc('convert_task_to_recurring',args)).error?.code,'55000',
+        'The migration must leave new conversions stopped until explicit operator enablement');
+    sql('INSERT INTO recurrence_private.conversion_controls(singleton,enabled) VALUES (true,true)');
     if (outcomes) {
         sql(`BEGIN; GRANT recurrence_outcome_executor TO postgres WITH SET TRUE, INHERIT FALSE;
             SET LOCAL ROLE recurrence_outcome_executor;
@@ -342,6 +360,20 @@ try {
     assert.equal(converted.task_id, task.id);
     const retried = ok(await a.rpc('convert_task_to_recurring', args), 'retry');
     assert.equal(retried.series_id, converted.series_id);
+    sql('DELETE FROM recurrence_private.conversion_controls WHERE singleton=true');
+    const replayWhileStopped=ok(await a.rpc('convert_task_to_recurring',args),'committed receipt replay while conversion is stopped');
+    assert.equal(replayWhileStopped.series_id,converted.series_id);
+    const ordinaryDuringStop=ok(await a.from('tasks').insert({user_id:authA.user.id,title:'Ordinary task while conversion is stopped'}).select().single(),'ordinary task insert with stop enabled');
+    ok(await a.from('tasks').update({title:'Edited while conversion is stopped'}).eq('id',ordinaryDuringStop.id),'ordinary task edit with stop enabled');
+    const blockedTask=ok(await a.from('tasks').insert({user_id:authA.user.id,title:'Blocked conversion'}).select().single(),'task creation while conversion is stopped');
+    const blockedConversion=await a.rpc('convert_task_to_recurring',{...args,p_task_id:blockedTask.id,
+        p_request_id:randomUUID(),p_expected_updated_at:blockedTask.updated_at});
+    assert.equal(blockedConversion.error?.code,'55000','A current or stale authenticated client must be denied by PostgreSQL');
+    assert.equal(ok(await a.from('tasks').select('recurring_series_id').eq('id',blockedTask.id).single(),'blocked task read').recurring_series_id,null);
+    assert.equal(ok(await a.from('recurring_series').select('id').eq('id',converted.series_id).single(),'series management read').id,converted.series_id);
+    assert((await a.from('conversion_controls').select()).error,'The private stop control must not be exposed through PostgREST');
+    ok(await a.from('tasks').delete().eq('id',ordinaryDuringStop.id),'ordinary task delete with stop enabled');
+    sql('INSERT INTO recurrence_private.conversion_controls(singleton,enabled) VALUES (true,true)');
     const canonical = ok(await a.from('tasks').select().eq('id', task.id).single(), 'authoritative read');
     assert.equal(canonical.due_date, task.due_date);
     assert.equal(canonical.original_expires_on, '2040-02-29');

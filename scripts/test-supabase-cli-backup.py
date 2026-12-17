@@ -67,7 +67,7 @@ def main():
 
         approved_manifest = json.loads((ROOT / 'scripts/backup-migration-manifest.json').read_text(encoding='utf-8'))
         entries = approved_manifest.get('approvedMigrationFiles', [])
-        if approved_manifest.get('manifestVersion') != 1 or len(entries) != 21:
+        if approved_manifest.get('manifestVersion') != 1 or len(entries) != 22:
             raise RuntimeError('Exact approved migration source set is not present')
         migrations = []
         for entry in entries:
@@ -95,7 +95,7 @@ def main():
             ('public', 'recurring_series'), ('public', 'recurring_rule_versions'),
             ('recurrence_private', 'action_receipts'), ('recurrence_private', 'completion_restart_origins'),
             ('recurrence_private', 'generation_progress'), ('recurrence_private', 'reconciliation_budgets'),
-            ('recurrence_private', 'reconciliation_turns'),
+            ('recurrence_private', 'reconciliation_turns'), ('recurrence_private', 'conversion_controls'),
         }
         with tempfile.TemporaryDirectory(prefix='lits-supabase-cli-') as temp:
             isolated_env = {key: value for key, value in os.environ.items() if not key.upper().startswith('SUPABASE_')}

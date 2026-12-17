@@ -84,6 +84,10 @@
     {
       "name": "20261208000000_add_exact_recurring_occurrence_materialization.sql",
       "sha256": "57346af1f3ca50c2c8f5280a38ae578fa1c686ab7d9c1a40d6651957d95aeb5a"
+    },
+    {
+      "name": "20261216000000_add_recurring_conversion_emergency_stop.sql",
+      "sha256": "e580976170381de705fddaee432d652f84ac6e9dcb64203f86e6a44c375ef0d2"
     }
   ],
   "preRecurrenceMigrationNames": [
@@ -109,7 +113,8 @@
     "20261203090000_add_completion_recurring_rule_revision.sql",
     "20261207000000_add_completion_recurring_series_resume.sql",
     "20261207010000_add_recurring_working_set_read.sql",
-    "20261208000000_add_exact_recurring_occurrence_materialization.sql"
+    "20261208000000_add_exact_recurring_occurrence_materialization.sql",
+    "20261216000000_add_recurring_conversion_emergency_stop.sql"
   ],
   "excludedMigrationFiles": [
     {

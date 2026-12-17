@@ -143,7 +143,7 @@ class ScheduledLab(h.Lab):
         if not match:
             raise RuntimeError('Could not read the approved migration manifest')
         manifest = re.findall(r"'([^']+\.sql)'", match.group(1))
-        if manifest != sorted(manifest) or BROADCAST_MIGRATION in manifest or len(manifest) != 21:
+        if manifest != sorted(manifest) or BROADCAST_MIGRATION in manifest or len(manifest) != 22:
             raise RuntimeError('Approved migration manifest changed; review before worker acceptance')
         filenames = sorted(path.name for path in (ROOT / 'supabase/migrations').glob('*.sql'))
         if any(name not in filenames for name in manifest):

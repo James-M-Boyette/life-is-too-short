@@ -198,4 +198,19 @@ describe('convertTaskToRecurring', () => {
             outcomeUncertain: false,
         } satisfies Partial<RecurringTaskConversionRpcError>);
     });
+
+    it('reports an intentional conversion stop without marking the request uncertain', async () => {
+        const { client } = clientFor(null, {
+            code: '55000',
+            message: 'New recurring-task conversions are temporarily disabled',
+        });
+
+        await expect(convertTaskToRecurring(client, request)).rejects.toMatchObject({
+            name: 'RecurringTaskConversionRpcError',
+            message:
+                'New recurring-task conversions are temporarily paused. Existing recurring tasks remain available.',
+            code: '55000',
+            outcomeUncertain: false,
+        } satisfies Partial<RecurringTaskConversionRpcError>);
+    });
 });

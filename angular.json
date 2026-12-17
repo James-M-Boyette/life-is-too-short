@@ -66,6 +66,14 @@
                             ],
                             "outputHashing": "all"
                         },
+                        "production-recurring": {
+                            "fileReplacements": [
+                                {
+                                    "replace": "src/environments/environment.ts",
+                                    "with": "src/environments/environment.prod-recurring.ts"
+                                }
+                            ]
+                        },
                         "development": {
                             "optimization": false,
                             "extractLicenses": false,

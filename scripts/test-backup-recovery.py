@@ -78,7 +78,7 @@ def selected_migrations():
         raise RuntimeError('Approved migration manifest is unavailable')
     names = re.findall(r"'([^']+\.sql)'", match.group(1))
     files = {path.name for path in (ROOT / 'supabase/migrations').glob('*.sql')}
-    if names != sorted(names) or len(names) != 21 or BROADCAST in names or any(name not in files for name in names):
+    if names != sorted(names) or len(names) != 22 or BROADCAST in names or any(name not in files for name in names):
         raise RuntimeError('Approved migration manifest changed; review before test')
     return names
 
@@ -114,6 +114,8 @@ def fixture():
     return f"""
 BEGIN; SET LOCAL session_replication_role='replica';
 INSERT INTO auth.users(id) VALUES ('{owner_a}'),('{owner_b}');
+INSERT INTO recurrence_private.conversion_controls(singleton,enabled,updated_at)
+VALUES (true,false,'2025-11-04T00:00:00Z');
 INSERT INTO public.projects(id,user_id,name,parent_project_id,created_at,updated_at) VALUES
  ('{v['project']}','{owner_a}','Synthetic root',NULL,'2025-01-02T00:00:00Z','2025-01-03T00:00:00Z'),
  ('{v['child']}','{owner_a}','Synthetic child','{v['project']}','2025-02-02T00:00:00Z','2025-02-03T00:00:00Z'),
@@ -185,6 +187,7 @@ TABLES = {
     'recurrence_private.generation_progress': 'rule_id',
     'recurrence_private.reconciliation_budgets': 'transaction_id',
     'recurrence_private.reconciliation_turns': 'series_id',
+    'recurrence_private.conversion_controls': 'singleton',
 }
 
 
@@ -344,6 +347,11 @@ def main():
             result['backup_sha256'] = before_hash
             result['table_copy_headers'] = len(copy_names)
             result['all_selected_table_rows_match'] = True
+            result['conversion_emergency_stop_state_preserved'] = (
+                target['recurrence_private.conversion_controls'][0]['enabled'] is False
+            )
+            if not result['conversion_emergency_stop_state_preserved']:
+                raise RuntimeError('The disabled synthetic conversion control was not preserved by restore')
             result['all_empty_tables_have_headers'] = True
             result['all_selected_foreign_keys_validated'] = fk_count
             result['fresh_target_schema_catalogs_match'] = True
@@ -394,8 +402,12 @@ SELECT NOT has_table_privilege('anon','public.recurring_series','SELECT')
  AND NOT has_table_privilege('authenticated','public.recurring_series','INSERT')
  AND NOT has_table_privilege('authenticated','public.recurring_series','UPDATE')
  AND NOT has_table_privilege('authenticated','recurrence_private.action_receipts','SELECT')
+ AND NOT has_table_privilege('anon','recurrence_private.conversion_controls','SELECT')
+ AND NOT has_table_privilege('authenticated','recurrence_private.conversion_controls','SELECT')
+ AND NOT has_table_privilege('service_role','recurrence_private.conversion_controls','SELECT')
+ AND NOT has_table_privilege('authenticated','recurrence_private.conversion_controls','UPDATE')
  AND NOT has_function_privilege('authenticated','public.ensure_recurring_occurrence(uuid,uuid,bigint,uuid,bigint)','EXECUTE')
- AND (SELECT bool_and(relrowsecurity) FROM pg_class WHERE oid IN ('public.tasks'::regclass,'public.recurring_series'::regclass,'public.recurring_rule_versions'::regclass,'recurrence_private.action_receipts'::regclass))
+ AND (SELECT bool_and(relrowsecurity) FROM pg_class WHERE oid IN ('public.tasks'::regclass,'public.recurring_series'::regclass,'public.recurring_rule_versions'::regclass,'recurrence_private.action_receipts'::regclass,'recurrence_private.conversion_controls'::regclass))
  AND (SELECT pg_get_userbyid(proowner)='recurrence_materializer' FROM pg_proc WHERE oid='public.ensure_recurring_occurrence(uuid,uuid,bigint,uuid,bigint)'::regprocedure)
  AND (SELECT pg_get_userbyid(proowner)='project_hierarchy_checker' FROM pg_proc WHERE oid='project_hierarchy_private.enforce_acyclic_projects()'::regprocedure);
 """).stdout.strip()
@@ -441,7 +453,7 @@ SELECT NOT has_table_privilege('anon','public.recurring_series','SELECT')
         result['synthetic_series_states'] = {'active': 4, 'paused_headless': 1, 'ended': 1}
         result['completion_timestamps'] = {'historical_non_null_preserved': True, 'legacy_null_preserved': True}
         result['auth_service_continuity'] = 'not tested; auth.users is only a synthetic foreign-key fixture'
-        result['schema_objects_reconstructed_from'] = 'exact 21-migration chain applied independently to a fresh disposable PostgreSQL 17 target container'
+        result['schema_objects_reconstructed_from'] = 'exact 22-migration chain applied independently to a fresh disposable PostgreSQL 17 target container'
     finally:
         lab.stop()
         target_lab.stop()
