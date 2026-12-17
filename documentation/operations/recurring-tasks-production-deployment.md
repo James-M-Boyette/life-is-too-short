@@ -1,0 +1,173 @@
+# Recurring Tasks — Production Deployment Runbook
+
+**Status, December 16, 2026:** Preparation only. No hosted connection, credential, migration, grant, worker, configuration, application deployment, or recurrence activation was performed for this runbook. Production remains API-only with recurrence disabled. This is the authoritative ordered procedure for the private two-user release; supporting evidence is linked below.
+
+## Decision and evidence boundary
+
+The MVP and local application/database acceptance are complete. The production rollout is **not ready to activate** until the finite gates below pass. There is no need to upgrade the recorded Free plan: use the accepted owner-operated manual backup process and accept its documented limits. Do not reopen the accepted Auth recovery workstream without evidence of a material defect.
+
+Evidence labels in this runbook are deliberate:
+
+- **Repository/local verified** means source, disposable database, or synthetic harness evidence; it is not live hosted evidence.
+- **Owner-reported** means sanitized information supplied after owner-run Dashboard/SQL inspection. The agent did not query hosted state.
+- **Owner must verify** means an action for the owner, against the intended project, before the indicated operation.
+- **Engineering blocker** means a code/test change is required before that stage can proceed.
+
+Read the [integrated acceptance report](../verification/recurring-tasks-integrated-acceptance.md), [final local readiness report](../verification/recurring-tasks-final-release-readiness.md), [hosted preflight](../verification/recurring-tasks-hosted-preflight.md), [prepared read-only queries](../verification/hosted-deployment-preflight-queries.md), [worker evidence](../verification/recurring-scheduled-worker-local.json), [recovery design and CLI acceptance](../verification/auth-recovery-design.md), and [backup/recovery runbook](backup-and-recovery.md) for details. This document determines the execution order; it does not replace their evidence or authorize hosted actions.
+
+## Ordered release gates
+
+| Order | Gate and existing evidence | Remaining action and owner | Acceptance / stop condition | Authorization boundary |
+| --- | --- | --- | --- | --- |
+| 1 | Toolchain and target identity. The pinned CLI is 2.120.0; owner-reported hosted history is 8 predecessor migrations installed, 13 recurrence migrations pending, Broadcast absent. | Owner checks Node, pnpm, CLI, Dashboard organization/project reference, plan, Auth sign-in/registration settings, and repository link. Run the remaining read-only preflight queries only for unanswered items. | Versions and target match exactly; live history agrees with the 8+13 manifest and Broadcast is absent. Stop on a different project, version, migration, missing permission, or ambiguous result. | Dashboard/read-only SQL only. No credentials or query results shared in chat. |
+| 2 | Pre-migration recovery. Synthetic pinned-CLI export and transactional restore passed in both schema modes. The owner previously reported a verified production **pre-recurrence** app-only artifact; its contents were not independently inspected. | Owner pauses task/Auth writes and worker activity; creates a new `pre-recurrence` app-only export and combined Auth/application SQL export; verifies exact COPY allowlist, framing/footer, size and SHA-256, and stores both privately on an owner-approved encrypted local volume. | Both exports and private manifests verify; the combined file contains only the exact mode-specific tables. If any check fails, retain privately and stop before DDL. Owner accepts single-device/manual recovery risk. | Production data export requires separate explicit owner authorization. Never send or commit export contents, password data, hashes, or credentials. |
+| 3 | Exact migration package. The approved manifest contains 8 predecessor plus 13 recurrence migrations; Broadcast migration `20261109060000_add_private_task_broadcast.sql` is excluded. Local migration/restore compatibility passed. | Owner uses the checked-in manifest to stage a temporary CLI workdir containing exactly the approved 21 migrations, verifies each SHA-256, links it only to the confirmed target, and reviews `migration list --linked`. Then, after explicit DDL authorization, runs `migration up --linked` from that isolated workdir. | Before execution: list shows precisely the 8 installed / 13 pending approved migrations and no extra local or remote IDs. After execution: all 21 approved IDs are installed, no pending IDs, Broadcast remains absent. Stop on any partial/nonzero outcome; inspect read-only state before deciding next action. Never use `db push`, edit migration history, or blindly rerun after partial failure. | Production DDL requires separate explicit authorization. CLI `migration up` is not a dry-run; the staged directory is the exact source boundary. |
+| 4 | Post-migration integrity/security. Exact 21-file chain and data-preservation migrations passed isolated restoration; owner-reported hosted object inspection exists but live source/runtime was not independently inspected. The migrations deliberately leave client execution closed. | Owner runs the post-migration-only catalog checks, validates source, RLS, trigger/constraint validity, and effective ACLs, verifies no scheduler/job exists, then creates and verifies `recurrence-installed` app-only and combined Auth/app backups. | All recurrence wrappers are non-executable by `authenticated`, `anon`, and `service_role`; private reconciliation is inaccessible to API roles; recurrence remains disabled; no worker job exists; all 21 migrations present, Broadcast absent, and both backups pass. Stop on any privilege, schema, data, policy, or job mismatch. | Read-only checks and new production backups require explicit owner decision; no grant/worker change here. |
+| 5 | Worker and service limits. Isolated PostgreSQL/pg_cron background-worker test passed with no network or published ports. Hosted settings are owner-reported: pg_cron available but not installed, `cron.host=localhost`, background workers off. Hosted connection authentication, effective deadlines/cadence, PostgREST timeout and resource limits remain unverified. | Engineering completes a bounded local connection-based pg_cron acceptance matching hosted mode. Owner reviews the exact role, credential rotation/storage, cadence, limits and installation plan; measures only bounded representative hosted read-only workloads and effective API deadlines after separate authorization. | Active fixed generation and expired Replace reconciliation commit; second execution is idempotent; interruption resumes safely; bounded statement/lock/external deadlines and intended role are proven. Hosted API calls succeed within actual limits at representative account size. Stop if auth/deadlines/resource ceiling are unknown or limits are exceeded. | Local engineering first. Hosted inspection/install requires separate explicit authorization. Never place a scheduler password in job text or grant API roles worker execution. |
+| 6 | Client activation control. Local integrated path and production-off behavior are verified. **Source review confirms a concrete blocker:** `TASK_SYNC_CONFIG` requires `!environment.production`, API-only mode, and explicit flag; `environment.prod.ts` sets the flag false; no recurrence-enabled production configuration exists. | Engineering adds and tests the smallest explicit production opt-in build boundary, retaining default/prod-off and API-only behavior. It must keep recurrence-aware reads/management/recovery available after data exists and produce a deliberate, user-understandable disabled-conversion state. | Ordinary production build remains recurrence-off; only the separately named, reviewed production activation configuration enables the read path; tests cover both. No Postgres Changes fallback or silent legacy reader. Stop until this is reviewed and built. | Code review/CI; no hosted change. Activation build publication requires a separate release decision. |
+| 7 | Conversion and rollback control. Before first conversion, a compatible task-only bundle is recoverable. After conversion, existing reports prohibit task-only rollback; no separately rehearsed conversion-only stop control is currently established. | Engineering and owner choose and verify one narrow emergency control that disables new conversions/unsafe operations while preserving recurrence-aware reads, management, safe outcomes, recovery and historical rows. Candidate: conversion-only RPC execution revoke plus clear client feedback, or an equivalent tested activation flag. | Exercise the control against a disposable database with converted data: new conversion is denied/disabled, existing recurrence remains readable/manageable and safe lifecycle operations work; rollback does not drop data or switch to task-only. Stop if disabling conversion also disables reads or traps recovery. | Engineering and local tests first; production grant/config operation requires separate authorization. |
+| 8 | Two-user release and monitoring. Local application-to-Auth/TasksStore/PostgREST workflows passed. Browser/device owner acceptance and simultaneous live two-user workflow have not been recorded as complete. | After gates 1–7, coordinate both users, deploy the reviewed recurrence-aware API-only bundle disabled, verify ordinary tasks, then separately authorize exact grants/worker/activation in the approved sequence. Exercise conversion, Complete/Skip/Restore, reschedule, pause/resume/end, Today/Upcoming, recovery and account isolation with the two real users. | Both users can sign in and see only their own tasks; representative recurring paths work; no duplicate/lost tasks; refresh/recovery works; no client fallback or data mutation surprise. Watch read/RPC errors, task counts, worker failures/latency, timeouts and resource-limit errors. Stop activation on any integrity, ownership, repeated timeout, worker, or stale-client issue; preserve recurrence-aware access if any conversion has occurred. | Deployment, grants, worker installation and activation each require separate explicit authorization. No automatic merge/deploy is authorized by this runbook. |
+
+The exact 13-function authenticated allowlist and its **post-grant** expected results are in the recurrence-specific [function owners, settings and executable-rights section](../verification/hosted-deployment-preflight-queries.md#recurrence-function-owners-settings-and-executable-rights). The immediately post-migration query in that same section expects all recurrence API wrappers closed. Do not grant `anon`, `service_role`, `public.catch_up_recurring_tasks(...)`, or `recurrence_private.run_reconciliation_batch(...)` to API roles. The private reconciliation function is scheduler-only; worker identity must follow the least-privilege pattern in the final readiness report.
+
+## Owner sequence: before production DDL
+
+### A. Check the local tools and target
+
+In a normal owner PowerShell session, from the repository checkout:
+
+```powershell
+nvm use 24.22.3
+node --version
+pnpm --version
+pnpm exec supabase --version
+```
+
+Expected: Node `v24.22.3`, pnpm `9.15.9`, Supabase CLI `2.120.0`. The direct installed Node binary and CLI were verified locally; pnpm activation through the managed nvm shim was blocked in the agent environment. This is an owner-tooling check, not a recovery-system blocker. If `nvm use` fails, pnpm is unavailable, or any version differs, stop and resolve the local shell selection without upgrading repository dependencies or changing the lockfile. The CLI must not be invoked against a linked hosted target until all target checks below pass.
+
+In Supabase Dashboard, inspect the organization and project name/reference in the project URL and project settings, subscription plan, **Database → Backups** availability/retention/PITR, **Authentication → Providers** (email/password enabled), and **Authentication → Settings** (public sign-up disabled/invitation-only as intended). Confirm the Dashboard project reference matches `supabase/.temp/project-ref`. For the recorded Free plan, do not expect managed backup/PITR; the accepted manual SQL export is the recovery method. Do not copy project keys, password hashes, tokens, or credential values into this repository or a report.
+
+Run only the unanswered read-only blocks from the [hosted preflight query set](../verification/hosted-deployment-preflight-queries.md), one bounded read-only transaction at a time. Confirm database version and exact migration history, runtime function definitions/owners/ACLs, RLS/policies and current scheduler configuration. This is still owner-operated inspection; no agent hosted access is authorized. Stop if current state differs materially from the owner-reported preflight.
+
+### B. Capture the pre-recurrence recovery point
+
+Use the [backup and recovery runbook](backup-and-recovery.md) as the exact procedure and its pinned scripts. Select `pre-recurrence` explicitly for **both** exports. Use the established credential-helper invocation; verify the CLI target prompt against the Dashboard. Pause task and Auth writes, migrations, and worker runs across the app-only and combined exports. The combined CLI SQL export is the coherent Auth/application snapshot; the app-only export supplements it with repository manifest validation. Place artifacts on an owner-approved encrypted local volume and do not paste SQL, hashes or secrets into logs/issues.
+
+The combined export must have exactly these COPY tables before recurrence migration: `auth.users`, `auth.identities`, `public.projects`, `public.tasks`, `project_hierarchy_private.account_guards`. Validate each COPY has a terminating `\.` line, exactly one final `-- PostgreSQL database dump complete` footer follows all COPY sections, and there are no unexpected or duplicate COPY sections. Verify bytes and SHA-256, store them in the private manifest, and verify the hash again before any restore. If Auth settings show other enabled identity features, stop and review; do not expand the allowlist ad hoc.
+
+### C. Stage and apply only the approved migration set
+
+Stage a temporary CLI workdir locally from a clean checkout. After you have verified the Dashboard project reference, replace the placeholder below with that reference. This script reads the repository manifest, hashes the canonical UTF-8/LF migration contents, and copies exactly the 21 approved files. It stops if the repository link differs or the unique destination already exists. It does not contact Supabase.
+
+```powershell
+$repoRoot = (Get-Location).Path
+$expectedRef = '<verified-20-character-project-ref>'
+$linkedRef = (Get-Content -LiteralPath (Join-Path $repoRoot 'supabase/.temp/project-ref') -Raw).Trim()
+if ($expectedRef -notmatch '^[a-z0-9]{20}$' -or $linkedRef -cne $expectedRef) {
+    throw 'Dashboard, repository link, and explicit project reference do not match.'
+}
+
+$deploymentRoot = Join-Path $env:TEMP ("lits-recurring-deploy-{0}-{1}" -f $expectedRef, [guid]::NewGuid().ToString('N'))
+$manifest = Get-Content -LiteralPath (Join-Path $repoRoot 'scripts/backup-migration-manifest.json') -Raw | ConvertFrom-Json
+if ($manifest.approvedMigrationFiles.Count -ne 21 -or $manifest.recurrenceMigrationNames.Count -ne 13) {
+    throw 'The approved manifest does not have the expected 8+13 inventory.'
+}
+New-Item -ItemType Directory -Path (Join-Path $deploymentRoot 'supabase/migrations') -Force:$false | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $deploymentRoot 'supabase/.temp') -Force:$false | Out-Null
+Copy-Item -LiteralPath (Join-Path $repoRoot 'supabase/config.toml') -Destination (Join-Path $deploymentRoot 'supabase/config.toml')
+foreach ($entry in $manifest.approvedMigrationFiles) {
+    $source = Join-Path (Join-Path $repoRoot 'supabase/migrations') $entry.name
+    if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw "Approved migration is missing: $($entry.name)" }
+    $content = [System.IO.File]::ReadAllText($source, [System.Text.Encoding]::UTF8)
+    $canonical = $content.Replace("`r`n", "`n").Replace("`r", "`n")
+    $bytes = [System.Text.UTF8Encoding]::new($false).GetBytes($canonical)
+    $shaProvider = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $sha = [BitConverter]::ToString($shaProvider.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()
+    }
+    finally { $shaProvider.Dispose() }
+    if ($sha -cne $entry.sha256) { throw "Approved migration hash mismatch: $($entry.name)" }
+    Copy-Item -LiteralPath $source -Destination (Join-Path (Join-Path $deploymentRoot 'supabase/migrations') $entry.name)
+}
+[System.IO.File]::WriteAllText(
+    (Join-Path $deploymentRoot 'supabase/.temp/project-ref'),
+    $expectedRef,
+    [System.Text.UTF8Encoding]::new($false)
+)
+$staged = @(Get-ChildItem -LiteralPath (Join-Path $deploymentRoot 'supabase/migrations') -File -Filter '*.sql')
+if ($staged.Count -ne 21 -or (Test-Path -LiteralPath (Join-Path $deploymentRoot 'supabase/migrations/20261109060000_add_private_task_broadcast.sql'))) {
+    throw 'Staged workdir is not the exact approved migration set.'
+}
+"Prepared isolated migration workdir with $($staged.Count) approved files for the verified target."
+```
+
+The pinned CLI v2.120.0's `--workdir` flag reads the temporary link and configuration. Keep `$deploymentRoot` for the read-only list, then the separately authorized migration-up command below. Retain the temp directory until post-migration verification is complete; afterward, remove only this uniquely named directory if its resolved path is still under `$env:TEMP`.
+
+The 13 recurrence files, in approved application order after the eight predecessors, are:
+
+1. `20261203000000_add_recurring_task_schema.sql`
+2. `20261203010000_add_recurring_task_conversion.sql`
+3. `20261203020000_add_recurring_task_outcomes.sql`
+4. `20261203030000_add_recurring_task_rescheduling.sql`
+5. `20261203040000_add_recurring_task_reconciliation.sql`
+6. `20261203050000_add_recurring_series_state.sql`
+7. `20261203060000_add_fixed_recurring_rule_revision.sql`
+8. `20261203070000_reconcile_closed_recurring_windows.sql`
+9. `20261203080000_add_fixed_recurring_series_resume.sql`
+10. `20261203090000_add_completion_recurring_rule_revision.sql`
+11. `20261207000000_add_completion_recurring_series_resume.sql`
+12. `20261207010000_add_recurring_working_set_read.sql`
+13. `20261208000000_add_exact_recurring_occurrence_materialization.sql`
+
+After confirming the staging directory contains exactly 21 migration SQL files, define this Windows PowerShell 5.1-compatible native-process wrapper. It restores the caller's error preference, captures the exit code immediately from pnpm, and fails closed on launch errors or a nonzero exit:
+
+```powershell
+function Invoke-RequiredMigrationCli([string[]]$Arguments, [string]$Action) {
+    $savedPreference = $ErrorActionPreference
+    $exitCode = $null
+    try {
+        $ErrorActionPreference = 'Continue'
+        & pnpm exec supabase @Arguments
+        $exitCode = $LASTEXITCODE
+    }
+    catch {
+        throw "Could not start the pinned Supabase CLI for $Action. Stop without proceeding."
+    }
+    finally {
+        $ErrorActionPreference = $savedPreference
+    }
+    if ($null -eq $exitCode -or $exitCode -ne 0) {
+        throw "The pinned Supabase CLI failed during $Action (exit $exitCode). Stop and inspect the target before any retry."
+    }
+}
+
+Invoke-RequiredMigrationCli -Arguments @('--workdir', $deploymentRoot, 'migration', 'list', '--linked') -Action 'the read-only migration list'
+```
+
+Stop unless the strict table shows exactly the approved 8 installed predecessor IDs and 13 pending recurrence IDs, with no unknown local/remote rows and Broadcast absent. Save sanitized evidence privately. After separate explicit production-DDL authorization, apply only this staged list:
+
+```powershell
+Invoke-RequiredMigrationCli -Arguments @('--workdir', $deploymentRoot, 'migration', 'up', '--linked') -Action 'migration up'
+```
+
+The pinned v2.120.0 command was verified locally to support `migration up --linked`; it has no dry-run mode. The staged directory is therefore essential. The wrapper checks the native exit code before subsequent steps can continue. On any nonzero exit, partial migration, or mismatch, stop. Do not rerun blindly, edit the ledger, or use `supabase db push`. Resolve the state from read-only inspection and reviewed source before any further command.
+
+## Owner sequence: after migrations, before recurrence activation
+
+1. Immediately after migration, run the **post-migration / pre-grant** query in the recurrence-specific preflight section. Confirm all 13 public recurrence wrappers remain closed to `authenticated`, `anon` and `service_role`; `catch_up_recurring_tasks` and the private batch function are also closed to API roles. Confirm worker roles/jobs are absent, recurrence is still disabled, the exact 21 migrations are installed, and Broadcast is absent. Check schemas, definitions, owners, constraints and RLS separately. Stop if any wrapper is executable by an API role before grants.
+2. While recurrence remains disabled and the worker remains stopped, capture app-only and combined Auth/application exports in `recurrence-installed` mode. Run the local verifier, exact COPY-set/framing/footer checks, and private hash manifest procedure. Stop if any recurrence table is absent or any unexpected table appears.
+3. Complete engineering gates 5–7 above. In particular, hosted connection-based pg_cron authentication is not proven by the local background-worker test; actual hosted API timeouts and resource ceilings are not established by PostgreSQL settings; the production feature opt-in and post-conversion emergency control do not yet exist as reviewed release controls.
+4. With separate approval, install the minimally privileged scheduler role/job only after connection-auth, effective execution deadlines, bounded cadence and interruption/idempotence are accepted. Record exact job identity/command privately. Verify due fixed generation and expired Replace handling through the hosted database without granting worker execution to API roles.
+5. Only after the worker and client prerequisites are accepted, and with separate grant authorization, apply the exact 13-function authenticated allowlist from the recurrence-specific preflight section. Run the **post-grant** query: only those 13 functions should be executable by `authenticated`; every listed function stays denied to `anon` and `service_role`; `catch_up_recurring_tasks` and private reconciliation stay denied to all API roles. Worker execution remains controlled by the separately reviewed scheduler/runner roles, never API grants. Stop on any extra or missing effective privilege; do not enable the client yet.
+6. Publish the recurrence-aware, API-only client with recurrence still off, confirm both users' ordinary task workflows and compatibility. After coordinated two-user acceptance and a separate go decision, switch only to the explicit recurrence-enabled production configuration and verify the actual deployed artifact. No private cohort or branch-preview canary exists for static Pages; coordinate both users for the release.
+7. Monitor task/series integrity, owner isolation, working-set refreshes, RPC denials/errors, API timeout/resource errors, worker duration/failures and recovery retries. The current database response ceiling is 32 MiB and the working-set contract has a 25-second statement timeout. Local full-response measurements were 4.36 MB at 5,000 tasks, 25.93 MB at 30,000 tasks (77.3% of ceiling), and explicit failure at 40,000; hosted gateway limits and workload performance remain unknown. Treat SQLSTATE `54000`, timeout, incomplete response, any RLS/ownership anomaly, or repeated worker failure as stop signals; do not accept partial snapshots.
+
+## Rollback and stop rules
+
+Before any task is converted, a previous compatible task-only client may be restored while retaining the additive schema. Once recurrence data exists, **never** deploy a task-only client or disable the global recurrence-aware read/management/recovery path. Preserve recurrence history and continue safe occurrence operations. Disable only new conversions or a specifically faulty operation through the tested narrow control; pause/stop faulty worker activity without dropping data. Restore a previous recurrence-aware client version if required. Do not reverse migrations or delete recurrence rows as a rollback shortcut. The conversion-only emergency control is an engineering blocker until rehearsed with already-converted data.
+
+Stop before each separately authorized boundary if project identity, migration history, backup verification, function ownership/grants, resource/timeouts, worker identity, or client configuration is uncertain. An error is not permission to retry a possibly committed mutation or to widen privileges. Preserve private diagnostics and use the existing receipt/recovery procedures.
+
+## Deferred beyond this two-user release
+
+Automated Auth backups; off-device/cloud copies; backup scheduling/retention; comprehensive disaster-recovery automation; session preservation; Broadcast; scheduled Pause/resumption; persistent recurring ordering; and wider-beta cost, support, privacy and onboarding systems remain deferred. They are not hidden prerequisites for the scoped release. Physical device/browser acceptance is a final owner check for the two actual users, not a generalized accessibility certification.

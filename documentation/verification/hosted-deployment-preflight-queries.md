@@ -1,6 +1,6 @@
 # Proposed hosted preflight — READ ONLY, NOT EXECUTED
 
-Prepared as read-only planning, **not authorization to connect**. The recurrence appendix was reviewed against updated main `5adbe6a` and the PR #145 review corrections. An independently authorized operator must verify project identity and read scope first. Do not open credential files, export keys/JWTs, query password columns, call application RPCs or perform test mutations as part of this preflight. Hold results privately; catalog/function definitions and account statistics can be sensitive.
+Prepared as read-only planning, **not authorization to connect**. The recurrence appendix was reviewed against updated main `ec7a74d`, PR #145 review corrections, and the deployment procedure review. An independently authorized operator must verify project identity and read scope first. Do not open credential files, export keys/JWTs, query password columns, call application RPCs or perform test mutations as part of this preflight. Hold results privately; catalog/function definitions and account statistics can be sensitive.
 
 Run one numbered block at a time, promptly closing a bounded read-only transaction:
 
@@ -310,7 +310,7 @@ The recurrence chain depends on the task baseline, task date/ordering, hierarchy
 ### Recurrence function owners, settings and executable rights
 
 ```sql
-WITH expected(signature, authenticated_allowlisted) AS (VALUES
+WITH expected(signature, authenticated_allowlisted_after_grants) AS (VALUES
  ('public.read_recurring_task_working_set(date,date,uuid,integer)',true),
  ('public.convert_task_to_recurring(uuid,uuid,timestamptz,jsonb)',true),
  ('public.complete_recurring_occurrence(uuid,uuid,bigint,bigint)',true),
@@ -327,46 +327,102 @@ WITH expected(signature, authenticated_allowlisted) AS (VALUES
  ('public.catch_up_recurring_tasks(integer,integer)',false),
  ('recurrence_private.run_reconciliation_batch(integer,integer)',false)
 ), resolved AS (
- SELECT signature, authenticated_allowlisted, to_regprocedure(signature) AS procedure
+ SELECT signature, authenticated_allowlisted_after_grants, to_regprocedure(signature) AS procedure
  FROM expected
 )
 SELECT expected.signature, p.oid::regprocedure AS installed_signature,
        pg_get_userbyid(p.proowner) AS owner, p.prosecdef, p.proconfig, p.proacl,
-       expected.authenticated_allowlisted
+       expected.authenticated_allowlisted_after_grants
 FROM resolved expected LEFT JOIN pg_proc p ON p.oid=expected.procedure::oid
 ORDER BY expected.signature;
+```
 
-WITH expected(signature, authenticated_allowlisted) AS (VALUES
- ('public.read_recurring_task_working_set(date,date,uuid,integer)',true),
- ('public.convert_task_to_recurring(uuid,uuid,timestamptz,jsonb)',true),
- ('public.complete_recurring_occurrence(uuid,uuid,bigint,bigint)',true),
- ('public.skip_recurring_occurrence(uuid,uuid,bigint,bigint)',true),
- ('public.restore_recurring_occurrence(uuid,uuid,bigint,bigint)',true),
- ('public.reschedule_recurring_occurrence(uuid,uuid,bigint,bigint,text,date,boolean)',true),
- ('public.pause_recurring_series(uuid,uuid,bigint)',true),
- ('public.end_recurring_series(uuid,uuid,bigint)',true),
- ('public.revise_recurring_rule(uuid,uuid,bigint,date,jsonb)',true),
- ('public.resume_recurring_series(uuid,uuid,bigint,date,jsonb)',true),
- ('public.revise_completion_recurring_rule(uuid,uuid,bigint,jsonb)',true),
- ('public.resume_completion_recurring_series(uuid,uuid,bigint,uuid,date,jsonb)',true),
- ('public.ensure_recurring_occurrence(uuid,uuid,bigint,uuid,bigint)',true),
- ('public.catch_up_recurring_tasks(integer,integer)',false),
- ('recurrence_private.run_reconciliation_batch(integer,integer)',false)
+#### Phase A — immediately after recurrence migrations, before grants or worker installation
+
+Run only this phase-specific query at this stage. Every listed API role/function pair is expected to return `can_execute = false`; a missing function returns NULL and is also a blocker.
+
+```sql
+-- Phase A: immediately after all 13 recurrence migrations, before any API grants.
+-- Every API role must be unable to execute every listed function.
+WITH expected(signature) AS (VALUES
+ ('public.read_recurring_task_working_set(date,date,uuid,integer)'),
+ ('public.convert_task_to_recurring(uuid,uuid,timestamptz,jsonb)'),
+ ('public.complete_recurring_occurrence(uuid,uuid,bigint,bigint)'),
+ ('public.skip_recurring_occurrence(uuid,uuid,bigint,bigint)'),
+ ('public.restore_recurring_occurrence(uuid,uuid,bigint,bigint)'),
+ ('public.reschedule_recurring_occurrence(uuid,uuid,bigint,bigint,text,date,boolean)'),
+ ('public.pause_recurring_series(uuid,uuid,bigint)'),
+ ('public.end_recurring_series(uuid,uuid,bigint)'),
+ ('public.revise_recurring_rule(uuid,uuid,bigint,date,jsonb)'),
+ ('public.resume_recurring_series(uuid,uuid,bigint,date,jsonb)'),
+ ('public.revise_completion_recurring_rule(uuid,uuid,bigint,jsonb)'),
+ ('public.resume_completion_recurring_series(uuid,uuid,bigint,uuid,date,jsonb)'),
+ ('public.ensure_recurring_occurrence(uuid,uuid,bigint,uuid,bigint)'),
+ ('public.catch_up_recurring_tasks(integer,integer)'),
+ ('recurrence_private.run_reconciliation_batch(integer,integer)')
 ), resolved AS (
- SELECT signature, authenticated_allowlisted, to_regprocedure(signature) AS procedure
+ SELECT signature, to_regprocedure(signature) AS procedure
  FROM expected
 ), api_roles AS (
  SELECT oid,rolname FROM pg_roles WHERE rolname IN ('anon','authenticated','service_role')
 )
 SELECT api_roles.rolname AS api_role, expected.signature,
+       p.oid::regprocedure AS installed_function,
        CASE WHEN p.oid IS NULL THEN NULL ELSE has_function_privilege(api_roles.oid,p.oid,'EXECUTE') END AS can_execute,
-       false AS expected_before_activation,
-       CASE WHEN api_roles.rolname='authenticated' THEN expected.authenticated_allowlisted ELSE false END
-           AS expected_after_activation
+       false AS expected_immediately_after_migrations
 FROM api_roles CROSS JOIN resolved expected
 LEFT JOIN pg_proc p ON p.oid=expected.procedure::oid
 ORDER BY 1,2;
+```
 
+At Phase A, all 13 recurrence wrappers, `public.catch_up_recurring_tasks`, and the private worker function are closed to `authenticated`, `anon`, and `service_role`. Recurrence stays disabled and no Cron schedule or scheduler role is installed.
+
+#### Phase B — after separately authorized API grants, before client activation
+
+Run this phase-specific query only after the reviewed grant change. The 13 allowlisted functions are expected true only for `authenticated`; every `anon` and `service_role` row, plus the two non-allowlisted functions, is expected false.
+
+```sql
+-- Phase B: run only after the separately authorized authenticated grants.
+-- Only the 13 true entries may be executable by authenticated; anon and service_role stay denied.
+WITH expected(signature, authenticated_allowlisted_after_grants) AS (VALUES
+ ('public.read_recurring_task_working_set(date,date,uuid,integer)',true),
+ ('public.convert_task_to_recurring(uuid,uuid,timestamptz,jsonb)',true),
+ ('public.complete_recurring_occurrence(uuid,uuid,bigint,bigint)',true),
+ ('public.skip_recurring_occurrence(uuid,uuid,bigint,bigint)',true),
+ ('public.restore_recurring_occurrence(uuid,uuid,bigint,bigint)',true),
+ ('public.reschedule_recurring_occurrence(uuid,uuid,bigint,bigint,text,date,boolean)',true),
+ ('public.pause_recurring_series(uuid,uuid,bigint)',true),
+ ('public.end_recurring_series(uuid,uuid,bigint)',true),
+ ('public.revise_recurring_rule(uuid,uuid,bigint,date,jsonb)',true),
+ ('public.resume_recurring_series(uuid,uuid,bigint,date,jsonb)',true),
+ ('public.revise_completion_recurring_rule(uuid,uuid,bigint,jsonb)',true),
+ ('public.resume_completion_recurring_series(uuid,uuid,bigint,uuid,date,jsonb)',true),
+ ('public.ensure_recurring_occurrence(uuid,uuid,bigint,uuid,bigint)',true),
+ ('public.catch_up_recurring_tasks(integer,integer)',false),
+ ('recurrence_private.run_reconciliation_batch(integer,integer)',false)
+), resolved AS (
+ SELECT signature, authenticated_allowlisted_after_grants, to_regprocedure(signature) AS procedure
+ FROM expected
+), api_roles AS (
+ SELECT oid,rolname FROM pg_roles WHERE rolname IN ('anon','authenticated','service_role')
+)
+SELECT api_roles.rolname AS api_role, expected.signature,
+       p.oid::regprocedure AS installed_function,
+       CASE WHEN p.oid IS NULL THEN NULL ELSE has_function_privilege(api_roles.oid,p.oid,'EXECUTE') END AS can_execute,
+       CASE WHEN api_roles.rolname='authenticated' THEN expected.authenticated_allowlisted_after_grants ELSE false END
+           AS expected_after_authorized_grants
+FROM api_roles CROSS JOIN resolved expected
+LEFT JOIN pg_proc p ON p.oid=expected.procedure::oid
+ORDER BY 1,2;
+```
+
+At Phase B, only the 13 allowlisted wrappers may be executable by `authenticated`. `public.catch_up_recurring_tasks(integer,integer)` and `recurrence_private.run_reconciliation_batch(integer,integer)` remain closed to API roles. Worker access is handled only by the separately authorized least-privilege scheduler roles.
+
+#### Executor membership and scheduler identity
+
+Check the executor roles at both phases. The scheduler roles should be absent before worker installation; if installed later, compare them and their memberships with the approved least-privilege pattern.
+
+```sql
 SELECT rolname, rolcanlogin, rolsuper, rolinherit, rolcreaterole, rolbypassrls
 FROM pg_roles WHERE rolname IN (
  'recurrence_converter','recurrence_outcome_executor','recurrence_rule_editor',
@@ -395,7 +451,7 @@ LEFT JOIN pg_roles helper ON helper.rolname=expected_helpers.rolname
 ORDER BY 1,2;
 ```
 
-Before activation, client execution should be closed, all executor roles should be NOLOGIN/NOBYPASSRLS with no API membership, and no scheduler role/job should exist. Only after separate activation approval, the expected `authenticated` allowlist is the read RPC, conversion, occurrence outcome, rescheduling, Pause/End, both rule revision paths, both Resume paths and exact-slot materialization listed above. `public.catch_up_recurring_tasks(integer,integer)` remains closed unless separately justified; `recurrence_private.run_reconciliation_batch(integer,integer)` is scheduler-only and closed to all API roles. `anon` and `service_role` remain denied for every listed function. The read RPC is SECURITY INVOKER and depends on existing owner-scoped table RLS/SELECT. Lifecycle RPCs retain operation-specific non-login executor owners and authenticated-user identity checks. Compare each actual owner/search_path/row_security/timeout/proacl to migration source. Direct task-table grants and column ACLs must not allow API clients to bypass lifecycle guards.
+For both phases, all function owners/settings must match reviewed migration source; executor roles must be NOLOGIN/NOBYPASSRLS and not members of API roles. The read RPC is SECURITY INVOKER and depends on existing owner-scoped table RLS/SELECT. Lifecycle RPCs retain operation-specific executor owners and authenticated-user identity checks. Compare each actual owner/search_path/row_security/timeout/proacl to migration source. Direct task-table grants and column ACLs must not allow API clients to bypass lifecycle guards.
 
 If a separately reviewed scheduler is installed, keep `recurrence_cron_runner` NOLOGIN/NOBYPASSRLS with only `USAGE` on `recurrence_private` and `EXECUTE` on `run_reconciliation_batch(integer,integer)`. pg_cron requires its job identity to be LOGIN-capable even when using PostgreSQL background workers; this was observed in the isolated pg_cron 1.6.4 test. A distinct `recurrence_cron_scheduler` may therefore be LOGIN, but must be non-superuser, NOINHERIT, NOBYPASSRLS, have no direct task or worker-function privilege, and receive only `SET` membership in the runner role plus the reviewed ability to schedule/unschedule its own job. Confirm the actual extension mode and role behavior on the target version before activation; do not assume this local role pattern is already deployed or grant a scheduler identity to API roles.
 

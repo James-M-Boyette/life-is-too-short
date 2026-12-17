@@ -216,10 +216,97 @@ If the installed CLI help does not list `--schema`, `--exclude`, `--use-copy`, `
    Immediately check that the link still matches `$expectedRef`; do not publish the CLI's target output or SQL. Locally verify file size, required table headers, and hash without displaying data rows:
 
    ```powershell
+   function Get-CombinedDumpCoverage([string]$Path, [string[]]$ExpectedTables) {
+       $found = [System.Collections.Generic.List[string]]::new()
+       $completed = $false
+       $inCopy = $false
+       $dumpHeaderSeen = $false
+       $supabasePreambleSeen = $false
+       $reader = [System.IO.StreamReader]::new($Path)
+       $headerPattern = '^COPY\s+(?:"(?<schemaQuoted>[A-Za-z0-9_]+)"|(?<schemaPlain>[A-Za-z0-9_]+))\.(?:"(?<tableQuoted>[A-Za-z0-9_]+)"|(?<tablePlain>[A-Za-z0-9_]+))\s*\(\s*.+\s*\)\s+FROM\s+stdin;$'
+       $footer = '-- PostgreSQL database dump complete'
+
+       try {
+           while (($line = $reader.ReadLine()) -ne $null) {
+               if (!$dumpHeaderSeen) {
+                   if ([string]::IsNullOrWhiteSpace($line)) { continue }
+                   if (!$supabasePreambleSeen) {
+                       if ($line -ceq '-- PostgreSQL database dump') {
+                           $dumpHeaderSeen = $true
+                           continue
+                       }
+                       if ($line -ceq 'SET session_replication_role = replica;') {
+                           $supabasePreambleSeen = $true
+                           continue
+                       }
+                       throw 'Unsupported dump format before the PostgreSQL header.'
+                   }
+                   if ($line -ceq '--') { continue }
+                   if ($line -ceq '-- PostgreSQL database dump') {
+                       $dumpHeaderSeen = $true
+                       continue
+                   }
+                   throw 'Unsupported Supabase preamble before the PostgreSQL header.'
+               }
+
+               # COPY payload is data, not SQL framing. Ignore every row until its exact terminator.
+               if ($inCopy) {
+                   if ($line -ceq '\.') { $inCopy = $false }
+                   continue
+               }
+
+               if ($completed) {
+                   if ($line -ceq $footer) { throw 'Duplicate PostgreSQL completion marker.' }
+                   if ([string]::IsNullOrWhiteSpace($line) -or $line -ceq 'RESET ALL;' -or
+                       $line -cmatch '^\s*--' -or $line -cmatch '^\\unrestrict\s+\S+$') { continue }
+                   throw 'Unsupported content follows the PostgreSQL completion marker.'
+               }
+
+               if ($line -match '^\s*COPY\b') {
+                   if ($line -cnotmatch $headerPattern) {
+                       throw 'Malformed COPY header; expected COPY schema.table(columns) FROM stdin;.'
+                   }
+                   $schema = if ($Matches.schemaQuoted) { $Matches.schemaQuoted } else { $Matches.schemaPlain }
+                   $table = if ($Matches.tableQuoted) { $Matches.tableQuoted } else { $Matches.tablePlain }
+                   $tableName = "$schema.$table"
+                   if ($tableName -notin $ExpectedTables) { throw 'Unexpected COPY table; do not restore this dump.' }
+                   if ($tableName -in $found) { throw 'Duplicate COPY table section.' }
+                   $found.Add($tableName)
+                   $inCopy = $true
+                   continue
+               }
+
+               if ($line -ceq $footer) {
+                   $missingAtFooter = @($ExpectedTables | Where-Object { $_ -notin $found })
+                   if ($missingAtFooter.Count -gt 0) { throw 'Completion marker occurs before every required table section.' }
+                   $completed = $true
+               }
+           }
+       }
+       finally { $reader.Dispose() }
+
+       if (!$dumpHeaderSeen) { throw 'PostgreSQL dump header is missing.' }
+       if ($inCopy) { throw 'Dump ends inside an unterminated COPY section.' }
+       if (!$completed) { throw 'PostgreSQL completion marker is missing.' }
+       $missing = @($ExpectedTables | Where-Object { $_ -notin $found })
+       if ($missing.Count -gt 0 -or $found.Count -ne $ExpectedTables.Count) {
+           throw 'Dump does not contain exactly one COPY section for every required table.'
+       }
+
+       [pscustomobject]@{
+           observedTables = @($found | Sort-Object)
+           copySectionCount = $found.Count
+           completionMarkerAfterAllExpectedData = $true
+       }
+   }
+
+   ```
+
+   Then define the expected tables for the selected schema mode and validate the dump:
+
+   ```powershell
+
    if (!(Test-Path -LiteralPath $combinedDump -PathType Leaf)) { throw 'Combined dump is missing.' }
-   $copyRefs = @(Select-String -LiteralPath $combinedDump -Pattern '^COPY\s+' | ForEach-Object {
-       if ($_.Line -match '^COPY\s+(.+?)\s+\(') { $Matches[1].Replace('"', '') }
-   })
    $requiredTables = @(
        'auth.users', 'auth.identities', 'public.projects', 'public.tasks',
        'project_hierarchy_private.account_guards'
@@ -232,16 +319,8 @@ If the installed CLI help does not list `--schema`, `--exclude`, `--use-copy`, `
            'recurrence_private.reconciliation_turns'
        )
    }
-   $missing = @($requiredTables | Where-Object { $_ -notin $copyRefs })
-   if ($missing.Count -gt 0) { throw ('Required COPY sections are missing: ' + ($missing -join ', ')) }
-   $allowedTables = @($requiredTables | Sort-Object -Unique)
-   $unexpectedTables = @($copyRefs | Where-Object { $_ -notin $allowedTables })
-   if ($unexpectedTables.Count -gt 0) {
-       throw ('Unexpected COPY table coverage; do not restore this export: ' + ($unexpectedTables -join ', '))
-   }
-   if (@($copyRefs | Sort-Object -Unique).Count -ne $copyRefs.Count) {
-       throw 'Duplicate COPY table sections were found.'
-   }
+   $coverage = Get-CombinedDumpCoverage -Path $combinedDump -ExpectedTables $requiredTables
+   $copyRefs = @($coverage.observedTables)
    $fileInfo = Get-Item -LiteralPath $combinedDump
    if ($fileInfo.Length -le 0) { throw 'Combined dump is empty.' }
    $sha256 = (Get-FileHash -LiteralPath $combinedDump -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -262,6 +341,10 @@ If the installed CLI help does not list `--schema`, `--exclude`, `--use-copy`, `
    "Combined export local checks passed: schema=$schemaMode; COPY tables=$($copyRefs.Count); bytes=$($fileInfo.Length); private SHA-256 manifest saved."
    ```
 
+   This streaming validator follows the accepted `Get-DataDumpCoverage` framing contract: it validates the initial dump header and supported Supabase preamble, only parses valid COPY headers outside data sections, ignores COPY rows until the exact `\.` terminator, and enforces one section per expected table, no unexpected/duplicate sections, and one completion marker after all expected tables. After the marker it accepts only whitespace, `RESET ALL;`, SQL comments, and PostgreSQL `\unrestrict <token>` directives. Do not restore a dump with incomplete framing or any other trailing command.
+
+   The documented validator was exercised under Windows PowerShell 5.1 with three synthetic positive fixtures (plain and quoted COPY headers, COPY payload lines resembling SQL framing, and supported trailing directives) and seven negative fixtures covering unterminated/malformed COPY sections, unexpected/duplicate/missing tables, duplicate completion markers, and unsupported trailing SQL. All expected accepts and rejections passed; no production dump was read.
+
 3. Keep the app-only `app-data-*` directory, manifest, combined SQL dump, byte count, hash, project reference, schema mode, capture time, CLI/pnpm versions, and the private recovery notes together on the protected volume. Do not paste table rows, passwords, hashes, project credentials, or full diagnostic output into a report. If you paused writes to align the two artifacts, reopen writes only after both exports and checks succeed. If either export fails or the target/version/mode is uncertain, stop, preserve partial evidence privately, and do not call it a recovery point.
 
 4. For a replacement-project restore, first provision a compatible Supabase project, let Supabase initialize its managed Auth schema, and apply only the approved application migration chain (8 predecessors plus 13 recurrence migrations when applicable; exclude Broadcast). The official CLI restore guide requires a PostgreSQL 17 `psql` client and documents a single-transaction import with `ON_ERROR_STOP`. From PowerShell, adapt the host/port/user from Dashboard **Connect** (use its session pooler if direct IPv6 is unavailable), omit the database password from the connection arguments, and let `psql -W` prompt:
@@ -275,16 +358,37 @@ If the installed CLI help does not list `--schema`, `--exclude`, `--use-copy`, `
        $restoreManifest.sha256 -cne $restoreHash) {
        throw 'The protected export changed since verification; restore stopped.'
    }
-   psql --no-psqlrc --single-transaction --variable ON_ERROR_STOP=1 `
-       --command 'SET session_replication_role = replica' `
-       --file $combinedDump `
-       --dbname 'host=<new-project-host> port=5432 dbname=postgres user=postgres sslmode=require' `
-       --password
+   $restoreArguments = @(
+       '--no-psqlrc', '--single-transaction', '--variable', 'ON_ERROR_STOP=1',
+       '--command', 'SET session_replication_role = replica',
+       '--file', $combinedDump,
+       '--dbname', 'host=<new-project-host> port=5432 dbname=postgres user=postgres sslmode=require',
+       '--password'
+   )
+   $restoreExitCode = $null
+   $savedErrorActionPreference = $ErrorActionPreference
+   try {
+       # Windows PowerShell 5.1 can turn native stderr into NativeCommandError records
+       # under Stop. Keep strict handling outside this one native process boundary.
+       $ErrorActionPreference = 'Continue'
+       # Keep stderr visible so psql can prompt for the password; do not capture or share it.
+       & psql @restoreArguments | Out-Null
+       $restoreExitCode = $LASTEXITCODE
+   }
+   catch {
+       throw 'Could not start the PostgreSQL restore process; the target was not accepted as restored.'
+   }
+   finally {
+       $ErrorActionPreference = $savedErrorActionPreference
+   }
+   if ($null -eq $restoreExitCode -or $restoreExitCode -ne 0) {
+       throw 'The PostgreSQL restore process failed; keep the target closed and inspect it before retrying.'
+   }
    ```
 
    Never import the dump back into the source. The restore role must be permitted to set `session_replication_role`; stop if it is not. Since this suppresses triggers, audit all foreign keys and ownership links after import. Also recheck row counts, UUIDs, RLS/effective grants, recurrence provenance and RPC behavior before reopening access. Recreate Auth settings/providers/API keys separately. Use a new signing key; both users sign in again. Stop on any permission, version, missing-table or row-count error; never disable constraints or triggers ad hoc.
 
-The exact CLI command path has now passed against synthetic Auth-populated source/target stacks for both schema modes using pinned Supabase CLI v2.120.0 and Windows PowerShell 5.1. It proved table allowlisting, repeated exclusions, complete dump framing, hash recheck and transactional restore; it does not establish production's Auth schema/version, credentials, hosted config, or hosted restore. The [official CLI reference](https://supabase.com/docs/reference/cli/supabase-db-dump) documents these flags, and the [official restore guide](https://supabase.com/docs/guides/platform/migrating-within-supabase/backup-restore) documents `pg_dump`/`psql` migration. The existing app-only `backup:prod` flow still verifies only the application portion; the combined Auth dump and its manifest remain sensitive and must stay on protected local storage.
+The exact CLI command path has now passed against synthetic Auth-populated source/target stacks for both schema modes using pinned Supabase CLI v2.120.0 and Windows PowerShell 5.1. It proved table allowlisting, repeated exclusions, complete dump framing, hash recheck and transactional restore; it does not establish production's Auth schema/version, credentials, hosted config, or hosted restore. During the documented PowerShell restore, stderr remains visible for the interactive password prompt and diagnostics; treat console output as private and never capture or share it. The [official CLI reference](https://supabase.com/docs/reference/cli/supabase-db-dump) documents these flags, and the [official restore guide](https://supabase.com/docs/guides/platform/migrating-within-supabase/backup-restore) documents `pg_dump`/`psql` migration. The existing app-only `backup:prod` flow still verifies only the application portion; the combined Auth dump and its manifest remain sensitive and must stay on protected local storage.
 
 For this beta, preserve stable user UUIDs and email/password identities, omit sessions and refresh tokens, and require users to sign in again using a new replacement signing key. Recreating accounts would lose passwords and ordinarily create different UUIDs; remapping every owner reference across tasks, projects, recurrence state, receipts and provenance is a larger untested recovery operation. The minimum route for the current Free-plan release is a manual, protected SQL export and replacement-project import. The pinned CLI procedure fails closed on any COPY table outside the exact allowlist and rechecks its recorded hash immediately before restore.
 
