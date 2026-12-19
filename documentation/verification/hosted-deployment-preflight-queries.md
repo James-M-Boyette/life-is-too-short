@@ -269,7 +269,7 @@ Read-only inspection cannot prove allowed/denied writes, transactional rollback,
 
 ## Recurring-task activation preflight (READ ONLY, PREPARATION ONLY)
 
-Use the same transaction wrapper above. These blocks are catalog/data inspection only. Compare the returned installed migration versions with the exact 21-file manifest in the [integrated acceptance report](recurring-tasks-integrated-acceptance.md); the private Broadcast migration `20261109060000_add_private_task_broadcast.sql` must remain absent. SQL migration history does not prove file hashes, so compare the reviewed local manifest hashes separately. Stop on any missing/extra predecessor, duplicate object, unexpected owner, grant, membership, policy, timeout or extension. Do not repair the ledger or adopt existing objects.
+Use the same transaction wrapper above. These blocks are catalog/data inspection only. Compare the returned installed migration versions with the current exact 22-file manifest in the [production deployment runbook](../operations/recurring-tasks-production-deployment.md); the private Broadcast migration `20261109060000_add_private_task_broadcast.sql` must remain absent. SQL migration history does not prove file hashes, so compare the reviewed local manifest hashes separately. Stop on any missing/extra predecessor, duplicate object, unexpected owner, grant, membership, policy, timeout or extension. Do not repair the ledger or adopt existing objects.
 
 Before recurrence installation, absence of the recurrence schema, relations, functions and executor roles is expected; do not run post-install queries using relation casts. After all ordered recurrence migration versions are present, run this guarded existence inventory. Any recurrence object missing after the full manifest is installed blocks rollout. A partial ledger or object set is an error; never repair it through this preflight.
 
@@ -282,6 +282,7 @@ WITH expected(kind, object_name) AS (VALUES
  ('table','recurrence_private.generation_progress'),
  ('table','recurrence_private.reconciliation_turns'),
  ('table','recurrence_private.reconciliation_budgets'),
+ ('table','recurrence_private.conversion_controls'),
  ('function','public.read_recurring_task_working_set(date,date,uuid,integer)'),
  ('function','public.convert_task_to_recurring(uuid,uuid,timestamptz,jsonb)'),
  ('function','public.ensure_recurring_occurrence(uuid,uuid,bigint,uuid,bigint)'),
@@ -305,7 +306,7 @@ SELECT current_database(), current_user, session_user,
 SELECT version FROM supabase_migrations.schema_migrations ORDER BY version;
 ```
 
-The recurrence chain depends on the task baseline, task date/ordering, hierarchy/privilege/publication predecessor changes, completion timestamps, and recurrence schema/conversion/outcome/rescheduling/reconciliation/series-state/rule-edit/resume/working-set/materialization migrations listed in the acceptance report. The approved manifest is exact and ordered; `supabase db push` is not an acceptable substitute.
+The current recurrence chain depends on the task baseline, task date/ordering, hierarchy/privilege/publication predecessor changes, completion timestamps, and 14 ordered recurrence migrations, ending with the conversion emergency-stop migration. The historical 21-file/13-recurrence list in the integrated acceptance report predates this additive change. The approved manifest is exact and ordered; `supabase db push` is not an acceptable substitute.
 
 ### Recurrence function owners, settings and executable rights
 
@@ -342,7 +343,7 @@ ORDER BY expected.signature;
 Run only this phase-specific query at this stage. Every listed API role/function pair is expected to return `can_execute = false`; a missing function returns NULL and is also a blocker.
 
 ```sql
--- Phase A: immediately after all 13 recurrence migrations, before any API grants.
+-- Phase A: immediately after all 14 recurrence migrations, before any API grants.
 -- Every API role must be unable to execute every listed function.
 WITH expected(signature) AS (VALUES
  ('public.read_recurring_task_working_set(date,date,uuid,integer)'),
@@ -375,7 +376,30 @@ LEFT JOIN pg_proc p ON p.oid=expected.procedure::oid
 ORDER BY 1,2;
 ```
 
-At Phase A, all 13 recurrence wrappers, `public.catch_up_recurring_tasks`, and the private worker function are closed to `authenticated`, `anon`, and `service_role`. Recurrence stays disabled and no Cron schedule or scheduler role is installed.
+At Phase A, all 13 public recurrence API wrappers, `public.catch_up_recurring_tasks`, and the private worker function are closed to `authenticated`, `anon`, and `service_role`. The private conversion-control table is not among the callable RPCs and must be unreadable/unwritable to all API roles. Its empty state keeps conversions denied by the server trigger. Recurrence stays disabled and no Cron schedule or scheduler role is installed.
+
+Also verify that the server conversion stop is fail-closed immediately after migration. Expected: one enabled trigger, zero control rows, no API table privileges, and a non-definer trigger function owned by `postgres`.
+
+```sql
+SELECT
+    (SELECT count(*) = 0 FROM recurrence_private.conversion_controls) AS conversions_stopped,
+    (SELECT t.tgenabled = 'O'
+     FROM pg_trigger t
+     WHERE t.tgrelid = 'public.recurring_series'::regclass
+       AND t.tgname = 'recurring_series_conversion_control'
+       AND NOT t.tgisinternal) AS control_trigger_enabled,
+    (SELECT pg_get_userbyid(p.proowner) = 'postgres' AND NOT p.prosecdef
+     FROM pg_proc p
+     WHERE p.oid = 'recurrence_private.guard_recurring_series_creation()'::regprocedure) AS trigger_is_invoker,
+    NOT has_table_privilege('anon','recurrence_private.conversion_controls','SELECT')
+      AND NOT has_table_privilege('authenticated','recurrence_private.conversion_controls','SELECT')
+      AND NOT has_table_privilege('service_role','recurrence_private.conversion_controls','SELECT')
+      AND NOT has_table_privilege('authenticated','recurrence_private.conversion_controls','INSERT')
+      AND NOT has_table_privilege('authenticated','recurrence_private.conversion_controls','UPDATE')
+      AND NOT has_table_privilege('authenticated','recurrence_private.conversion_controls','DELETE') AS api_roles_cannot_control_it;
+```
+
+After separate grant and activation review, the conversion control still remains empty until the owner explicitly enables conversion. The same query should then show the trigger and ACL checks intact; only `conversions_stopped` changes to false after the singleton row is inserted. Do not include the control table in the 13-function authenticated allowlist.
 
 #### Phase B — after separately authorized API grants, before client activation
 

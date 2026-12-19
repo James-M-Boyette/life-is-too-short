@@ -46,6 +46,7 @@ const migrations = [
     '20261207000000_add_completion_recurring_series_resume.sql',
     '20261207010000_add_recurring_working_set_read.sql',
     '20261208000000_add_exact_recurring_occurrence_materialization.sql',
+    '20261216000000_add_recurring_conversion_emergency_stop.sql',
 ];
 
 function child(executable, args, options = {}) {
@@ -236,6 +237,9 @@ function grantLocalRecurrence(meta) {
         meta,
         `
         BEGIN;
+        -- Explicit local-only enablement; the migration's empty control table is fail-closed.
+        INSERT INTO recurrence_private.conversion_controls(singleton,enabled)
+            VALUES (true,true) ON CONFLICT (singleton) DO UPDATE SET enabled=true,updated_at=clock_timestamp();
         GRANT recurrence_converter TO postgres WITH SET TRUE, INHERIT FALSE;
         SET LOCAL ROLE recurrence_converter;
         GRANT EXECUTE ON FUNCTION public.convert_task_to_recurring(uuid,uuid,timestamptz,jsonb) TO authenticated;

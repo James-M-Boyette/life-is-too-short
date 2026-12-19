@@ -8,9 +8,9 @@
     "postgrest": "public.ecr.aws/supabase/postgrest:v14.5"
   },
   "network_mode": "all source/replacement pairs use owned Docker internal networks; no host ports, host networking, or mounts",
-  "migration_manifest_count": 21,
+  "migration_manifest_count": 22,
   "broadcast_migration_excluded": true,
-  "migration_manifest_sha256": "8c6f81870c0dc9db5ac2acab116aee3ba470a736b3ce7a1e6a5be983210d2956",
+  "migration_manifest_sha256": "c3280058432856d365e845bc9ce4e15b72849e28f402aacb32423e179a851c8c",
   "auth_export_tables": [
     "auth.users",
     "auth.identities"
@@ -40,11 +40,12 @@
     "replacement PostgREST preserves RLS isolation and recurring task ownership",
     "different replacement signing key invalidates source access tokens; unexported source refresh tokens fail",
     "replacement public signup remains disabled",
+    "operational conversion control was omitted from export and remains empty/disabled after replacement migration",
     "pinned Supabase CLI v2.120.0 exports and transactionally restores both supported schema modes through Windows PowerShell 5.1",
     "CLI Auth COPY coverage is allowlisted to users and identities; all other discovered Auth tables are excluded",
     "CLI dump hashes are rechecked before restore and complete COPY/footer framing is validated"
   ],
-  "single_snapshot_export_bytes": 7918,
+  "single_snapshot_export_bytes": 7925,
   "account_count": 2,
   "email_identity_count": 2,
   "restored_row_hashes_match": true,
@@ -84,6 +85,7 @@
         "webauthn_credentials"
       ],
       "excluded_auth_table_count": 25,
+      "excluded_operational_app_tables": [],
       "copy_table_count": 5,
       "copy_tables": [
         "auth.users",
@@ -92,7 +94,7 @@
         "public.projects",
         "public.tasks"
       ],
-      "dump_bytes": 4788,
+      "dump_bytes": 4785,
       "dump_sha256_rechecked_before_restore": true,
       "transactional_restore": "passed",
       "persistent_auth_and_application_row_images_match": true,
@@ -102,7 +104,8 @@
       "transient_tokens_omitted": "passed",
       "old_access_and_refresh_tokens_rejected": "passed",
       "public_registration_disabled": "passed",
-      "worker_execution_absent": "passed"
+      "worker_execution_absent": "passed",
+      "operational_conversion_control_excluded_and_replacement_defaults_off": "not-applicable"
     },
     {
       "cli_version": "2.120.0",
@@ -137,6 +140,9 @@
         "webauthn_credentials"
       ],
       "excluded_auth_table_count": 25,
+      "excluded_operational_app_tables": [
+        "recurrence_private.conversion_controls"
+      ],
       "copy_table_count": 12,
       "copy_tables": [
         "auth.users",
@@ -162,7 +168,8 @@
       "transient_tokens_omitted": "passed",
       "old_access_and_refresh_tokens_rejected": "passed",
       "public_registration_disabled": "passed",
-      "worker_execution_absent": "passed"
+      "worker_execution_absent": "passed",
+      "operational_conversion_control_excluded_and_replacement_defaults_off": "passed"
     }
   ],
   "auth_table_inventory_from_synthetic_gotrue": [

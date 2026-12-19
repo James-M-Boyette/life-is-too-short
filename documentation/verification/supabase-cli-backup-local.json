@@ -3,10 +3,26 @@
   "target": "synthetic local PostgreSQL only",
   "actual_cli_db_dump": "passed through Windows PowerShell 5.1 Invoke-BackupCli against synthetic internal-network PostgreSQL",
   "application_copy_sections": 10,
+  "durable_application_copy_tables": [
+    "project_hierarchy_private.account_guards",
+    "public.projects",
+    "public.recurring_rule_versions",
+    "public.recurring_series",
+    "public.tasks",
+    "recurrence_private.action_receipts",
+    "recurrence_private.completion_restart_origins",
+    "recurrence_private.generation_progress",
+    "recurrence_private.reconciliation_budgets",
+    "recurrence_private.reconciliation_turns"
+  ],
+  "operational_tables_excluded": [
+    "recurrence_private.conversion_controls"
+  ],
+  "source_conversion_control_enabled": true,
   "dump_bytes": 4369,
   "container_isolation": {
     "network_internal": true,
-    "network_mode": "25f0462b7562b3ae128b107a736bd0a553ef64b3682d0a5b41aa830e9a6d778f",
+    "network_id_verified": true,
     "container_exposed_ports_without_host_bindings": {
       "5432/tcp": null
     },

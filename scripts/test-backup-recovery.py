@@ -78,7 +78,7 @@ def selected_migrations():
         raise RuntimeError('Approved migration manifest is unavailable')
     names = re.findall(r"'([^']+\.sql)'", match.group(1))
     files = {path.name for path in (ROOT / 'supabase/migrations').glob('*.sql')}
-    if names != sorted(names) or len(names) != 21 or BROADCAST in names or any(name not in files for name in names):
+    if names != sorted(names) or len(names) != 22 or BROADCAST in names or any(name not in files for name in names):
         raise RuntimeError('Approved migration manifest changed; review before test')
     return names
 
@@ -93,7 +93,8 @@ def install(lab, database, names):
 def dump_sql(lab, database, *options):
     import subprocess
     result = subprocess.run(
-        ['docker', 'exec', lab.container, 'pg_dump', '-U', 'postgres', '-d', database, *options],
+        ['docker', 'exec', lab.container, 'pg_dump', '-U', 'postgres', '-d', database,
+         '--exclude-table=recurrence_private.conversion_controls', *options],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', timeout=60,
     )
     if result.returncode:
@@ -114,6 +115,8 @@ def fixture():
     return f"""
 BEGIN; SET LOCAL session_replication_role='replica';
 INSERT INTO auth.users(id) VALUES ('{owner_a}'),('{owner_b}');
+INSERT INTO recurrence_private.conversion_controls(singleton,enabled,updated_at)
+VALUES (true,true,'2025-11-04T00:00:00Z');
 INSERT INTO public.projects(id,user_id,name,parent_project_id,created_at,updated_at) VALUES
  ('{v['project']}','{owner_a}','Synthetic root',NULL,'2025-01-02T00:00:00Z','2025-01-03T00:00:00Z'),
  ('{v['child']}','{owner_a}','Synthetic child','{v['project']}','2025-02-02T00:00:00Z','2025-02-03T00:00:00Z'),
@@ -316,6 +319,8 @@ def main():
 
         with tempfile.TemporaryDirectory(prefix='lits-backup-recovery-') as temp:
             dump_path = pathlib.Path(temp) / 'synthetic.sql'
+            if lab.raw('hierarchy', 'SELECT enabled FROM recurrence_private.conversion_controls WHERE singleton').stdout.strip() != 't':
+                raise RuntimeError('Synthetic source did not exercise an enabled operational conversion control')
             dump = dump_sql(lab, 'hierarchy', '--data-only', '--schema=public',
                             '--schema=project_hierarchy_private', '--schema=recurrence_private')
             # Reproduce the session-level trigger suppression verified in the
@@ -344,6 +349,11 @@ def main():
             result['backup_sha256'] = before_hash
             result['table_copy_headers'] = len(copy_names)
             result['all_selected_table_rows_match'] = True
+            control_count = target_lab.raw('hierarchy', 'SELECT count(*) FROM recurrence_private.conversion_controls').stdout.strip()
+            default_probe = target_lab.raw('hierarchy', "BEGIN; INSERT INTO recurrence_private.conversion_controls(singleton) VALUES (true); DO $$ BEGIN IF (SELECT enabled FROM recurrence_private.conversion_controls WHERE singleton) THEN RAISE EXCEPTION 'conversion default must be false'; END IF; END $$; ROLLBACK; SELECT count(*) FROM recurrence_private.conversion_controls").stdout.strip().splitlines()[-1]
+            if control_count != '0' or default_probe != '0':
+                raise RuntimeError('Conversion control was exported or the migrated target default was not false')
+            result['enabled_conversion_control_excluded_and_replacement_defaults_off'] = True
             result['all_empty_tables_have_headers'] = True
             result['all_selected_foreign_keys_validated'] = fk_count
             result['fresh_target_schema_catalogs_match'] = True
@@ -394,8 +404,12 @@ SELECT NOT has_table_privilege('anon','public.recurring_series','SELECT')
  AND NOT has_table_privilege('authenticated','public.recurring_series','INSERT')
  AND NOT has_table_privilege('authenticated','public.recurring_series','UPDATE')
  AND NOT has_table_privilege('authenticated','recurrence_private.action_receipts','SELECT')
+ AND NOT has_table_privilege('anon','recurrence_private.conversion_controls','SELECT')
+ AND NOT has_table_privilege('authenticated','recurrence_private.conversion_controls','SELECT')
+ AND NOT has_table_privilege('service_role','recurrence_private.conversion_controls','SELECT')
+ AND NOT has_table_privilege('authenticated','recurrence_private.conversion_controls','UPDATE')
  AND NOT has_function_privilege('authenticated','public.ensure_recurring_occurrence(uuid,uuid,bigint,uuid,bigint)','EXECUTE')
- AND (SELECT bool_and(relrowsecurity) FROM pg_class WHERE oid IN ('public.tasks'::regclass,'public.recurring_series'::regclass,'public.recurring_rule_versions'::regclass,'recurrence_private.action_receipts'::regclass))
+ AND (SELECT bool_and(relrowsecurity) FROM pg_class WHERE oid IN ('public.tasks'::regclass,'public.recurring_series'::regclass,'public.recurring_rule_versions'::regclass,'recurrence_private.action_receipts'::regclass,'recurrence_private.conversion_controls'::regclass))
  AND (SELECT pg_get_userbyid(proowner)='recurrence_materializer' FROM pg_proc WHERE oid='public.ensure_recurring_occurrence(uuid,uuid,bigint,uuid,bigint)'::regprocedure)
  AND (SELECT pg_get_userbyid(proowner)='project_hierarchy_checker' FROM pg_proc WHERE oid='project_hierarchy_private.enforce_acyclic_projects()'::regprocedure);
 """).stdout.strip()
@@ -441,7 +455,7 @@ SELECT NOT has_table_privilege('anon','public.recurring_series','SELECT')
         result['synthetic_series_states'] = {'active': 4, 'paused_headless': 1, 'ended': 1}
         result['completion_timestamps'] = {'historical_non_null_preserved': True, 'legacy_null_preserved': True}
         result['auth_service_continuity'] = 'not tested; auth.users is only a synthetic foreign-key fixture'
-        result['schema_objects_reconstructed_from'] = 'exact 21-migration chain applied independently to a fresh disposable PostgreSQL 17 target container'
+        result['schema_objects_reconstructed_from'] = 'exact 22-migration chain applied independently to a fresh disposable PostgreSQL 17 target container'
     finally:
         lab.stop()
         target_lab.stop()

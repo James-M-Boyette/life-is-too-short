@@ -18,6 +18,7 @@ spec = importlib.util.spec_from_file_location('schema_tests', ROOT / 'scripts/te
 s = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(s)
 MIGRATION = ROOT / 'supabase/migrations/20261203010000_add_recurring_task_conversion.sql'
+EMERGENCY_STOP_MIGRATION = ROOT / 'supabase/migrations/20261216000000_add_recurring_conversion_emergency_stop.sql'
 RPC = 'public.convert_task_to_recurring(uuid,uuid,timestamptz,jsonb)'
 A, B = s.A, s.B
 
@@ -33,6 +34,8 @@ def run(lab, node):
         return lab.docker('exec', '-i', lab.container, 'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1',
                           '-U', 'fixture_admin', '-d', 'hierarchy', input=sql)
     installed = lab.raw('hierarchy', MIGRATION.read_text(encoding='utf-8'), check=False)
+    assert installed.returncode == 0, installed.stdout
+    installed = lab.raw('hierarchy', EMERGENCY_STOP_MIGRATION.read_text(encoding='utf-8'), check=False)
     assert installed.returncode == 0, installed.stdout
     checks = []
 
@@ -111,6 +114,14 @@ def run(lab, node):
     passed('unchanged migration installs non-superuser; helper rights bounded and committed API EXECUTE closed')
 
     fixture_admin(f'GRANT EXECUTE ON FUNCTION {RPC} TO authenticated')
+    assert admin.scalar("SELECT count(*) FROM recurrence_private.conversion_controls") == '0'
+    assert admin.scalar("SELECT tgenabled='O' FROM pg_trigger WHERE tgname='recurring_series_conversion_control'") == 't'
+    assert admin.scalar("SELECT has_table_privilege('recurrence_converter','recurrence_private.conversion_controls','SELECT')") == 't'
+    for role in ['anon', 'authenticated', 'service_role']:
+        assert admin.scalar(f"SELECT NOT has_table_privilege('{role}','recurrence_private.conversion_controls','SELECT') AND NOT has_table_privilege('{role}','recurrence_private.conversion_controls','INSERT') AND NOT has_table_privilege('{role}','recurrence_private.conversion_controls','UPDATE') AND NOT has_table_privilege('{role}','recurrence_private.conversion_controls','DELETE')") == 't'
+    error(call(first), '55000')
+    assert admin.scalar(f"SELECT recurring_series_id IS NULL FROM public.tasks WHERE id='{first}'") == 't'
+    fixture_admin(f"INSERT INTO recurrence_private.conversion_controls(singleton,enabled) VALUES (true,true)")
     request = ident()
     version = expected(first)
     result = convert(first, request=request, version=version)
@@ -128,10 +139,20 @@ def run(lab, node):
     retry = convert(first, request=request, version=version)
     assert retry['series_id'] == result['series_id'] and retry['rule_id'] == result['rule_id']
     assert retry['current_task_revision'] > result['current_task_revision']
+    fixture_admin('DELETE FROM recurrence_private.conversion_controls WHERE singleton=true')
+    replay_while_disabled = convert(first, request=request, version=version)
+    assert replay_while_disabled['series_id'] == result['series_id']
+    blocked_after_stop = task()
+    error(call(blocked_after_stop), '55000')
+    assert user.scalar(f"SELECT recurring_series_id IS NULL FROM public.tasks WHERE id='{blocked_after_stop}'") == 't'
+    assert user.scalar(f"SELECT count(*) FROM public.recurring_series WHERE id='{result['series_id']}") == '1'
+    error('SELECT * FROM recurrence_private.conversion_controls', '42501')
+    fixture_admin('INSERT INTO recurrence_private.conversion_controls(singleton,enabled) VALUES (true,true)')
     error(call(first, request=request, version=version, definition=rule(interval=2)))
     error(call(first), '23514')
     error(call(task(), request=request, version=version))
     passed('same UUID/content/companion/order retained; canonical retry returns current revisions, not stale content')
+    passed('server conversion stop denies new authenticated calls, preserves receipt replay and keeps controls private')
 
     due_task = task()
     due = convert(due_task, definition=rule(date_field='due_date', anchor_date='2040-02-29', frequency='year'))
