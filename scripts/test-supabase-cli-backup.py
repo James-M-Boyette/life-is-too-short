@@ -95,8 +95,20 @@ def main():
             ('public', 'recurring_series'), ('public', 'recurring_rule_versions'),
             ('recurrence_private', 'action_receipts'), ('recurrence_private', 'completion_restart_origins'),
             ('recurrence_private', 'generation_progress'), ('recurrence_private', 'reconciliation_budgets'),
-            ('recurrence_private', 'reconciliation_turns'), ('recurrence_private', 'conversion_controls'),
+            ('recurrence_private', 'reconciliation_turns'),
         }
+        operational_exclusions = {('recurrence_private', 'conversion_controls')}
+        run([
+            'docker', 'exec', container, 'psql', '-XqAt', '-U', 'postgres', '-d', 'hierarchy',
+            '-c', "INSERT INTO recurrence_private.conversion_controls(singleton,enabled) "
+                 "VALUES (true,true) ON CONFLICT (singleton) DO UPDATE SET enabled=true",
+        ])
+        enabled_control = run([
+            'docker', 'exec', container, 'psql', '-XqAt', '-U', 'postgres', '-d', 'hierarchy',
+            '-c', 'SELECT enabled FROM recurrence_private.conversion_controls WHERE singleton',
+        ]).stdout.strip()
+        if enabled_control != 't':
+            raise RuntimeError('Synthetic source conversion control was not explicitly enabled')
         with tempfile.TemporaryDirectory(prefix='lits-supabase-cli-') as temp:
             isolated_env = {key: value for key, value in os.environ.items() if not key.upper().startswith('SUPABASE_')}
             isolated_env.update({'USERPROFILE': temp, 'APPDATA': str(pathlib.Path(temp) / 'AppData'), 'LOCALAPPDATA': str(pathlib.Path(temp) / 'LocalAppData')})
@@ -126,7 +138,15 @@ $backupScript = Join-Path $env:LITS_TEST_REPO 'scripts\backup-prod.ps1'
 $version = Invoke-BackupCli -Arguments @('--version') -Executable $env:LITS_SUPABASE_CLI
 if ($version.Trim() -cne '2.120.0') { throw 'The native PowerShell boundary did not return pinned Supabase CLI 2.120.0 stdout.' }
 [System.IO.File]::WriteAllText($env:LITS_SUPABASE_VERSION_PATH, $version.Trim(), [System.Text.UTF8Encoding]::new($false))
-[void](Invoke-BackupCli -Arguments @('db', 'dump', '--db-url', $env:LITS_SUPABASE_DB_URL, '--data-only', '--schema', 'public,project_hierarchy_private,recurrence_private', '--use-copy', '--file', $env:LITS_SUPABASE_DUMP_PATH, '--network-id', $env:LITS_SUPABASE_NETWORK_ID, '--workdir', $env:LITS_TEST_REPO) -Executable $env:LITS_SUPABASE_CLI)
+$dumpArguments = @(
+    'db', 'dump', '--db-url', $env:LITS_SUPABASE_DB_URL,
+    '--data-only', '--schema', 'public,project_hierarchy_private,recurrence_private',
+    '--use-copy', '--file', $env:LITS_SUPABASE_DUMP_PATH,
+    '--network-id', $env:LITS_SUPABASE_NETWORK_ID,
+    '--exclude', 'recurrence_private.conversion_controls',
+    '--workdir', $env:LITS_TEST_REPO
+)
+[void](Invoke-BackupCli -Arguments $dumpArguments -Executable $env:LITS_SUPABASE_CLI)
 """, encoding='utf-8')
             run(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(powershell_script)], env=isolated_env, timeout=150)
             version = version_path.read_text(encoding='utf-8')
@@ -141,7 +161,34 @@ if ($version.Trim() -cne '2.120.0') { throw 'The native PowerShell boundary did 
             if validator.returncode:
                 raise RuntimeError('Repository validator rejected actual CLI header/footer. Last lines: ' + repr(dump.splitlines()[-14:]) + '; validator: ' + validator.stdout[-500:])
             validator_result = json.loads(validator.stdout)
-            result.update({'cli_version': version, 'actual_cli_db_dump': 'passed through Windows PowerShell 5.1 Invoke-BackupCli against synthetic internal-network PostgreSQL', 'application_copy_sections': len(headers), 'dump_bytes': dump_path.stat().st_size, 'container_isolation': {'network_internal': True, 'network_mode': host['NetworkMode'], 'container_exposed_ports_without_host_bindings': ports or {}, 'host_port_bindings': host.get('PortBindings') or {}}})
+            observed_tables = {(schema, table) for schema, table in headers}
+            if observed_tables & operational_exclusions:
+                raise RuntimeError('Actual pinned CLI dump included excluded operational control data')
+            source_control = run([
+                'docker', 'exec', container, 'psql', '-XqAt', '-U', 'postgres', '-d', 'hierarchy',
+                '-c', 'SELECT enabled FROM recurrence_private.conversion_controls WHERE singleton',
+            ]).stdout.strip()
+            if source_control != 't':
+                raise RuntimeError('Synthetic source conversion control was not enabled during export')
+            result.update({
+                'cli_version': version,
+                'actual_cli_db_dump': 'passed through Windows PowerShell 5.1 Invoke-BackupCli against synthetic internal-network PostgreSQL',
+                'application_copy_sections': len(headers),
+                'durable_application_copy_tables': [
+                    f'{schema}.{table}' for schema, table in sorted(observed_tables)
+                ],
+                'operational_tables_excluded': [
+                    f'{schema}.{table}' for schema, table in sorted(operational_exclusions)
+                ],
+                'source_conversion_control_enabled': True,
+                'dump_bytes': dump_path.stat().st_size,
+                'container_isolation': {
+                    'network_internal': True,
+                    'network_id_verified': True,
+                    'container_exposed_ports_without_host_bindings': ports or {},
+                    'host_port_bindings': host.get('PortBindings') or {},
+                },
+            })
             if validator_result.get('observedTables') is None or len(validator_result['observedTables']) != 10:
                 raise RuntimeError('Repository backup validator rejected the actual pinned CLI output')
             result['repository_validator_accepted_actual_cli_output'] = True
