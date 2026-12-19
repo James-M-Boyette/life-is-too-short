@@ -4,8 +4,11 @@
   "image": "public.ecr.aws/supabase/postgres:17.11.0.004",
   "results": [
     {
-      "check": "local pg_cron",
+      "check": "connection-based local pg_cron configuration",
       "version": "1.6.4",
+      "cron_host": "localhost",
+      "background_workers": false,
+      "listen_addresses": "localhost",
       "network_mode": "none",
       "host_port_bindings": {},
       "published_ports": {},
@@ -13,23 +16,47 @@
     },
     {
       "check": "approved migration manifest",
-      "files": 21,
+      "files": 22,
       "broadcast_excluded": true
     },
     {
-      "check": "scheduled fixed generation, expired Replace reconciliation, repeat-run idempotency",
+      "check": "connection-authenticated scheduled worker, fixed generation, expired Replace reconciliation and idempotency",
+      "authentication_negative_control": {
+        "credential_file_absent": "scheduled SCRAM connection failed",
+        "observed_status": "failed",
+        "credential_in_job_sql": false
+      },
+      "credential_handling": {
+        "source": "ephemeral random synthetic password streamed into disposable container",
+        "pgpass_mode_owner": "600:postgres",
+        "secret_in_job_sql_or_report": false
+      },
+      "execution_identity": {
+        "job_label": "first-worker-run",
+        "lock_timeout": "2s",
+        "session_role": "recurrence_cron_test",
+        "client_address": "127.0.0.1",
+        "effective_role": "recurrence_test_job",
+        "statement_timeout": "10s"
+      },
+      "interrupted_execution": {
+        "status": "failed",
+        "induced_error": "post-worker SQL error inside explicit transaction",
+        "recurrence_snapshot_unchanged": true,
+        "subsequent_retry_succeeded": true
+      },
       "scheduled_runs": [
         {
-          "run_id": 1,
+          "run_id": 3,
           "status": "succeeded",
-          "duration_seconds": 0.284517,
-          "return_message": "SELECT 1"
+          "duration_seconds": 0.277744,
+          "return_message": "COMMIT"
         },
         {
-          "run_id": 2,
+          "run_id": 4,
           "status": "succeeded",
-          "duration_seconds": 0.044491,
-          "return_message": "SELECT 1"
+          "duration_seconds": 0.061013,
+          "return_message": "COMMIT"
         }
       ],
       "first_snapshot_taken_before_second_job_was_scheduled": true,
@@ -39,17 +66,39 @@
       "database_state_unchanged_after_second_run": true,
       "jobs_self_unscheduled_after_success": true,
       "scheduler_role_direct_task_access": false,
-      "worker_execution_limit": "10s statement_timeout; worker slot/series limits 10/4; SQL worker internal 5s deadline",
-      "external_deadline_seconds": 40,
-      "elapsed_seconds": 22.15
+      "worker_execution_limit": "10s statement_timeout; 2s lock_timeout; worker slot/series limits 10/4; SQL worker internal 5s deadline",
+      "statement_timeout_positive_control": {
+        "test_timeout": "1s",
+        "scheduled_pg_sleep": "2s",
+        "run": {
+          "run_id": 7,
+          "status": "failed",
+          "duration_seconds": 1.015192,
+          "return_message": "ERROR:  canceling statement due to statement timeout\n"
+        }
+      },
+      "lock_timeout_positive_control": {
+        "run_id": 5,
+        "status": "failed",
+        "duration_seconds": 2.015083,
+        "return_message": "ERROR:  canceling statement due to lock timeout\nCONTEXT:  while updating tuple (0,1) in relation \"lock_probe\"\n"
+      },
+      "job_monitoring": "cron.job_run_details recorded successful, failed-auth, rollback, lock-timeout and statement-timeout runs",
+      "external_deadline_seconds": 150,
+      "elapsed_seconds": 69.62
     },
     {
       "check": "scheduled job cleanup",
       "job_ids": [
         1,
-        2
+        2,
+        3,
+        4,
+        5,
+        6
       ],
-      "unscheduled_after_success": true
+      "successful_jobs_self_unscheduled": true,
+      "failed_jobs_explicitly_unscheduled": true
     }
   ]
 }
