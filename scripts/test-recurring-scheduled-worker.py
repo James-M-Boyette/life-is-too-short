@@ -10,6 +10,7 @@ import importlib.util
 import json
 import pathlib
 import re
+import secrets
 import subprocess
 import sys
 import time
@@ -45,11 +46,14 @@ class ScheduledLab(h.Lab):
             args[args.index('--entrypoint'):args.index('--entrypoint')] = ['--user', 'postgres']
             args[-1] = (
                 "mkdir -p /tmp/hierarchy-data; "
-                "initdb -D /tmp/hierarchy-data -A trust -U postgres "
-                "&& exec postgres -D /tmp/hierarchy-data -c listen_addresses='' "
+                "mkdir -p /tmp/cron-home && chmod 700 /tmp/cron-home; "
+                "initdb -D /tmp/hierarchy-data --auth-local=trust --auth-host=reject -U postgres "
+                "&& printf 'local all all trust\\nhost hierarchy recurrence_cron_test 127.0.0.1/32 scram-sha-256\\nhost hierarchy recurrence_cron_test ::1/128 scram-sha-256\\nhost all all 127.0.0.1/32 reject\\nhost all all ::1/128 reject\\n' "
+                "> /tmp/hierarchy-data/pg_hba.conf "
+                "&& exec postgres -D /tmp/hierarchy-data -c listen_addresses=localhost "
                 "-c unix_socket_directories=/tmp -c deadlock_timeout=100ms "
                 "-c shared_preload_libraries=pg_cron -c cron.database_name=hierarchy "
-                "-c cron.use_background_workers=on -c max_worker_processes=32 "
+                "-c cron.host=localhost -c cron.use_background_workers=off "
                 "-c cron.log_run=on"
             )
             result = self._docker(*args, input=input_data, check=check, **kwargs)
@@ -85,15 +89,19 @@ class ScheduledLab(h.Lab):
         if not self.image:
             raise RuntimeError('PostgreSQL image is required')
         command = (
-            "mkdir -p /tmp/hierarchy-data; initdb -D /tmp/hierarchy-data -A trust -U postgres "
-            "&& exec postgres -D /tmp/hierarchy-data -c listen_addresses='' "
+            "mkdir -p /tmp/hierarchy-data /tmp/cron-home; chmod 700 /tmp/cron-home; "
+            "initdb -D /tmp/hierarchy-data --auth-local=trust --auth-host=reject -U postgres "
+            "&& printf 'local all all trust\\nhost hierarchy recurrence_cron_test 127.0.0.1/32 scram-sha-256\\nhost hierarchy recurrence_cron_test ::1/128 scram-sha-256\\nhost all all 127.0.0.1/32 reject\\nhost all all ::1/128 reject\\n' "
+            "> /tmp/hierarchy-data/pg_hba.conf "
+            "&& exec postgres -D /tmp/hierarchy-data -c listen_addresses=localhost "
             "-c unix_socket_directories=/tmp -c deadlock_timeout=100ms "
             "-c shared_preload_libraries=pg_cron -c cron.database_name=hierarchy "
-            "-c cron.use_background_workers=on -c max_worker_processes=32 -c cron.log_run=on"
+            "-c cron.host=localhost -c cron.use_background_workers=off -c cron.log_run=on"
         )
         self.docker(
             'run', '--detach', '--rm', '--network', 'none', '--name', self.container,
             '--label', 'life-is-too-short.disposable=scheduled-worker', '--env', 'PGHOST=/tmp',
+            '--env', 'HOME=/tmp/cron-home',
             '--entrypoint', '/bin/sh', self.image, '-c', command,
         )
         deadline = time.monotonic() + 30
@@ -171,15 +179,27 @@ class ScheduledLab(h.Lab):
 def run(lab):
     if lab.port_inspection is None or lab.port_inspection['network_mode'] != 'none' or lab.port_inspection['published_ports']:
         raise RuntimeError('Worker setup cannot proceed before isolated port bindings are verified')
-    assert lab.admin.scalar("SELECT current_setting('listen_addresses') = ''") == 't'
-    assert lab.admin.scalar("SELECT current_setting('cron.use_background_workers') = 'on'") == 't'
+    assert lab.admin.scalar("SELECT current_setting('listen_addresses') = 'localhost'") == 't'
+    assert lab.admin.scalar("SELECT current_setting('cron.host') = 'localhost'") == 't'
+    assert lab.admin.scalar("SELECT current_setting('cron.use_background_workers') = 'off'") == 't'
     lab.raw('hierarchy', 'CREATE EXTENSION pg_cron')
     extension = lab.admin.scalar("SELECT extversion FROM pg_extension WHERE extname='pg_cron'")
-    lab.results.append({'check': 'local pg_cron', 'version': extension, **lab.port_inspection})
+    lab.results.append({
+        'check': 'connection-based local pg_cron configuration',
+        'version': extension,
+        'cron_host': 'localhost',
+        'background_workers': False,
+        'listen_addresses': 'localhost',
+        **lab.port_inspection,
+    })
     lab.install_approved_migrations()
 
     admin = lab.connect()
-    admin.execute("CREATE ROLE recurrence_cron_test LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS")
+    scheduler_password = secrets.token_urlsafe(32)
+    admin.execute(
+        "CREATE ROLE recurrence_cron_test LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
+        "NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD '" + scheduler_password + "'"
+    )
     admin.execute("CREATE ROLE recurrence_test_job NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS")
     admin.execute("GRANT USAGE ON SCHEMA recurrence_private TO recurrence_test_job")
     admin.execute("GRANT EXECUTE ON FUNCTION recurrence_private.run_reconciliation_batch(integer,integer) TO recurrence_test_job")
@@ -192,11 +212,35 @@ def run(lab):
     assert admin.scalar("SELECT NOT has_function_privilege('recurrence_cron_test','recurrence_private.run_reconciliation_batch(integer,integer)','EXECUTE')") == 't'
     assert admin.scalar("SELECT NOT has_table_privilege('recurrence_cron_test','public.tasks','SELECT') AND NOT has_table_privilege('recurrence_cron_test','public.tasks','UPDATE')") == 't'
     assert admin.scalar("SELECT pg_has_role('recurrence_cron_test','recurrence_test_job','SET')") == 't'
+    assert admin.scalar("SELECT pg_get_userbyid(proowner)='recurrence_reconciler' FROM pg_proc WHERE oid='recurrence_private.run_reconciliation_batch(integer,integer)'::regprocedure") == 't'
     assert admin.scalar(
         "SELECT bool_and(NOT has_function_privilege(rolname,'recurrence_private.run_reconciliation_batch(integer,integer)','EXECUTE') "
         "AND NOT pg_has_role(rolname,'recurrence_test_job','SET')) "
         "FROM pg_roles WHERE rolname IN ('anon','authenticated','service_role')"
     ) == 't'
+
+    assert admin.scalar("SELECT rolpassword LIKE 'SCRAM-SHA-256$%' FROM pg_authid WHERE rolname='recurrence_cron_test'") == 't'
+    assert admin.scalar("SELECT bool_and(auth_method='scram-sha-256') FROM pg_hba_file_rules WHERE database @> ARRAY['hierarchy'] AND user_name @> ARRAY['recurrence_cron_test']") == 't'
+    admin.execute("CREATE SCHEMA worker_acceptance")
+    admin.execute(
+        "CREATE TABLE worker_acceptance.execution_identity (job_label text PRIMARY KEY, "
+        "session_role name NOT NULL, effective_role name NOT NULL, client_address inet, "
+        "statement_timeout text NOT NULL, lock_timeout text NOT NULL)"
+    )
+    admin.execute(
+        "CREATE FUNCTION worker_acceptance.record_identity(p_label text) RETURNS void "
+        "LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path='' AS $$ BEGIN "
+        "INSERT INTO worker_acceptance.execution_identity VALUES "
+        "(p_label,session_user,current_user,inet_client_addr(),current_setting('statement_timeout'),current_setting('lock_timeout')); "
+        "END $$"
+    )
+    admin.execute("CREATE TABLE worker_acceptance.lock_probe (id integer PRIMARY KEY, value integer NOT NULL)")
+    admin.execute("INSERT INTO worker_acceptance.lock_probe VALUES (1,0)")
+    admin.execute("GRANT USAGE ON SCHEMA worker_acceptance TO recurrence_test_job")
+    admin.execute("GRANT INSERT ON worker_acceptance.execution_identity TO recurrence_test_job")
+    admin.execute("GRANT EXECUTE ON FUNCTION worker_acceptance.record_identity(text) TO recurrence_test_job")
+    admin.execute("GRANT SELECT,UPDATE ON worker_acceptance.lock_probe TO recurrence_test_job")
+    assert admin.scalar("SELECT has_schema_privilege('recurrence_test_job','worker_acceptance','USAGE') AND has_table_privilege('recurrence_test_job','worker_acceptance.lock_probe','UPDATE') AND has_table_privilege('recurrence_test_job','worker_acceptance.lock_probe','SELECT')") == 't'
 
     today = admin.scalar('SELECT current_date::text')
     fixed_series, fixed_rule, fixed_task = [str(uuid.uuid4()) for _ in range(3)]
@@ -231,46 +275,93 @@ def run(lab):
     scheduler = lab.connect()
     scheduler.execute('SET ROLE recurrence_cron_test')
     started = time.monotonic()
-    deadline = started + 40
+    external_deadline = started + 150
 
-    def schedule_one_shot(job_name):
-        command = (
-            "SET statement_timeout='10s'; SET lock_timeout='2s'; SET ROLE recurrence_test_job; "
-            "SELECT recurrence_private.run_reconciliation_batch(10,4); RESET ROLE; "
-            f"SELECT cron.unschedule(jobid) FROM cron.job WHERE jobname='{job_name}';"
-        )
+    def schedule(job_name, command):
+        if scheduler_password in command:
+            raise AssertionError('A scheduler secret must never be stored in a pg_cron command')
         command_literal = "'" + command.replace("'", "''") + "'"
         return int(scheduler.scalar(
             f"SELECT cron.schedule('{job_name}', '10 seconds', {command_literal})"
         ))
 
-    def await_one_scheduled_success(job_id):
+    def run_rows(job_id):
+        return json.loads(admin.scalar(
+            f"SELECT coalesce(json_agg(json_build_object('run_id',runid,'status',status,"
+            f"'duration_seconds',extract(epoch FROM (end_time-start_time)),'return_message',return_message) ORDER BY runid),'[]') "
+            f"FROM cron.job_run_details WHERE jobid={job_id}"
+        ))
+
+    def await_scheduled_status(job_id, expected, max_wait=40):
+        deadline = min(external_deadline, time.monotonic() + max_wait)
         while time.monotonic() < deadline:
             lab.admin.execute('SELECT pg_sleep(0.5)')
-            run_rows = json.loads(admin.scalar(
-                f"SELECT coalesce(json_agg(json_build_object('run_id',runid,'status',status,"
-                f"'duration_seconds',extract(epoch FROM (end_time-start_time)),'return_message',return_message) ORDER BY runid),'[]') "
-                f"FROM cron.job_run_details WHERE jobid={job_id}"
-            ))
-            if any(row['status'] == 'failed' for row in run_rows):
-                raise RuntimeError(f'pg_cron one-shot job failed: {run_rows}')
-            if run_rows:
-                if len(run_rows) != 1:
-                    raise RuntimeError(f'Expected exactly one successful run for job {job_id}; got {run_rows}')
-                if run_rows[0]['status'] == 'running':
+            rows = run_rows(job_id)
+            if rows:
+                if len(rows) != 1:
+                    raise RuntimeError(f'Expected one observed run for scheduled job {job_id}; got {rows}')
+                if rows[0]['status'] in ('starting', 'running'):
                     continue
-                if run_rows[0]['status'] != 'succeeded':
-                    raise RuntimeError(f'Unexpected pg_cron run state for job {job_id}: {run_rows}')
-                if run_rows[0]['duration_seconds'] is None or run_rows[0]['duration_seconds'] > 10:
-                    raise RuntimeError(f'Scheduled worker exceeded its 10 second timeout: {run_rows}')
-                if admin.scalar(f'SELECT count(*) FROM cron.job WHERE jobid={job_id}') != '0':
-                    raise RuntimeError(f'One-shot job {job_id} did not disarm itself')
-                return run_rows[0]
-        raise TimeoutError(f'Scheduled job {job_id} did not complete before the 40 second deadline')
+                if rows[0]['status'] != expected:
+                    raise RuntimeError(f'Unexpected pg_cron run state for job {job_id}: {rows}')
+                return rows[0]
+        raise TimeoutError(f'Scheduled job {job_id} did not reach {expected} before its bounded deadline')
+
+    def unschedule(job_id):
+        admin.scalar(f'SELECT cron.unschedule({job_id})')
+
+    def worker_command(job_name, identity_label=None, fail_after_worker=False):
+        identity_sql = f"SELECT worker_acceptance.record_identity('{identity_label}'); " if identity_label else ''
+        failure_sql = 'SELECT 1/0; ' if fail_after_worker else ''
+        return (
+            "BEGIN; SET LOCAL statement_timeout='10s'; SET LOCAL lock_timeout='2s'; "
+            "SET LOCAL ROLE recurrence_test_job; " + identity_sql +
+            "SELECT recurrence_private.run_reconciliation_batch(10,4); " + failure_sql +
+            "RESET ROLE; "
+            f"SELECT cron.unschedule(jobid) FROM cron.job WHERE jobname='{job_name}'; COMMIT;"
+        )
+
+    def database_snapshot():
+        return admin.scalar(
+            "SELECT jsonb_build_object("
+            f"'tasks',(SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY t.id),'[]') FROM public.tasks t WHERE t.recurring_series_id IN ('{fixed_series}','{replace_series}')) ,"
+            f"'series',(SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY s.id),'[]') FROM public.recurring_series s WHERE s.id IN ('{fixed_series}','{replace_series}')) ,"
+            f"'progress',(SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY p.rule_id),'[]') FROM recurrence_private.generation_progress p WHERE p.series_id IN ('{fixed_series}','{replace_series}'))"
+            ")::text"
+        )
+
+    initial_snapshot = database_snapshot()
+    auth_job = schedule('recurrence-worker-auth-negative-' + uuid.uuid4().hex, 'SELECT 1')
+    auth_failure = await_scheduled_status(auth_job, 'failed')
+    assert any(value in (auth_failure['return_message'] or '').lower() for value in ('password', 'auth', 'connection')), auth_failure
+    unschedule(auth_job)
+    assert database_snapshot() == initial_snapshot
+    assert admin.scalar('SELECT count(*) FROM worker_acceptance.execution_identity') == '0'
+
+    pgpass_entry = f'localhost:5432:hierarchy:recurrence_cron_test:{scheduler_password}\n'
+    lab.docker(
+        'exec', '-i', '--user', 'postgres', lab.container, 'sh', '-c',
+        'umask 077; cat > "$HOME/.pgpass"; chmod 600 "$HOME/.pgpass"', input=pgpass_entry,
+    )
+    pgpass_metadata = lab.docker(
+        'exec', '--user', 'postgres', lab.container, 'sh', '-c',
+        'stat -c "%a:%U" "$HOME/.pgpass"',
+    ).stdout.strip()
+    assert pgpass_metadata == '600:postgres', pgpass_metadata
+
+    interrupted_name = 'recurrence-worker-interrupted-' + uuid.uuid4().hex
+    interrupted_job = schedule(interrupted_name, worker_command(interrupted_name, fail_after_worker=True))
+    interrupted_run = await_scheduled_status(interrupted_job, 'failed')
+    unschedule(interrupted_job)
+    after_interruption = database_snapshot()
+    if after_interruption != initial_snapshot:
+        raise AssertionError('Interrupted scheduled worker transaction left recurrence changes committed')
 
     first_job_name = 'recurrence-worker-first-' + uuid.uuid4().hex
-    first_job = schedule_one_shot(first_job_name)
-    first_run = await_one_scheduled_success(first_job)
+    first_job = schedule(first_job_name, worker_command(first_job_name, identity_label='first-worker-run'))
+    first_run = await_scheduled_status(first_job, 'succeeded')
+    if admin.scalar(f'SELECT count(*) FROM cron.job WHERE jobid={first_job}') != '0':
+        raise RuntimeError(f'One-shot job {first_job} did not disarm itself')
 
     generated = json.loads(admin.scalar(
         f"SELECT coalesce(json_agg(json_build_object('date',original_scheduled_date,'index',recurrence_index) ORDER BY recurrence_index),'[]') "
@@ -292,15 +383,66 @@ def run(lab):
 
     before = database_snapshot()
     second_job_name = 'recurrence-worker-second-' + uuid.uuid4().hex
-    second_job = schedule_one_shot(second_job_name)
-    second_run = await_one_scheduled_success(second_job)
+    second_job = schedule(second_job_name, worker_command(second_job_name))
+    second_run = await_scheduled_status(second_job, 'succeeded')
+    if admin.scalar(f'SELECT count(*) FROM cron.job WHERE jobid={second_job}') != '0':
+        raise RuntimeError(f'One-shot job {second_job} did not disarm itself')
     after = database_snapshot()
     if before != after:
         raise AssertionError('The second committed scheduled worker execution changed task, series, or progress state')
     assert admin.scalar(f"SELECT count(*) FROM public.tasks WHERE recurring_series_id='{fixed_series}' AND recurrence_rule_id='{fixed_rule}' AND recurrence_index=0") == '1'
+
+    identity = json.loads(admin.scalar(
+        "SELECT to_jsonb(i)::text FROM worker_acceptance.execution_identity i WHERE job_label='first-worker-run'"
+    ))
+    assert identity['session_role'] == 'recurrence_cron_test', identity
+    assert identity['effective_role'] == 'recurrence_test_job', identity
+    assert identity['client_address'] in ('127.0.0.1', '::1'), identity
+    assert identity['statement_timeout'] == '10s' and identity['lock_timeout'] == '2s', identity
+
+    admin.execute('BEGIN; UPDATE worker_acceptance.lock_probe SET value=1 WHERE id=1')
+    lock_job = schedule(
+        'recurrence-worker-lock-timeout-' + uuid.uuid4().hex,
+        "BEGIN; SET LOCAL statement_timeout='10s'; SET LOCAL lock_timeout='2s'; "
+        "SET LOCAL ROLE recurrence_test_job; "
+        "UPDATE worker_acceptance.lock_probe SET value=value+1 WHERE id=1; COMMIT;"
+    )
+    lock_failure = await_scheduled_status(lock_job, 'failed')
+    unschedule(lock_job)
+    admin.execute('ROLLBACK')
+    assert 1.5 <= lock_failure['duration_seconds'] <= 5, lock_failure
+    assert 'lock timeout' in (lock_failure['return_message'] or '').lower(), lock_failure
+    assert admin.scalar('SELECT value FROM worker_acceptance.lock_probe WHERE id=1') == '0'
+
+    timeout_job = schedule(
+        'recurrence-worker-statement-timeout-' + uuid.uuid4().hex,
+        "BEGIN; SET LOCAL statement_timeout='1s'; SET LOCAL lock_timeout='2s'; "
+        "SET LOCAL ROLE recurrence_test_job; SELECT pg_sleep(2); COMMIT;"
+    )
+    statement_timeout_run = await_scheduled_status(timeout_job, 'failed', max_wait=35)
+    unschedule(timeout_job)
+    assert 0.8 <= statement_timeout_run['duration_seconds'] <= 2.5, statement_timeout_run
+
     elapsed = round(time.monotonic() - started, 2)
     lab.results.append({
-        'check': 'scheduled fixed generation, expired Replace reconciliation, repeat-run idempotency',
+        'check': 'connection-authenticated scheduled worker, fixed generation, expired Replace reconciliation and idempotency',
+        'authentication_negative_control': {
+            'credential_file_absent': 'scheduled SCRAM connection failed',
+            'observed_status': auth_failure['status'],
+            'credential_in_job_sql': False,
+        },
+        'credential_handling': {
+            'source': 'ephemeral random synthetic password streamed into disposable container',
+            'pgpass_mode_owner': pgpass_metadata,
+            'secret_in_job_sql_or_report': False,
+        },
+        'execution_identity': identity,
+        'interrupted_execution': {
+            'status': interrupted_run['status'],
+            'induced_error': 'post-worker SQL error inside explicit transaction',
+            'recurrence_snapshot_unchanged': after_interruption == initial_snapshot,
+            'subsequent_retry_succeeded': first_run['status'] == 'succeeded',
+        },
         'scheduled_runs': [first_run, second_run],
         'first_snapshot_taken_before_second_job_was_scheduled': True,
         'generated_slot_count': len(generated),
@@ -309,14 +451,22 @@ def run(lab):
         'database_state_unchanged_after_second_run': before == after,
         'jobs_self_unscheduled_after_success': True,
         'scheduler_role_direct_task_access': False,
-        'worker_execution_limit': '10s statement_timeout; worker slot/series limits 10/4; SQL worker internal 5s deadline',
-        'external_deadline_seconds': 40,
+        'worker_execution_limit': '10s statement_timeout; 2s lock_timeout; worker slot/series limits 10/4; SQL worker internal 5s deadline',
+        'statement_timeout_positive_control': {
+            'test_timeout': '1s',
+            'scheduled_pg_sleep': '2s',
+            'run': statement_timeout_run,
+        },
+        'lock_timeout_positive_control': lock_failure,
+        'job_monitoring': 'cron.job_run_details recorded successful, failed-auth, rollback, lock-timeout and statement-timeout runs',
+        'external_deadline_seconds': 150,
         'elapsed_seconds': elapsed,
     })
     lab.results.append({
         'check': 'scheduled job cleanup',
-        'job_ids': [first_job, second_job],
-        'unscheduled_after_success': True,
+        'job_ids': [auth_job, interrupted_job, first_job, second_job, lock_job, timeout_job],
+        'successful_jobs_self_unscheduled': True,
+        'failed_jobs_explicitly_unscheduled': True,
     })
     return {'postgres': lab.version, 'pg_cron': extension, 'image': lab.image, 'results': lab.results}
 

@@ -477,7 +477,7 @@ ORDER BY 1,2;
 
 For both phases, all function owners/settings must match reviewed migration source; executor roles must be NOLOGIN/NOBYPASSRLS and not members of API roles. The read RPC is SECURITY INVOKER and depends on existing owner-scoped table RLS/SELECT. Lifecycle RPCs retain operation-specific executor owners and authenticated-user identity checks. Compare each actual owner/search_path/row_security/timeout/proacl to migration source. Direct task-table grants and column ACLs must not allow API clients to bypass lifecycle guards.
 
-If a separately reviewed scheduler is installed, keep `recurrence_cron_runner` NOLOGIN/NOBYPASSRLS with only `USAGE` on `recurrence_private` and `EXECUTE` on `run_reconciliation_batch(integer,integer)`. pg_cron requires its job identity to be LOGIN-capable even when using PostgreSQL background workers; this was observed in the isolated pg_cron 1.6.4 test. A distinct `recurrence_cron_scheduler` may therefore be LOGIN, but must be non-superuser, NOINHERIT, NOBYPASSRLS, have no direct task or worker-function privilege, and receive only `SET` membership in the runner role plus the reviewed ability to schedule/unschedule its own job. Confirm the actual extension mode and role behavior on the target version before activation; do not assume this local role pattern is already deployed or grant a scheduler identity to API roles.
+If a separately reviewed scheduler is installed, keep `recurrence_cron_runner` NOLOGIN/NOBYPASSRLS with only `USAGE` on `recurrence_private` and `EXECUTE` on `run_reconciliation_batch(integer,integer)`. pg_cron requires its job identity to be LOGIN-capable in both background-worker and connection execution modes; this was observed in isolated pg_cron 1.6.4 checks. A distinct `recurrence_cron_scheduler` may therefore be LOGIN, but must be non-superuser, NOINHERIT, NOBYPASSRLS, have no direct task or worker-function privilege, and receive only `SET` membership in the runner role plus the reviewed ability to schedule/unschedule its own job. The connection-based local role pattern is now verified; still confirm the actual extension and authentication behavior on the target version before activation. Do not assume these roles are deployed or grant a scheduler identity to API roles.
 
 ### Recurrence RLS and table capabilities
 
@@ -552,8 +552,20 @@ FROM pg_available_extensions WHERE name IN ('pg_cron','pg_net');
 SELECT extname, extversion FROM pg_extension WHERE extname IN ('pg_cron','pg_net');
 SELECT current_setting('shared_preload_libraries') AS shared_preload_libraries,
        current_setting('cron.database_name',true) AS cron_database_name,
+       current_setting('cron.host',true) AS cron_host,
        current_setting('cron.use_background_workers',true) AS cron_background_workers;
 ```
+
+When visible to the read-only preflight role, inspect only the localhost authentication rules. Do not expose unrelated host rules or configuration values in the sanitized report:
+
+```sql
+SELECT rule_number, type, database, user_name, address, auth_method, error
+FROM pg_hba_file_rules
+WHERE type = 'local' OR address::text IN ('127.0.0.1','::1')
+ORDER BY rule_number;
+```
+
+For the owner-reported connection mode (`cron.host=localhost`, background workers off), establish whether the intended dedicated scheduler identity can authenticate through an explicitly narrow localhost rule or a platform-supported private password-file mechanism. Do not assume the hosted PostgreSQL OS home directory or `.pgpass` is owner-writable. Do not enable broad `trust`, place a password in `cron.job`, or use a project-owner/superuser password. If the effective method or supported credential provisioning cannot be established read-only, stop before installing a job and resolve it with the platform owner/support.
 
 Only if `to_regclass('cron.job')` is non-NULL, inspect the job catalog. Run history is a separate optional object: execute its query only if `to_regclass('cron.job_run_details')` is non-NULL. Do not select job `command` or run `return_message`: existing jobs can contain credentials or sensitive text.
 
@@ -563,7 +575,7 @@ SELECT jobid, status, start_time, end_time
 FROM cron.job_run_details ORDER BY start_time DESC LIMIT 100;
 ```
 
-No HTTP job, service-role key, anonymous key or caller-supplied JWT is appropriate for recurrence reconciliation. The previous local scheduled-call experiment used the retained owner-test stack; it is not accepted as isolated worker evidence because its reconciliation entry point had global eligible-series scope. Database-native scheduling subsequently passed in a separate no-network/no-port PostgreSQL container; see the final readiness report. Production creation of the LOGIN-capable scheduler identity, NOLOGIN worker role, membership/job, cadence and external lock/statement limits are separate reviewed activation changes; they are not installed by the migration manifest. Require one transaction per bounded worker call, monitor failed/delayed jobs and backlog, and verify interruption/retry behavior before activation. An existing job is not evidence it belongs to this feature; identify owner, command, schedule and consumers before any change.
+No HTTP job, service-role key, anonymous key or caller-supplied JWT is appropriate for recurrence reconciliation. The previous local scheduled-call experiment used the retained owner-test stack; it is not accepted as isolated worker evidence because its reconciliation entry point had global eligible-series scope. The earlier isolated test used background workers and is historical only. The [connection-based acceptance](recurring-tasks-connection-cron-acceptance.md) now verifies PostgreSQL 17.11/pg_cron 1.6.4 with `cron.host=localhost`, background workers off, SCRAM and an ephemeral `.pgpass` in a no-network/no-port container. Production creation of the LOGIN-capable scheduler identity, NOLOGIN worker role, membership/job, credential route, cadence and external lock/statement limits remain separate reviewed activation changes; they are not installed by the migration manifest. Require one transaction per bounded worker call, monitor failed/delayed jobs and backlog, and verify interruption/retry behavior before activation. An existing job is not evidence it belongs to this feature; identify owner, command, schedule and consumers before any change.
 
 ### Non-SQL preflight evidence
 
