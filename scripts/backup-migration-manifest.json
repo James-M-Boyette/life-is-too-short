@@ -87,7 +87,7 @@
     },
     {
       "name": "20261216000000_add_recurring_conversion_emergency_stop.sql",
-      "sha256": "e580976170381de705fddaee432d652f84ac6e9dcb64203f86e6a44c375ef0d2"
+      "sha256": "b9129226068148f2c6895456adeb380c13730b87fd59a26db9f9c23c3f8e1529"
     }
   ],
   "preRecurrenceMigrationNames": [

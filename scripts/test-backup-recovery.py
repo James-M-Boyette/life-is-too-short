@@ -93,7 +93,8 @@ def install(lab, database, names):
 def dump_sql(lab, database, *options):
     import subprocess
     result = subprocess.run(
-        ['docker', 'exec', lab.container, 'pg_dump', '-U', 'postgres', '-d', database, *options],
+        ['docker', 'exec', lab.container, 'pg_dump', '-U', 'postgres', '-d', database,
+         '--exclude-table=recurrence_private.conversion_controls', *options],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', timeout=60,
     )
     if result.returncode:
@@ -115,7 +116,7 @@ def fixture():
 BEGIN; SET LOCAL session_replication_role='replica';
 INSERT INTO auth.users(id) VALUES ('{owner_a}'),('{owner_b}');
 INSERT INTO recurrence_private.conversion_controls(singleton,enabled,updated_at)
-VALUES (true,false,'2025-11-04T00:00:00Z');
+VALUES (true,true,'2025-11-04T00:00:00Z');
 INSERT INTO public.projects(id,user_id,name,parent_project_id,created_at,updated_at) VALUES
  ('{v['project']}','{owner_a}','Synthetic root',NULL,'2025-01-02T00:00:00Z','2025-01-03T00:00:00Z'),
  ('{v['child']}','{owner_a}','Synthetic child','{v['project']}','2025-02-02T00:00:00Z','2025-02-03T00:00:00Z'),
@@ -187,7 +188,6 @@ TABLES = {
     'recurrence_private.generation_progress': 'rule_id',
     'recurrence_private.reconciliation_budgets': 'transaction_id',
     'recurrence_private.reconciliation_turns': 'series_id',
-    'recurrence_private.conversion_controls': 'singleton',
 }
 
 
@@ -319,6 +319,8 @@ def main():
 
         with tempfile.TemporaryDirectory(prefix='lits-backup-recovery-') as temp:
             dump_path = pathlib.Path(temp) / 'synthetic.sql'
+            if lab.raw('hierarchy', 'SELECT enabled FROM recurrence_private.conversion_controls WHERE singleton').stdout.strip() != 't':
+                raise RuntimeError('Synthetic source did not exercise an enabled operational conversion control')
             dump = dump_sql(lab, 'hierarchy', '--data-only', '--schema=public',
                             '--schema=project_hierarchy_private', '--schema=recurrence_private')
             # Reproduce the session-level trigger suppression verified in the
@@ -347,11 +349,11 @@ def main():
             result['backup_sha256'] = before_hash
             result['table_copy_headers'] = len(copy_names)
             result['all_selected_table_rows_match'] = True
-            result['conversion_emergency_stop_state_preserved'] = (
-                target['recurrence_private.conversion_controls'][0]['enabled'] is False
-            )
-            if not result['conversion_emergency_stop_state_preserved']:
-                raise RuntimeError('The disabled synthetic conversion control was not preserved by restore')
+            control_count = target_lab.raw('hierarchy', 'SELECT count(*) FROM recurrence_private.conversion_controls').stdout.strip()
+            default_probe = target_lab.raw('hierarchy', "BEGIN; INSERT INTO recurrence_private.conversion_controls(singleton) VALUES (true); DO $$ BEGIN IF (SELECT enabled FROM recurrence_private.conversion_controls WHERE singleton) THEN RAISE EXCEPTION 'conversion default must be false'; END IF; END $$; ROLLBACK; SELECT count(*) FROM recurrence_private.conversion_controls").stdout.strip().splitlines()[-1]
+            if control_count != '0' or default_probe != '0':
+                raise RuntimeError('Conversion control was exported or the migrated target default was not false')
+            result['enabled_conversion_control_excluded_and_replacement_defaults_off'] = True
             result['all_empty_tables_have_headers'] = True
             result['all_selected_foreign_keys_validated'] = fk_count
             result['fresh_target_schema_catalogs_match'] = True

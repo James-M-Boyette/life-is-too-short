@@ -1,5 +1,5 @@
 {
-  "migration_count": 21,
+  "migration_count": 22,
   "broadcast_excluded": true,
   "containers": {
     "source": {
@@ -13,10 +13,11 @@
       "published_ports": {}
     }
   },
-  "backup_bytes": 13442,
-  "backup_sha256": "1a041d441ca1be1e76ac311b9a9b79ca360f19f4ef4202d3051fa585db9fabc6",
+  "backup_bytes": 13439,
+  "backup_sha256": "b7e6339066a6968b6beae1458c7f6178c1871be5e4f2485cb697adab53925e62",
   "table_copy_headers": 10,
   "all_selected_table_rows_match": true,
+  "enabled_conversion_control_excluded_and_replacement_defaults_off": true,
   "all_empty_tables_have_headers": true,
   "all_selected_foreign_keys_validated": 23,
   "fresh_target_schema_catalogs_match": true,
@@ -69,5 +70,5 @@
     "legacy_null_preserved": true
   },
   "auth_service_continuity": "not tested; auth.users is only a synthetic foreign-key fixture",
-  "schema_objects_reconstructed_from": "exact 21-migration chain applied independently to a fresh disposable PostgreSQL 17 target container"
+  "schema_objects_reconstructed_from": "exact 22-migration chain applied independently to a fresh disposable PostgreSQL 17 target container"
 }

@@ -34,6 +34,8 @@ The exact 13-function authenticated allowlist and its **post-grant** expected re
 
 `deployment/production-mode.json` is the checked-in Pages build selection. It remains `task-only` in this branch and may be changed to `recurrence-aware` only by a separately reviewed, owner-authorized activation transition. The Verify job builds both production variants; Pages builds the selected one. Missing/invalid current configuration blocks the workflow. The resolver compares the candidate with `main` and its configuration history, so an ordinary later push cannot replace an already activated recurrence-aware artifact with task-only. This is a client delivery safeguard; it does not grant database access or authorize activation.
 
+Both artifact publication and deployment jobs are restricted in workflow logic to `push` or `workflow_dispatch` where `github.ref` is `refs/heads/main`; pull requests and manual dispatches from other branches cannot publish. The repository owner must also configure **Settings → Environments → github-pages → Deployment branches and tags** to allow only `main`. This environment restriction protects against older workflow definitions on historical branches that do not contain the current job condition. Review that setting before enabling Pages deployment; no GitHub setting was changed by this work.
+
 ## Owner sequence: before production DDL
 
 ### A. Check the local tools and target
@@ -126,7 +128,7 @@ The 14 recurrence files, in approved application order after the eight predecess
 13. `20261208000000_add_exact_recurring_occurrence_materialization.sql`
 14. `20261216000000_add_recurring_conversion_emergency_stop.sql`
 
-The last migration creates a private empty-by-default conversion control and an insert trigger. Empty means stopped. No API role can read or modify the control; only a separately authorized database-owner action can enable new conversions.
+The last migration creates a private empty-by-default conversion control (`enabled` defaults to false) and an insert trigger. Empty means stopped. No API role can read or modify the control; only a separately authorized database-owner action can enable new conversions. Conversion attempts acquire a transaction-scoped shared advisory lock before checking the control. The owner stop/re-enable operation takes its exclusive partner, making a successful stop commit the boundary: a conversion already admitted may finish first, and conversions queued behind the stop observe the disabled state and fail. If the stop cannot acquire the lock before its timeout, it has not taken effect; inspect and retry only under the approved stop procedure.
 
 After confirming the staging directory contains exactly 22 migration SQL files, define this Windows PowerShell 5.1-compatible native-process wrapper. It restores the caller's error preference, captures the exit code immediately from pnpm, and fails closed on launch errors or a nonzero exit:
 
@@ -172,18 +174,32 @@ The pinned v2.120.0 command was verified locally to support `migration up --link
 7. After the separate go decision, enable the conversion control as the final conversion-specific server gate. As the database owner, execute only after verifying the target and recording authorization:
 
    ```sql
+   BEGIN;
+   SET LOCAL lock_timeout = '30s';
+   SELECT pg_advisory_xact_lock(741123, 20261216);
    INSERT INTO recurrence_private.conversion_controls(singleton, enabled)
    VALUES (true, true)
    ON CONFLICT (singleton) DO UPDATE
       SET enabled = true, updated_at = clock_timestamp();
+   COMMIT;
    ```
 
-   Verify one enabled row. To stop new conversions, remove it with `DELETE FROM recurrence_private.conversion_controls WHERE singleton = true;` and verify zero rows. Matching committed conversion receipts remain replayable while empty. The private table cannot be modified through PostgREST. This operational action has not been run against hosted Supabase.
+   Verify one enabled row. To stop new conversions, use the exclusive advisory lock in a transaction and wait for the commit boundary:
+
+   ```sql
+   BEGIN;
+   SET LOCAL lock_timeout = '30s';
+   SELECT pg_advisory_xact_lock(741123, 20261216);
+   DELETE FROM recurrence_private.conversion_controls WHERE singleton = true;
+   COMMIT;
+   ```
+
+   The exclusive lock waits for conversions already admitted under a shared lock; those transactions may finish before the stop commits. A new conversion waiting behind the stop sees the empty table after commit and fails closed. A timeout or rollback means the stop did not commit; do not claim it is active. Matching committed conversion receipts are checked before the guard and remain replayable while stopped. The private table and lock helper cannot be directly controlled through PostgREST. Neither enabling nor stopping has been run against hosted Supabase.
 8. Monitor task/series integrity, owner isolation, working-set refreshes, RPC denials/errors, API timeout/resource errors, worker duration/failures and recovery retries. The current database response ceiling is 32 MiB and the working-set contract has a 25-second statement timeout. Local full-response measurements were 4.36 MB at 5,000 tasks, 25.93 MB at 30,000 tasks (77.3% of ceiling), and explicit failure at 40,000; hosted gateway limits and workload performance remain unknown. Treat SQLSTATE `54000`, timeout, incomplete response, any RLS/ownership anomaly, or repeated worker failure as stop signals; do not accept partial snapshots.
 
 ## Rollback and stop rules
 
-Before any task is converted, a previous compatible task-only client may be restored while retaining the additive schema. Once recurrence data exists, **never** deploy a task-only client or disable the global recurrence-aware read/management/recovery path. Preserve recurrence history and continue safe occurrence operations. Disable new conversions by deleting the singleton row from `recurrence_private.conversion_controls`; this server-side guard rejects stale clients but allows exact replay of an already committed conversion receipt. Pause/stop faulty worker activity without dropping data. Restore a previous recurrence-aware client version if required. Do not reverse migrations or delete recurrence rows as a rollback shortcut. The guard is locally rehearsed; production migration and control actions remain separately authorized and unperformed.
+Before any task is converted, a previous compatible task-only client may be restored while retaining the additive schema. Once recurrence data exists, **never** deploy a task-only client or disable the global recurrence-aware read/management/recovery path. Preserve recurrence history and continue safe occurrence operations. Disable new conversions with the exclusive-lock transaction above; this server-side guard rejects stale clients but allows exact replay of an already committed conversion receipt. Pause/stop faulty worker activity without dropping data. Restore a previous recurrence-aware client version if required. Do not reverse migrations or delete recurrence rows as a rollback shortcut. The guard is locally rehearsed; production migration and control actions remain separately authorized and unperformed.
 
 Stop before each separately authorized boundary if project identity, migration history, backup verification, function ownership/grants, resource/timeouts, worker identity, or client configuration is uncertain. An error is not permission to retry a possibly committed mutation or to widen privileges. Preserve private diagnostics and use the existing receipt/recovery procedures.
 

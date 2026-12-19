@@ -68,7 +68,7 @@ jobs:
               run: .\scripts\test-backup-validation.ps1
 
     build:
-        if: github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         needs: [verify, backup-validation]
         runs-on: ubuntu-latest
         permissions:
@@ -107,7 +107,7 @@ jobs:
                   path: dist/life-is-too-short/browser
 
     deploy:
-        if: github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         needs: [verify, backup-validation, build]
         runs-on: ubuntu-latest
         permissions:

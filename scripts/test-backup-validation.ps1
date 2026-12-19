@@ -46,7 +46,7 @@ function Complete-TestDump([string]$Mode, [string]$Data = '') {
             'public.recurring_series', 'public.recurring_rule_versions',
             'recurrence_private.action_receipts', 'recurrence_private.completion_restart_origins',
             'recurrence_private.generation_progress', 'recurrence_private.reconciliation_budgets',
-            'recurrence_private.reconciliation_turns', 'recurrence_private.conversion_controls'
+            'recurrence_private.reconciliation_turns'
         )
     }
 
@@ -461,7 +461,7 @@ try {
     Assert-That ((Get-FileHash -LiteralPath $sentinelPath -Algorithm SHA256).Hash -ceq $sentinelHash) 'A prior backup artifact changed.'
     Assert-That (($script:fakeCallRecords | Where-Object { $_.rootMarker -cne $expectedRootMarker }).Count -eq 0) 'CLI was not invoked from the exact synthetic repository root.'
     $dumpCall = $script:fakeCallRecords | Where-Object { ($_.arguments -join ' ') -match 'supabase db dump' } | Select-Object -First 1
-    Assert-That (($dumpCall.arguments -contains '--linked') -and ($dumpCall.arguments -contains '--use-copy') -and ($dumpCall.arguments -contains '--schema')) 'Export CLI arguments differ from the reviewed command.'
+    Assert-That (($dumpCall.arguments -contains '--linked') -and ($dumpCall.arguments -contains '--use-copy') -and ($dumpCall.arguments -contains '--schema') -and ($dumpCall.arguments -contains '--exclude') -and ($dumpCall.arguments -contains 'recurrence_private.conversion_controls')) 'Export CLI arguments differ from the reviewed command or omitted the operational-state exclusion.'
     $manifestPath = Join-Path $completed[0].FullName 'backup-manifest.json'
     $dumpPath = Join-Path $completed[0].FullName 'application-data.sql'
     $publishedManifest = Assert-Manifest $manifestPath $dumpPath $expectedRef 'recurrence-installed'

@@ -12,7 +12,7 @@ $$;
 
 CREATE TABLE recurrence_private.conversion_controls (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
-    enabled boolean NOT NULL DEFAULT true,
+    enabled boolean NOT NULL DEFAULT false,
     updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 ALTER TABLE recurrence_private.conversion_controls ENABLE ROW LEVEL SECURITY;
@@ -23,6 +23,20 @@ REVOKE ALL ON recurrence_private.conversion_controls FROM PUBLIC, anon, authenti
 COMMENT ON TABLE recurrence_private.conversion_controls IS
     'Owner-operated emergency control for new recurring conversions. API roles have no access; conversion receipts are checked before the series insert guard.';
 
+CREATE FUNCTION recurrence_private.lock_conversion_control_shared()
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+BEGIN
+    -- Fixed application lock key; the deployment runbook uses its exclusive partner.
+    PERFORM pg_catalog.pg_advisory_xact_lock_shared(741123, 20261216);
+END;
+$$;
+REVOKE ALL ON FUNCTION recurrence_private.lock_conversion_control_shared()
+    FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION recurrence_private.lock_conversion_control_shared() TO recurrence_converter;
+COMMENT ON FUNCTION recurrence_private.lock_conversion_control_shared() IS
+    'Transaction-scoped shared half of the owner-operated recurring-conversion stop lock; API roles cannot execute it directly.';
+
 CREATE FUNCTION recurrence_private.guard_recurring_series_creation()
 RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = ''
 AS $$
@@ -32,6 +46,7 @@ BEGIN
     IF current_user = 'postgres' THEN
         RETURN NEW;
     END IF;
+    PERFORM recurrence_private.lock_conversion_control_shared();
     IF NOT EXISTS (
         SELECT 1 FROM recurrence_private.conversion_controls AS c
         WHERE c.singleton AND c.enabled

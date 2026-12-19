@@ -39,8 +39,7 @@ function Get-ExpectedTables([string]$Mode) {
         'recurrence_private.completion_restart_origins',
         'recurrence_private.generation_progress',
         'recurrence_private.reconciliation_budgets',
-        'recurrence_private.reconciliation_turns',
-        'recurrence_private.conversion_controls'
+        'recurrence_private.reconciliation_turns'
     )
 
     if ($Mode -ceq 'pre-recurrence') {
@@ -661,6 +660,9 @@ function Invoke-BackupExport([string]$ProjectRef, [string]$Mode, [string]$Output
             '--schema', $selectedSchemas,
             '--use-copy', '--file', $dumpPath, '--workdir', $repositoryRoot
         )
+        if ($Mode -ceq 'recurrence-installed') {
+            $dumpArgs += @('--exclude', 'recurrence_private.conversion_controls')
+        }
         [void](Invoke-BackupCli $dumpArgs)
         Assert-LinkedProjectRef $ProjectRef
 

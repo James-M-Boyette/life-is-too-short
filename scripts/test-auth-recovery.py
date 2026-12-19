@@ -44,6 +44,7 @@ APP_TABLES = [
     'recurrence_private.reconciliation_turns',
 ]
 AUTH_TABLES = ['auth.users', 'auth.identities']
+OPERATIONAL_APP_TABLES = ['recurrence_private.conversion_controls']
 
 
 def run(args, *, data=None, check=True, timeout=60, env=None):
@@ -259,8 +260,23 @@ class Stack:
 
 
 def enable_local_conversion(stack):
-    # Temporary test-only client grant; never part of a checked-in migration.
-    sql(stack.db, "GRANT EXECUTE ON FUNCTION public.convert_task_to_recurring(uuid,uuid,timestamptz,jsonb) TO authenticated; NOTIFY pgrst, 'reload schema';", user='supabase_admin')
+    # Explicitly enable the synthetic source; the table is operational state and
+    # is intentionally excluded from both recovery exports.
+    sql(stack.db, "INSERT INTO recurrence_private.conversion_controls(singleton,enabled) VALUES (true,true) ON CONFLICT(singleton) DO UPDATE SET enabled=true; GRANT EXECUTE ON FUNCTION public.convert_task_to_recurring(uuid,uuid,timestamptz,jsonb) TO authenticated; NOTIFY pgrst, 'reload schema';", user='supabase_admin')
+
+
+def assert_conversion_defaults_off(stack):
+    assert sql(stack.db, 'SELECT count(*) FROM recurrence_private.conversion_controls',
+               user='supabase_admin') == '0', 'replacement unexpectedly imported conversion availability state'
+    post_probe = sql(
+        stack.db,
+        "BEGIN; INSERT INTO recurrence_private.conversion_controls(singleton) VALUES (true); "
+        "DO $$ BEGIN IF (SELECT enabled FROM recurrence_private.conversion_controls WHERE singleton) "
+        "THEN RAISE EXCEPTION 'conversion default must be false'; END IF; END $$; "
+        "ROLLBACK; SELECT count(*) FROM recurrence_private.conversion_controls",
+        user='supabase_admin',
+    )
+    assert post_probe.splitlines()[-1] == '0', 'default-state probe was not rolled back'
 
 
 def app_headers(stack, access_token):
@@ -410,6 +426,9 @@ def export_with_pinned_supabase_cli(stack, schema_mode):
     auth_tables = sql(stack.db, "SELECT tablename FROM pg_tables WHERE schemaname='auth' ORDER BY tablename",
                       user='supabase_admin').splitlines()
     excluded_auth_tables = [f'auth.{name}' for name in auth_tables if name not in ('users', 'identities')]
+    excluded_operational_tables = (OPERATIONAL_APP_TABLES
+                                   if schema_mode == 'recurrence-installed' else [])
+    excluded_tables = excluded_auth_tables + excluded_operational_tables
     schemas = ('auth,public,project_hierarchy_private' if schema_mode == 'pre-recurrence'
                else 'auth,public,project_hierarchy_private,recurrence_private')
     network_id = run(['docker', 'network', 'inspect', '--format', '{{.Id}}', stack.network]).stdout.decode().strip()
@@ -442,7 +461,7 @@ def export_with_pinned_supabase_cli(stack, schema_mode):
             'LITS_SUPABASE_VERSION_PATH': str(version_path),
             'LITS_SUPABASE_SCHEMA_MODE': schema_mode,
             'LITS_SUPABASE_SCHEMAS': schemas,
-            'LITS_SUPABASE_EXCLUDED_AUTH_TABLES': json.dumps(excluded_auth_tables),
+            'LITS_SUPABASE_EXCLUDED_TABLES': json.dumps(excluded_tables),
         })
         powershell_script = temp_path / 'invoke-cli-through-backup.ps1'
         powershell_script.write_text(r"""$ErrorActionPreference = 'Stop'
@@ -451,7 +470,7 @@ $backupScript = Join-Path $env:LITS_TEST_REPO 'scripts\backup-prod.ps1'
 $version = Invoke-BackupCli -Arguments @('--version') -Executable $env:LITS_SUPABASE_CLI
 if ($version.Trim() -cne '2.120.0') { throw 'The isolated command did not return the pinned Supabase CLI version.' }
 [System.IO.File]::WriteAllText($env:LITS_SUPABASE_VERSION_PATH, $version.Trim(), [System.Text.UTF8Encoding]::new($false))
-$excludedTables = ConvertFrom-Json -InputObject $env:LITS_SUPABASE_EXCLUDED_AUTH_TABLES
+$excludedTables = ConvertFrom-Json -InputObject $env:LITS_SUPABASE_EXCLUDED_TABLES
 $cliArguments = @('db', 'dump', '--db-url', $env:LITS_SUPABASE_DB_URL, '--data-only', '--schema', $env:LITS_SUPABASE_SCHEMAS, '--use-copy', '--file', $env:LITS_SUPABASE_DUMP_PATH, '--network-id', $env:LITS_SUPABASE_NETWORK_ID, '--workdir', $env:LITS_TEST_REPO)
 foreach ($table in $excludedTables) { $cliArguments += @('--exclude', $table) }
 [void](Invoke-BackupCli -Arguments $cliArguments -Executable $env:LITS_SUPABASE_CLI)
@@ -490,6 +509,7 @@ foreach ($table in $excludedTables) { $cliArguments += @('--exclude', $table) }
             'schema_mode': schema_mode,
             'auth_table_inventory': auth_tables,
             'excluded_auth_table_count': len(excluded_auth_tables),
+            'excluded_operational_app_tables': excluded_operational_tables,
             'copy_table_count': len(observed),
             'copy_tables': observed,
             'dump_bytes': len(dump_bytes),
@@ -516,6 +536,9 @@ def run_cli_recovery_mode(schema_mode, names):
             validate_owner_api(source, owner, other, ids)
         else:
             validate_pre_recurrence_api(source, owner, other, ids)
+        if recurrence:
+            assert sql(source.db, 'SELECT enabled FROM recurrence_private.conversion_controls WHERE singleton',
+                       user='supabase_admin') == 't', 'synthetic source conversion was not explicitly enabled'
         assert int(sql(source.db, 'SELECT count(*) FROM auth.sessions', user='supabase_admin')) >= 2
         assert int(sql(source.db, 'SELECT count(*) FROM auth.refresh_tokens', user='supabase_admin')) >= 2
         assert_catalog_integrity(source, recurrence=recurrence)
@@ -530,6 +553,8 @@ def run_cli_recovery_mode(schema_mode, names):
         target.apply_application_migrations(names, schema_mode=schema_mode)
         assert auth_settings(target)
         import_selected_rows(target, cli_result['dump'])
+        if recurrence:
+            assert_conversion_defaults_off(target)
         cli_result['dump'][:] = b'\0' * len(cli_result['dump'])
         del cli_result['dump']
         after = {table: table_hash(target, table) for table in tables}
@@ -572,6 +597,7 @@ def run_cli_recovery_mode(schema_mode, names):
             'old_access_and_refresh_tokens_rejected': 'passed',
             'public_registration_disabled': 'passed',
             'worker_execution_absent': 'passed',
+            'operational_conversion_control_excluded_and_replacement_defaults_off': 'passed' if recurrence else 'not-applicable',
         }
     finally:
         for stack in (target, source):
@@ -687,6 +713,8 @@ def run_acceptance():
         ]
 
         before = {table: table_hash(source, table) for table in tables}
+        assert sql(source.db, 'SELECT enabled FROM recurrence_private.conversion_controls WHERE singleton',
+                   user='supabase_admin') == 't', 'synthetic source conversion was not explicitly enabled'
         dump = export_selected_rows(source, tables)
         report['single_snapshot_export_bytes'] = len(dump)
         if not dump or b'auth.users' not in dump or b'public.recurring_series' not in dump:
@@ -697,6 +725,7 @@ def run_acceptance():
         target.apply_application_migrations(names)
         assert auth_settings(target)
         import_selected_rows(target, dump)
+        assert_conversion_defaults_off(target)
         dump[:] = b'\0' * len(dump)
         del dump
         after = {table: table_hash(target, table) for table in tables}
@@ -737,6 +766,7 @@ def run_acceptance():
             'replacement PostgREST preserves RLS isolation and recurring task ownership',
             'different replacement signing key invalidates source access tokens; unexported source refresh tokens fail',
             'replacement public signup remains disabled',
+            'operational conversion control was omitted from export and remains empty/disabled after replacement migration',
         ]
         report['account_count'] = 2
         report['email_identity_count'] = 2
