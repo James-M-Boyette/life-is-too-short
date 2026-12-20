@@ -754,7 +754,9 @@ describe('TaskRowComponent More actions', () => {
 
         const priorityRoot = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
             .find((item) => item.getAttribute('aria-label') === 'Priority')!;
-        priorityRoot.dispatchEvent(new MouseEvent('mouseenter'));
+        priorityRoot.querySelector('.p-tieredmenu-item-content')!.dispatchEvent(
+            new MouseEvent('mouseenter'),
+        );
         fixture.detectChanges();
         await fixture.whenStable();
 
