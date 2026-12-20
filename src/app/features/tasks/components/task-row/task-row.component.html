@@ -87,8 +87,10 @@
             [id]="'task-actions-' + task().id"
             [model]="menuItems()"
             [popup]="true"
+            [autoDisplay]="true"
             appendTo="body"
             [ariaLabel]="'Actions for ' + task().title"
+            (onShow)="onActionsMenuShow()"
             (onHide)="onActionsMenuHide()">
             <ng-template #item let-item let-hasSubmenu="hasSubmenu">
                 <a class="p-tieredmenu-item-link" tabindex="-1">

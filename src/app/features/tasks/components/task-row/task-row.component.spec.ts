@@ -730,6 +730,38 @@ describe('TaskRowComponent More actions', () => {
         expect(document.activeElement).toBe(trigger);
     });
 
+    it('opens the Priority submenu on first mouse hover after opening the actions menu', async () => {
+        const { fixture, trigger } = await setup();
+        fixture.componentRef.setInput('priorities', [
+            {
+                id: 'priority-high',
+                user_id: 'user-1',
+                name: 'High',
+                sort_order: 10,
+                text_color: '#FFFFFF',
+                background_color: '#AD3029',
+                icon_identifier: 'flag',
+                is_default: false,
+                archived_at: null,
+                created_at: '',
+                updated_at: '',
+            },
+        ]);
+        fixture.detectChanges();
+        trigger.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+
+        const priorityRoot = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+            .find((item) => item.getAttribute('aria-label') === 'Priority')!;
+        priorityRoot.dispatchEvent(new MouseEvent('mouseenter'));
+        fixture.detectChanges();
+        await fixture.whenStable();
+
+        expect(document.querySelectorAll('[role="menu"]')).toHaveLength(2);
+        expect(document.querySelector('[role="menu"] [aria-label="High"]')).toBeTruthy();
+    });
+
     it('offers Repeat only for an incomplete ordinary task when recurrence is enabled', async () => {
         const { fixture, trigger } = await setup();
         fixture.componentRef.setInput('recurrenceEnabled', true);

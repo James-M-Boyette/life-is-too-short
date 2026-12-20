@@ -646,6 +646,14 @@ export class TaskRowComponent {
         }
     }
 
+    protected onActionsMenuShow(): void {
+        const menu = this.actionsMenu();
+        if (menu) {
+            // PrimeNG gates mouse hover until its first submenu interaction; enable first-hover use.
+            menu.dirty = true;
+        }
+    }
+
     protected onActionsMenuHide(): void {
         if (this.restoreMenuFocus && this.moreActionsButton()?.nativeElement.isConnected) {
             this.moreActionsButton()?.nativeElement.focus();
