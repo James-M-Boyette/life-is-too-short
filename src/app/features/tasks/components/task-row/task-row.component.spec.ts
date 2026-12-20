@@ -731,6 +731,19 @@ describe('TaskRowComponent More actions', () => {
     });
 
     it('opens the Priority submenu on first mouse hover and permits pointer selection', async () => {
+        vi.stubGlobal(
+            'matchMedia',
+            vi.fn().mockImplementation((query: string) => ({
+                matches: query === '(hover: hover) and (pointer: fine)',
+                media: query,
+                onchange: null,
+                addListener: vi.fn(),
+                removeListener: vi.fn(),
+                addEventListener: vi.fn(),
+                removeEventListener: vi.fn(),
+                dispatchEvent: vi.fn(),
+            })),
+        );
         const { fixture, trigger } = await setup();
         fixture.componentRef.setInput('priorities', [
             {
@@ -777,6 +790,86 @@ describe('TaskRowComponent More actions', () => {
             priorityId: 'priority-high',
         });
         expect(document.querySelectorAll('[role="menu"]')).toHaveLength(0);
+    });
+
+    it('keeps a recurring Priority submenu open for touch taps after the synthetic mouseenter', async () => {
+        vi.stubGlobal(
+            'matchMedia',
+            vi.fn().mockImplementation((query: string) => ({
+                matches:
+                    query === '(max-width: 768px)' ||
+                    query === '(hover: none) and (pointer: coarse)',
+                media: query,
+                onchange: null,
+                addListener: vi.fn(),
+                removeListener: vi.fn(),
+                addEventListener: vi.fn(),
+                removeEventListener: vi.fn(),
+                dispatchEvent: vi.fn(),
+            })),
+        );
+        vi.stubGlobal('ontouchstart', null);
+
+        const { fixture, trigger } = await setup();
+        fixture.componentRef.setInput('task', {
+            id: 'materialized-touch',
+            title: 'Read a book',
+            project_id: null,
+            planned_date: '2026-11-08',
+            due_date: null,
+            user_id: 'user-1',
+            is_done: false,
+            completed_at: null,
+            status: 'todo',
+            description: null,
+            recurring_series_id: 'series-touch',
+            recurrence_rule_id: 'rule-touch',
+            recurrence_index: 2,
+            original_scheduled_date: '2026-11-08',
+            recurrence_outcome: 'pending',
+        } as unknown as Task);
+        fixture.componentRef.setInput('recurrenceEnabled', true);
+        fixture.componentRef.setInput('recurrenceActionContext', {
+            series: { id: 'series-touch', user_id: 'user-1', current_rule_id: 'rule-touch' },
+            currentRule: { id: 'rule-touch', series_id: 'series-touch' },
+            originRule: { id: 'rule-touch', series_id: 'series-touch' },
+        } as never);
+        fixture.componentRef.setInput('priorities', [
+            {
+                id: 'priority-high',
+                user_id: 'user-1',
+                name: 'High',
+                sort_order: 10,
+                text_color: '#FFFFFF',
+                background_color: '#AD3029',
+                icon_identifier: 'flag',
+                is_default: false,
+                archived_at: null,
+                created_at: '',
+                updated_at: '',
+            },
+        ]);
+        fixture.detectChanges();
+        trigger.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+
+        expect(document.body.textContent).toContain('This occurrence');
+        expect(document.body.textContent).toContain('Repetition');
+        const priorityRoot = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+            .find((item) => item.getAttribute('aria-label') === 'Priority')!;
+        const priorityContent = priorityRoot.querySelector('.p-tieredmenu-item-content')!;
+        priorityContent.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+        fixture.detectChanges();
+        await fixture.whenStable();
+
+        expect(document.querySelectorAll('[role="menu"]')).toHaveLength(1);
+        (priorityContent as HTMLElement).click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+
+        expect(document.querySelectorAll('[role="menu"]')).toHaveLength(2);
+        expect(document.querySelector('[role="menu"] [aria-label="High"]')).toBeTruthy();
     });
 
     it('offers Repeat only for an incomplete ordinary task when recurrence is enabled', async () => {

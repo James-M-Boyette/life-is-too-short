@@ -37,20 +37,79 @@
     <section class="recurring-preview__tasks" aria-label="Synthetic task preview">
         @if (scrollFixtureTaskCount) {
             <p class="recurring-preview__hint" role="status">
-                Scroll fixture active: {{ scrollFixtureTaskCount }} additional synthetic tasks.
+                Board fixture active: {{ scrollFixtureTaskCount }} ordinary synthetic tasks across
+                three unequal columns.
             </p>
+            @if (!materializedTask()) {
+                <button
+                    class="recurring-preview__seed-occurrence"
+                    type="button"
+                    (click)="seedMaterializedBoardOccurrence()">
+                    Add materialized recurring occurrence
+                </button>
+            }
+            <section
+                class="today-board today-board--planning recurring-preview__board"
+                aria-label="Synthetic Today planning board">
+                <section class="today-board__column" aria-labelledby="preview-planned-heading">
+                    <div class="today-board__column-header">
+                        <h2 id="preview-planned-heading">
+                            Planned ({{ plannedBoardTasks().length }})
+                        </h2>
+                    </div>
+                    <app-task-list
+                        [tasks]="plannedBoardTasks()"
+                        [priorities]="priorities"
+                        [recurrenceEnabled]="true"
+                        [recurrenceSnapshot]="recurrenceSnapshot()"
+                        [hasPendingSeriesOperation]="hasNoPendingOperation"
+                        (priorityChange)="changeTaskPriority($event)"
+                        (recurringActionRequested)="requestRecurringAction($event)" />
+                </section>
+                <section class="today-board__column" aria-labelledby="preview-unscheduled-heading">
+                    <div class="today-board__column-header">
+                        <h2 id="preview-unscheduled-heading">
+                            Unscheduled ({{ unscheduledBoardTasks().length }})
+                        </h2>
+                    </div>
+                    <app-task-list
+                        [tasks]="unscheduledBoardTasks()"
+                        [priorities]="priorities"
+                        [recurrenceEnabled]="true"
+                        [recurrenceSnapshot]="recurrenceSnapshot()"
+                        [hasPendingSeriesOperation]="hasNoPendingOperation"
+                        (priorityChange)="changeTaskPriority($event)"
+                        (recurringActionRequested)="requestRecurringAction($event)" />
+                </section>
+                <section class="today-board__column" aria-labelledby="preview-overdue-heading">
+                    <div class="today-board__column-header">
+                        <h2 id="preview-overdue-heading">
+                            Overdue ({{ overdueBoardTasks().length }})
+                        </h2>
+                    </div>
+                    <app-task-list
+                        [tasks]="overdueBoardTasks()"
+                        [priorities]="priorities"
+                        [recurrenceEnabled]="true"
+                        [recurrenceSnapshot]="recurrenceSnapshot()"
+                        [hasPendingSeriesOperation]="hasNoPendingOperation"
+                        (priorityChange)="changeTaskPriority($event)"
+                        (recurringActionRequested)="requestRecurringAction($event)" />
+                </section>
+            </section>
+        } @else {
+            <app-task-list
+                [tasks]="tasks()"
+                [priorities]="priorities"
+                [recurrenceEnabled]="true"
+                [recurrenceSnapshot]="recurrenceSnapshot()"
+                [hasPendingSeriesOperation]="hasNoPendingOperation"
+                (repeatRequested)="openRepeat($event)"
+                (recurringActionRequested)="requestRecurringAction($event)"
+                (scheduleRequested)="openLocalSchedule($event)"
+                (toggleDone)="taskCompleted($event)"
+                (priorityChange)="changeTaskPriority($event)" />
         }
-        <app-task-list
-            [tasks]="tasks()"
-            [priorities]="priorities"
-            [recurrenceEnabled]="true"
-            [recurrenceSnapshot]="recurrenceSnapshot()"
-            [hasPendingSeriesOperation]="hasNoPendingOperation"
-            (repeatRequested)="openRepeat($event)"
-            (recurringActionRequested)="requestRecurringAction($event)"
-            (scheduleRequested)="openLocalSchedule($event)"
-            (toggleDone)="taskCompleted($event)"
-            (priorityChange)="changeTaskPriority($event)" />
     </section>
 
     <section
@@ -82,7 +141,7 @@
         }
         <h3>{{ projectionScope() | titlecase }} · {{ projectionDate() | date: 'mediumDate' }}</h3>
         <app-task-list
-            [tasks]="materializedTask() ? [materializedTask()!] : []"
+            [tasks]="!scrollFixtureEnabled && materializedTask() ? [materializedTask()!] : []"
             [priorities]="priorities"
             [projections]="projectedOccurrences()"
             [projectionStatus]="'ready'"

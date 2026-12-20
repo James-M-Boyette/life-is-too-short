@@ -147,6 +147,8 @@ export class TaskRowComponent {
     protected readonly initialFocus = signal<'title' | 'description'>('title');
     private restoreFocus: 'title' | 'pencil' | 'actions' = 'actions';
     private restoreMenuFocus = true;
+    private configuredActionsMenu: TieredMenu | null = null;
+    private originalActionsMenuMouseEnter: TieredMenu['onItemMouseEnter'] | null = null;
     private readonly contentEditBaseline = signal(0);
     protected readonly movingProject = signal(false);
 
@@ -649,8 +651,27 @@ export class TaskRowComponent {
     protected onActionsMenuShow(): void {
         const menu = this.actionsMenu();
         if (menu) {
-            // PrimeNG gates mouse hover until its first submenu interaction; enable first-hover use.
-            menu.dirty = true;
+            const hoverAvailable =
+                window.matchMedia('(hover: hover) and (pointer: fine)').matches &&
+                !menu.queryMatches();
+            if (this.configuredActionsMenu !== menu) {
+                this.configuredActionsMenu = menu;
+                this.originalActionsMenuMouseEnter = menu.onItemMouseEnter.bind(menu);
+                menu.onItemMouseEnter = (event) => {
+                    // Touch browsers can dispatch mouseenter before click. PrimeNG's mobile path
+                    // updates its focused item without opening the submenu, so the following tap
+                    // sees that item as selected and closes it. Keep hover handling for fine
+                    // pointers and let touch input use the click path only.
+                    if (
+                        window.matchMedia('(hover: hover) and (pointer: fine)').matches &&
+                        !menu.queryMatches()
+                    ) {
+                        this.originalActionsMenuMouseEnter?.(event);
+                    }
+                };
+            }
+            // PrimeNG gates hover until the first submenu interaction; enable it for mouse users.
+            menu.dirty = hoverAvailable;
         }
     }
 

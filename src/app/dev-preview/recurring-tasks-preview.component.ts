@@ -72,8 +72,9 @@ const scrollFixtureTasks: readonly Task[] =
         ? Array.from({ length: 28 }, (_, index) => ({
               ...companionTask,
               id: `ui-preview-scroll-task-${index + 1}`,
-              title: `Scroll test task ${String(index + 1).padStart(2, '0')}`,
+              title: `Board test task ${String(index + 1).padStart(2, '0')}`,
               priority_id: 'ui-preview-priority-high',
+              planned_date: index % 3 === 0 ? '2026-12-09' : index % 3 === 1 ? null : '2026-12-01',
               planned_position: index + 3,
               project_position: index + 3,
           }))
@@ -165,6 +166,26 @@ export class RecurringTasksPreviewComponent {
         ),
         ...this.scrollFixtureTaskState(),
     ]);
+    protected readonly scrollFixtureEnabled = scrollFixtureTasks.length > 0;
+    private readonly boardFixtureTasks = computed(() => [
+        this.taskState(),
+        this.companionTaskState(),
+        ...this.scrollFixtureTaskState(),
+        ...(this.materializedTask() ? [this.materializedTask()!] : []),
+    ]);
+    protected readonly plannedBoardTasks = computed(() =>
+        this.boardFixtureTasks().filter((task) => task.planned_date === '2026-12-09'),
+    );
+    protected readonly unscheduledBoardTasks = computed(() =>
+        this.boardFixtureTasks().filter(
+            (task) => task.planned_date === null && task.due_date === null,
+        ),
+    );
+    protected readonly overdueBoardTasks = computed(() =>
+        this.boardFixtureTasks().filter(
+            (task) => task.planned_date !== null && task.planned_date < '2026-12-09',
+        ),
+    );
     protected readonly projectionDate = computed(() =>
         this.projectionScope() === 'today' ? '2026-12-09' : '2026-12-10',
     );
@@ -249,7 +270,7 @@ export class RecurringTasksPreviewComponent {
                           outcome: this.materializedTask()!.recurrence_outcome ?? 'pending',
                           recurrenceAdvancedAt:
                               this.materializedTask()!.recurrence_advanced_at ?? null,
-                          originalScheduledDate: '2026-12-10',
+                          originalScheduledDate: this.materializedTask()!.original_scheduled_date,
                       },
                   ]
                 : [],
@@ -497,6 +518,31 @@ export class RecurringTasksPreviewComponent {
         this.pendingAction.set(null);
         this.managementTask.set(null);
         this.repeatEditorVisible.set(false);
+    }
+
+    protected seedMaterializedBoardOccurrence(): void {
+        this.completeLocalConversion({
+            mode: 'fixed',
+            frequency: 'day',
+            interval: 1,
+            weekdays: null,
+            anchorDate: '2026-12-08',
+            endDate: null,
+            dateField: 'planned_date',
+            timeZone: 'UTC',
+            unfinishedPolicy: 'replace',
+        });
+        const source = this.taskState();
+        this.materializedTask.set({
+            ...source,
+            id: 'ui-preview-materialized-board-occurrence',
+            planned_date: '2026-12-01',
+            recurrence_index: 1,
+            original_scheduled_date: '2026-12-09',
+            original_available_at: '2026-12-09T00:00:00.000Z',
+            generated_from_task_id: source.id,
+        });
+        this.projectionRun.set('materialized');
     }
 
     protected taskCompleted(task: Task): void {
