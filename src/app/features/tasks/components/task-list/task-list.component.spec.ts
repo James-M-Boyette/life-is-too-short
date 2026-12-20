@@ -4,7 +4,7 @@ import { TaskListComponent } from './task-list.component';
 import { provideRouter } from '@angular/router';
 import { By } from '@angular/platform-browser';
 import { CdkDrag, CdkDropList } from '@angular/cdk/drag-drop';
-import { vi } from 'vitest';
+import { afterEach, beforeEach, vi } from 'vitest';
 import type { Task } from '@/features/tasks/models/tasks.model';
 import type { ProjectedOccurrence } from '@/features/tasks/recurrence/recurrence-read.model';
 
@@ -13,6 +13,19 @@ describe('TaskListComponent', () => {
     let fixture: ComponentFixture<TaskListComponent>;
 
     beforeEach(async () => {
+        vi.stubGlobal(
+            'matchMedia',
+            vi.fn().mockImplementation((query: string) => ({
+                matches: false,
+                media: query,
+                onchange: null,
+                addListener: vi.fn(),
+                removeListener: vi.fn(),
+                addEventListener: vi.fn(),
+                removeEventListener: vi.fn(),
+                dispatchEvent: vi.fn(),
+            })),
+        );
         await TestBed.configureTestingModule({
             imports: [TaskListComponent],
             providers: [provideRouter([])],
@@ -25,6 +38,8 @@ describe('TaskListComponent', () => {
 
         await fixture.whenStable();
     });
+
+    afterEach(() => vi.unstubAllGlobals());
 
     it('should create', () => {
         expect(component).toBeTruthy();

@@ -24,6 +24,19 @@ describe('ProjectedOccurrenceRowComponent', () => {
     let fixture: ComponentFixture<ProjectedOccurrenceRowComponent>;
 
     beforeEach(async () => {
+        vi.stubGlobal(
+            'matchMedia',
+            vi.fn().mockImplementation((query: string) => ({
+                matches: false,
+                media: query,
+                onchange: null,
+                addListener: vi.fn(),
+                removeListener: vi.fn(),
+                addEventListener: vi.fn(),
+                removeEventListener: vi.fn(),
+                dispatchEvent: vi.fn(),
+            })),
+        );
         await TestBed.configureTestingModule({
             imports: [ProjectedOccurrenceRowComponent],
         }).compileComponents();
@@ -36,6 +49,7 @@ describe('ProjectedOccurrenceRowComponent', () => {
     afterEach(() => {
         fixture.destroy();
         fixture.nativeElement.remove();
+        vi.unstubAllGlobals();
     });
 
     it('uses a compact completion, schedule and menu presentation without drag behavior', () => {
@@ -49,6 +63,7 @@ describe('ProjectedOccurrenceRowComponent', () => {
         expect(fixture.nativeElement.querySelector('.title-btn').textContent).toContain(
             'Water the garden',
         );
+        expect(fixture.nativeElement.querySelector('p-tieredmenu')).toBeTruthy();
         expect(fixture.nativeElement.textContent).toContain('Projected · Planned');
         expect(fixture.nativeElement.querySelector('[cdkDrag]')).toBeNull();
     });

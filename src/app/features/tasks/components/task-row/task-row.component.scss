@@ -44,6 +44,29 @@ app-task-content-editor {
     line-height: 1.25rem;
 }
 
+.priority-menu-swatch {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.5rem;
+    height: 1.5rem;
+    flex: none;
+    border-radius: var(--radius-sm);
+}
+
+.priority-menu-dot {
+    width: 0.4rem;
+    height: 0.4rem;
+    border-radius: var(--radius-pill);
+    background: currentColor;
+}
+
+.priority-menu-check {
+    flex: none;
+    margin-inline-start: auto;
+    color: var(--color-text-primary);
+}
+
 :is(.task-primary-section, .left-column, .task-actions, .meta-row, .meta, .task-date-tags) {
     display: flex;
     align-items: center;

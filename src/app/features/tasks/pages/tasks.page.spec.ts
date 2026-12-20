@@ -43,7 +43,10 @@ describe('TasksPage', () => {
     let component: TasksPage;
     let fixture: ComponentFixture<TasksPage>;
 
-    afterEach(() => vi.useRealTimers());
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.unstubAllGlobals();
+    });
     const viewport = new BehaviorSubject({ matches: false, breakpoints: {} });
     const tasks = signal<Task[]>([]);
     const priorities = signal<readonly TaskPriority[]>([]);
@@ -94,6 +97,19 @@ describe('TasksPage', () => {
     const retryRecurringSeriesResume = vi.fn();
 
     beforeEach(async () => {
+        vi.stubGlobal(
+            'matchMedia',
+            vi.fn().mockImplementation((query: string) => ({
+                matches: false,
+                media: query,
+                onchange: null,
+                addListener: vi.fn(),
+                removeListener: vi.fn(),
+                addEventListener: vi.fn(),
+                removeEventListener: vi.fn(),
+                dispatchEvent: vi.fn(),
+            })),
+        );
         calendarDay.set('2026-11-05');
         storeError.set(null); syncError.set(null); loading.set(false);
         refreshTasks.mockReset().mockImplementation(async () => { storeError.set(null); });

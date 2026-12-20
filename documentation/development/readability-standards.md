@@ -33,6 +33,8 @@ Use four spaces and existing modern Angular control flow. Separate distinct sect
 
 Prettier may keep short tags on one line. Self-closing tags and closing tags follow its own rules. Strict whitespace handling can place a delimiter on an unusual line to preserve adjacent inline content. Preserve that output and avoid adding ignore directives for alignment. Prettier preserves the file's existing line-ending convention so checks work after Windows and LF checkouts.
 
+For hierarchical three-dot action menus, prefer PrimeNG `TieredMenu` so related options can be grouped under an accessible submenu. Keep commands and focus behavior in the owning component, and use the installed component's item templates and tokens for application icons and selected states. This is the preferred pattern for new hierarchical menus; it does not require refactoring existing flat menus.
+
 ## SCSS
 
 Follow approximate template order. Place new rules near related selectors, and keep local hover, focus, disabled, and selected states nearby. Shared state rules can stay grouped when splitting them would obscure cascade order or duplicate declarations. Use one declaration per line and shallow nesting for stable associations, such as a palette option's `&.selected` modifier. Avoid unnecessary tag qualification and mirroring the DOM hierarchy. Preserve selector output, specificity, and cascade order where they affect rendering, including Angular encapsulation, projection, overlays, responsive rules, and CDK clones.

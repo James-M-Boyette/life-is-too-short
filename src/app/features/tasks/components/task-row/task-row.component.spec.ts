@@ -3,11 +3,28 @@ import { CdkDrag } from '@angular/cdk/drag-drop';
 import { TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { signal } from '@angular/core';
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { beforeEach, describe, it, expect, vi, afterEach } from 'vitest';
 import { CalendarClockService } from '@/shared/services/calendar-clock.service';
 import type { ProjectNode } from '@/features/projects/models/project.model';
 import type { Task } from '@/features/tasks/models/tasks.model';
 import { TaskRowComponent } from './task-row.component';
+
+beforeEach(() => {
+    vi.stubGlobal(
+        'matchMedia',
+        vi.fn().mockImplementation((query: string) => ({
+            matches: false,
+            media: query,
+            onchange: null,
+            addListener: vi.fn(),
+            removeListener: vi.fn(),
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+            dispatchEvent: vi.fn(),
+        })),
+    );
+});
+afterEach(() => vi.unstubAllGlobals());
 
 describe('TaskRowComponent schedule request', () => {
     it('opens scheduling through an event while displaying only stored dates', () => {
@@ -564,9 +581,9 @@ describe('TaskRowComponent More actions', () => {
         const deleteAction = Array.from(items).find(item => item.textContent?.includes('Delete task')) as HTMLElement;
         const destructive = deleteAction.closest('[role="menuitem"]') as HTMLElement;
         expect(destructive.closest('app-task-row')).toBeNull();
-        expect(destructive.style.getPropertyValue('--p-menu-item-color')).toBe('var(--color-status-danger)');
-        expect(destructive.style.getPropertyValue('--p-menu-item-icon-color')).toBe('var(--color-status-danger)');
-        expect(destructive.style.getPropertyValue('--p-menu-item-focus-background')).toBe('var(--color-status-danger-soft)');
+        expect(destructive.style.getPropertyValue('--p-tieredmenu-item-color')).toBe('var(--color-status-danger)');
+        expect(destructive.style.getPropertyValue('--p-tieredmenu-item-icon-color')).toBe('var(--color-status-danger)');
+        expect(destructive.style.getPropertyValue('--p-tieredmenu-item-focus-background')).toBe('var(--color-status-danger-soft)');
         document.querySelector('[role="menu"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', code: 'End', bubbles: true }));
         fixture.detectChanges();
         expect(destructive.classList.contains('p-focus')).toBe(true);
@@ -605,14 +622,19 @@ describe('TaskRowComponent More actions', () => {
         const { fixture, trigger } = await setup();
         fixture.componentRef.setInput('priorities', [
             {
+                id: 'priority-normal', user_id: 'user-1', name: 'Normal', sort_order: 20,
+                text_color: '#FFFFFF', background_color: '#176C84', icon_identifier: 'star',
+                is_default: true, archived_at: null, created_at: '', updated_at: '',
+            },
+            {
                 id: 'priority-high', user_id: 'user-1', name: 'High', sort_order: 10,
                 text_color: '#FFFFFF', background_color: '#AD3029', icon_identifier: 'flag',
                 is_default: false, archived_at: null, created_at: '', updated_at: '',
             },
             {
-                id: 'priority-normal', user_id: 'user-1', name: 'Normal', sort_order: 20,
-                text_color: '#FFFFFF', background_color: '#176C84', icon_identifier: null,
-                is_default: true, archived_at: null, created_at: '', updated_at: '',
+                id: 'priority-archived', user_id: 'user-1', name: 'Archived', sort_order: 30,
+                text_color: '#FFFFFF', background_color: '#777777', icon_identifier: 'star',
+                is_default: false, archived_at: '2026-12-01T00:00:00Z', created_at: '', updated_at: '',
             },
         ]);
         fixture.componentRef.setInput('task', {
@@ -627,12 +649,85 @@ describe('TaskRowComponent More actions', () => {
         fixture.detectChanges();
         await fixture.whenStable();
 
-        const normal = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"] a'))
-            .find((item) => item.textContent?.trim() === 'Normal');
+        const priorityRoot = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+            .find((item) => item.getAttribute('aria-label') === 'Priority')!;
+        expect(priorityRoot.querySelector('.p-tieredmenu-submenu-icon')).toBeTruthy();
+        priorityRoot.querySelector('a')!.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+
+        const submenu = Array.from(document.querySelectorAll<HTMLElement>('[role="menu"]')).find(
+            (menu) => menu.hasAttribute('aria-labelledby'),
+        )!;
+        const submenuItems = Array.from(
+            submenu.querySelectorAll<HTMLElement>(':scope > li[role="menuitem"]'),
+        );
+        expect(submenuItems.map((item) => item.getAttribute('aria-label'))).toEqual([
+            'High, selected',
+            'Normal',
+            'No priority',
+        ]);
+        expect(submenuItems[0].querySelector('.priority-menu-check')).toBeTruthy();
+        expect(submenuItems[0].querySelector('.priority-menu-swatch')?.getAttribute('style')).toContain(
+            'background-color: rgb(173, 48, 41)',
+        );
+        expect(submenuItems[0].querySelector('.priority-menu-swatch tabler-icon svg')).toBeTruthy();
+        expect(submenuItems[1].querySelector('.priority-menu-swatch tabler-icon svg')).toBeTruthy();
+        expect(submenuItems[1].querySelector('.priority-menu-swatch')?.getAttribute('style')).toContain(
+            'background-color: rgb(23, 108, 132)',
+        );
+        expect(submenu.querySelector('[role="separator"]')).toBeTruthy();
+        expect(submenuItems[2].getAttribute('aria-disabled')).toBeNull();
+
+        const normal = submenuItems[1].querySelector('a') as HTMLElement;
         expect(normal).toBeTruthy();
         normal!.click();
         fixture.detectChanges();
         expect(changed).toHaveBeenCalledExactlyOnceWith({ taskId: 'menu-task', priorityId: 'priority-normal' });
+        expect(document.activeElement).toBe(trigger);
+    });
+
+    it('opens the Priority submenu from the keyboard and restores focus on Escape', async () => {
+        const { fixture, trigger } = await setup();
+        fixture.componentRef.setInput('priorities', [
+            {
+                id: 'priority-high',
+                user_id: 'user-1',
+                name: 'High',
+                sort_order: 10,
+                text_color: '#FFFFFF',
+                background_color: '#AD3029',
+                icon_identifier: 'flag',
+                is_default: false,
+                archived_at: null,
+                created_at: '',
+                updated_at: '',
+            },
+        ]);
+        fixture.detectChanges();
+        trigger.focus();
+        trigger.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', bubbles: true }),
+        );
+        fixture.detectChanges();
+        await fixture.whenStable();
+
+        const rootMenu = document.querySelector('[role="menu"]') as HTMLElement;
+        rootMenu.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', bubbles: true }),
+        );
+        rootMenu.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', bubbles: true }),
+        );
+        fixture.detectChanges();
+        await fixture.whenStable();
+        expect(document.querySelectorAll('[role="menu"]')).toHaveLength(2);
+
+        rootMenu.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }),
+        );
+        await vi.waitFor(() => expect(trigger.getAttribute('aria-expanded')).toBe('false'));
+        expect(document.activeElement).toBe(trigger);
     });
 
     it('offers Repeat only for an incomplete ordinary task when recurrence is enabled', async () => {
@@ -674,9 +769,6 @@ describe('TaskRowComponent More actions', () => {
         expect(fixture.nativeElement.querySelector('.recurring-indicator')?.getAttribute('aria-label')).toBe(
             'Recurring task: Read a book',
         );
-        trigger.click();
-        fixture.detectChanges();
-        await fixture.whenStable();
         expect(document.querySelector('[role="menu"]')?.textContent).not.toContain('Repeat…');
         expect(document.querySelector('[role="menu"]')?.textContent).not.toContain('Delete task');
     });

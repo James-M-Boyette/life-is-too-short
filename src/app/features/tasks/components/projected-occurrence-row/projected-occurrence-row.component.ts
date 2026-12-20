@@ -2,6 +2,7 @@ import { CommonModule } from '@angular/common';
 import { Component, computed, ElementRef, input, output, viewChild } from '@angular/core';
 import {
     IconCalendarClock,
+    IconChevronRight,
     IconDots,
     IconFolder,
     IconPencil,
@@ -13,7 +14,7 @@ import {
 } from '@tabler/icons-angular';
 import type { MenuItem } from 'primeng/api';
 import { ButtonModule } from 'primeng/button';
-import { Menu, MenuModule } from 'primeng/menu';
+import { TieredMenu, TieredMenuModule } from 'primeng/tieredmenu';
 import { TooltipModule } from 'primeng/tooltip';
 
 import type {
@@ -26,7 +27,7 @@ import type { ProjectedOccurrence } from '@/features/tasks/recurrence/recurrence
 @Component({
     selector: 'app-projected-occurrence-row',
     standalone: true,
-    imports: [CommonModule, ButtonModule, MenuModule, TablerIconComponent, TooltipModule],
+    imports: [CommonModule, ButtonModule, TieredMenuModule, TablerIconComponent, TooltipModule],
     templateUrl: './projected-occurrence-row.component.html',
     styleUrl: './projected-occurrence-row.component.scss',
 })
@@ -39,17 +40,21 @@ export class ProjectedOccurrenceRowComponent {
     readonly actionRequested = output<ProjectedOccurrenceActionRequest>();
     readonly seriesActionRequested = output<ProjectedSeriesActionRequest>();
 
-    protected readonly actionsMenu = viewChild<Menu>('actionsMenuRef');
+    protected readonly actionsMenu = viewChild<TieredMenu>('actionsMenuRef');
     private readonly menuButton = viewChild<ElementRef<HTMLButtonElement>>('menuButton');
     private restoreMenuFocus = true;
 
     protected readonly icons = {
         calendarClock: IconCalendarClock,
+        chevronRight: IconChevronRight,
         dots: IconDots,
         repeat: IconRepeat,
     };
     protected readonly priority = computed(
         () => this.priorities().find((item) => item.id === this.projection().priorityId) ?? null,
+    );
+    protected readonly actionMenuId = computed(
+        () => `projected-actions-${encodeURIComponent(this.projection().slotKey)}`,
     );
     protected readonly menuItems = computed<MenuItem[]>(() => {
         const blocked = this.disabled();
