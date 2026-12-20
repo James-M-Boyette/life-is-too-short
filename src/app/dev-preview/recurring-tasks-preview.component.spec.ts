@@ -1,5 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
+import { afterEach, vi } from 'vitest';
 
 import { RecurringTasksPreviewComponent } from './recurring-tasks-preview.component';
 
@@ -7,6 +8,19 @@ describe('RecurringTasksPreviewComponent', () => {
     let fixture: ComponentFixture<RecurringTasksPreviewComponent>;
 
     beforeEach(async () => {
+        vi.stubGlobal(
+            'matchMedia',
+            vi.fn().mockImplementation((query: string) => ({
+                matches: false,
+                media: query,
+                onchange: null,
+                addListener: vi.fn(),
+                removeListener: vi.fn(),
+                addEventListener: vi.fn(),
+                removeEventListener: vi.fn(),
+                dispatchEvent: vi.fn(),
+            })),
+        );
         await TestBed.configureTestingModule({
             imports: [RecurringTasksPreviewComponent],
             providers: [provideRouter([])],
@@ -14,6 +28,8 @@ describe('RecurringTasksPreviewComponent', () => {
         fixture = TestBed.createComponent(RecurringTasksPreviewComponent);
         fixture.detectChanges();
     });
+
+    afterEach(() => vi.unstubAllGlobals());
 
     async function chooseProjectedMenuAction(label: string): Promise<void> {
         (fixture.nativeElement.querySelector('.projected-row .more-actions-btn') as HTMLButtonElement).click();
@@ -59,6 +75,54 @@ describe('RecurringTasksPreviewComponent', () => {
             'Local conversion preview complete',
         );
         expect(fixture.nativeElement.textContent).toContain('Saved preview rule');
+    });
+
+    it('shows synthetic assigned priorities and carries the converted template to projections', () => {
+        const initialIndicators = fixture.nativeElement.querySelectorAll('.priority-indicator');
+        expect(
+            Array.from(initialIndicators, (indicator: HTMLElement) => indicator.textContent.trim()),
+        ).toEqual(['High', 'Normal']);
+
+        fixture.componentInstance['completeLocalConversion']({
+            mode: 'fixed',
+            frequency: 'week',
+            interval: 1,
+            weekdays: [2],
+            anchorDate: '2026-12-08',
+            endDate: null,
+            dateField: 'planned_date',
+            timeZone: 'UTC',
+            unfinishedPolicy: 'replace',
+        });
+        fixture.detectChanges();
+
+        const projected = fixture.nativeElement.querySelector(
+            '.projected-row .priority-indicator',
+        ) as HTMLElement;
+        expect(projected.textContent.trim()).toBe('High');
+        expect(projected.style.color).toBe('rgb(255, 255, 255)');
+        expect(projected.style.backgroundColor).toBe('rgb(173, 48, 41)');
+    });
+
+    it('changes synthetic priority through the nested menu without persistence', async () => {
+        const trigger = fixture.nativeElement.querySelector('.more-actions-btn') as HTMLButtonElement;
+        trigger.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+
+        const priority = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+            .find((item) => item.getAttribute('aria-label') === 'Priority')!;
+        priority.querySelector('a')!.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+
+        const normal = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+            .find((item) => item.getAttribute('aria-label') === 'Normal')!;
+        normal.querySelector('a')!.click();
+        fixture.detectChanges();
+
+        const indicator = fixture.nativeElement.querySelector('.priority-indicator') as HTMLElement;
+        expect(indicator.textContent.trim()).toBe('Normal');
     });
 
     it('previews Skip, Pause, Resume and End through the real task menu with local confirmations', async () => {

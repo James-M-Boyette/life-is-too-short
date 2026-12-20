@@ -103,6 +103,16 @@
     font-size: 0.75rem;
 }
 
+.priority-indicator {
+    display: inline-flex;
+    align-items: center;
+    min-height: 1.25rem;
+    padding: 0 var(--space-2);
+    border-radius: var(--radius-sm);
+    font-size: 0.75rem;
+    line-height: 1.25rem;
+}
+
 .projected-row__actions {
     display: flex;
     flex: none;

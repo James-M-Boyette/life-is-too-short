@@ -82,24 +82,62 @@
                 [icon]="icons.dots"
                 [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
         </button>
-        <p-menu
+        <p-tieredmenu
             #actionsMenu
             [id]="'task-actions-' + task().id"
             [model]="menuItems()"
             [popup]="true"
+            [autoDisplay]="true"
             appendTo="body"
-            [ariaLabel]="'Actions for ' + task().title">
-            <ng-template #item let-item>
-                <a class="p-menu-item-link" tabindex="-1">
-                    <tabler-icon
-                        class="p-menu-item-icon"
-                        [icon]="item.tablerIcon"
-                        [size]="18"
-                        [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
-                    <span class="p-menu-item-label">{{ item.label }}</span>
+            [ariaLabel]="'Actions for ' + task().title"
+            (onShow)="onActionsMenuShow()"
+            (onHide)="onActionsMenuHide()">
+            <ng-template #item let-item let-hasSubmenu="hasSubmenu">
+                <a class="p-tieredmenu-item-link" tabindex="-1">
+                    @if (item.priorityBackgroundColor; as backgroundColor) {
+                        <span
+                            class="priority-menu-swatch"
+                            aria-hidden="true"
+                            [style.color]="item.priorityTextColor"
+                            [style.backgroundColor]="backgroundColor">
+                            @if (item.priorityIcon; as priorityIcon) {
+                                <tabler-icon
+                                    [icon]="priorityIcon"
+                                    [size]="16"
+                                    [svgAttributes]="{
+                                        'aria-hidden': 'true',
+                                        focusable: 'false',
+                                    }" />
+                            } @else {
+                                <span class="priority-menu-dot"></span>
+                            }
+                        </span>
+                    } @else if (item.tablerIcon; as icon) {
+                        <tabler-icon
+                            class="p-tieredmenu-item-icon"
+                            [icon]="icon"
+                            [size]="18"
+                            [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+                    }
+                    <span class="p-tieredmenu-item-label">{{
+                        item.displayLabel ?? item.label
+                    }}</span>
+                    @if (item.selected) {
+                        <tabler-icon
+                            class="priority-menu-check"
+                            [icon]="icons.check"
+                            [size]="16"
+                            [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+                    } @else if (hasSubmenu) {
+                        <tabler-icon
+                            class="p-tieredmenu-submenu-icon"
+                            [icon]="icons.chevronRight"
+                            [size]="16"
+                            [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+                    }
                 </a>
             </ng-template>
-        </p-menu>
+        </p-tieredmenu>
     </ng-template>
     <ng-template #metadata>
         <div class="meta">
@@ -148,6 +186,16 @@
                 </span>
             }
             <div class="task-date-tags">
+                @if (priority(); as priority) {
+                    <span
+                        class="priority-indicator"
+                        role="img"
+                        [attr.aria-label]="'Priority: ' + priority.name"
+                        [style.color]="priority.text_color"
+                        [style.backgroundColor]="priority.background_color">
+                        {{ priority.name }}
+                    </span>
+                }
                 @if (recurring()) {
                     <span
                         class="recurring-indicator"

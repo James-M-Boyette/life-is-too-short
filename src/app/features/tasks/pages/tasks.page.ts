@@ -146,6 +146,7 @@ export class TasksPage {
     protected readonly materializedTaskAction = signal<MaterializedTaskAction | null>(null);
     private readonly materializedActionFallbackTaskId = signal<string | null>(null);
     private readonly materializingProjection = signal(false);
+    protected readonly prioritySortEnabled = signal(false);
     private projectionActionAttempt = 0;
     protected readonly hasPendingSeriesOperation = (seriesId: string) =>
         this.tasksStore.pendingRecurringSeriesOperation(seriesId) !== null;
@@ -853,6 +854,17 @@ export class TasksPage {
                 this.tasksStore.error() ??
                     'Could not refresh tasks. Check your connection and try again.',
             );
+        }
+    }
+
+    protected async changeTaskPriority(change: {
+        taskId: string;
+        priorityId: string | null;
+    }): Promise<void> {
+        try {
+            await this.tasksStore.setTaskPriority(change.taskId, change.priorityId);
+        } catch {
+            // TasksStore owns the user-facing mutation error and rollback.
         }
     }
 

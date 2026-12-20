@@ -7,6 +7,8 @@ import type { TaskContent } from '../models/task-content.model';
 import type { TaskPlanningPlacement } from '@/features/tasks/models/task-schedule-drop.model';
 import type { TaskDateField } from '@/features/tasks/models/task-schedule.model';
 import type { Task } from '@/features/tasks/models/tasks.model';
+import type { TaskPriority } from '@/features/tasks/models/task-priority.model';
+import { readTaskPriorities } from './task-priority.queries';
 import type {
     RecurringSeriesDraftBaseline,
     RecurringTaskRecovery,
@@ -130,6 +132,10 @@ interface RecurrenceSlotIdentity {
 @Injectable({ providedIn: 'root' })
 export class TasksStore {
     readonly tasks = signal<Task[]>([]); // What Tasks are currently available?
+    readonly priorities = signal<TaskPriority[]>([]);
+    readonly prioritiesAvailable = signal(false);
+    readonly prioritiesLoading = signal(false);
+    readonly prioritiesError = signal<string | null>(null);
     private readonly recurrenceServerSnapshotState = signal<RecurrenceAwareWorkingSet | null>(null);
     /** Immutable server response; `tasks` may additionally contain newer local optimistic overlays. */
     readonly recurrenceServerSnapshot = this.recurrenceServerSnapshotState.asReadonly();
@@ -188,6 +194,7 @@ export class TasksStore {
     private wakeSync: (() => void) | null = null;
     private syncConnectionFailed = false;
     private backgroundAbort: AbortController | null = null;
+    private prioritiesAbort: AbortController | null = null;
 
     private channel: RealtimeChannel | null = null;
 
@@ -318,6 +325,8 @@ export class TasksStore {
 
             // Invalidate requests started under the previous session.
             this.sessionGeneration++;
+            this.prioritiesAbort?.abort();
+            this.prioritiesAbort = null;
             this.recurringManagementCursorState.set(null);
             this.recurringOperations.resetForSession(this.sessionGeneration);
 
@@ -342,6 +351,10 @@ export class TasksStore {
 
             // Clear account-owned rows on logout and direct account switches.
             this.tasks.set([]);
+            this.priorities.set([]);
+            this.prioritiesAvailable.set(false);
+            this.prioritiesLoading.set(!!userId);
+            this.prioritiesError.set(null);
             this.recurrenceServerSnapshotState.set(null);
             this.recurrenceProjectionReferenceInstantState.set(null);
             this.recurrenceProjectionStatusState.set(
@@ -354,6 +367,7 @@ export class TasksStore {
             this.latestPublishedSnapshot = null;
             // If no user, mark realtime as disconnected
             if (!userId) {
+                this.prioritiesLoading.set(false);
                 this.realtimeConnected.set(false);
                 return;
             }
@@ -368,6 +382,7 @@ export class TasksStore {
                 onCleanup(cleanup);
                 // Prompt initial UI load; the joined channel still requires catch-up.
                 void this.refreshTasks().catch(() => undefined);
+                void this.loadTaskPriorities(userId, this.sessionGeneration);
                 return;
             }
 
@@ -375,6 +390,7 @@ export class TasksStore {
             void this.refreshTasks().catch(() => {
                 // refreshTasks() has already recorded the error in this.error.
             });
+            void this.loadTaskPriorities(userId, this.sessionGeneration);
 
             // Start realtime subscription scoped to this user
             // Capture the session that owns this subscription.
@@ -419,6 +435,41 @@ export class TasksStore {
             void this.supabase.removeChannel(this.channel).catch(() => undefined);
             this.channel = null;
         }
+    }
+
+    private async loadTaskPriorities(ownerId: string, generation: number): Promise<void> {
+        const controller = new AbortController();
+        this.prioritiesAbort = controller;
+        this.prioritiesLoading.set(true);
+        try {
+            const items = await readTaskPriorities(this.supabase, ownerId, controller.signal);
+            if (!this.isCurrentSession(ownerId, generation)) return;
+            this.priorities.set([...items]);
+            this.prioritiesAvailable.set(true);
+            this.prioritiesError.set(null);
+        } catch (error: unknown) {
+            if (!this.isCurrentSession(ownerId, generation) || controller.signal.aborted) return;
+            // An uninstalled additive schema is a supported task-only state.
+            if (
+                error instanceof Error &&
+                !error.message.includes('not available until migration')
+            ) {
+                this.prioritiesError.set('Task priorities could not be loaded.');
+            }
+            this.priorities.set([]);
+            this.prioritiesAvailable.set(false);
+        } finally {
+            if (this.isCurrentSession(ownerId, generation)) this.prioritiesLoading.set(false);
+        }
+    }
+
+    async retryTaskPriorities(): Promise<void> {
+        const ownerId = this.auth.userId();
+        if (!ownerId || this.prioritiesLoading()) return;
+        const generation = this.sessionGeneration;
+        this.prioritiesError.set(null);
+        this.prioritiesLoading.set(true);
+        await this.loadTaskPriorities(ownerId, generation);
     }
 
     private startInvalidationSync(userId: string): () => void {
@@ -896,6 +947,8 @@ export class TasksStore {
         const projectPosition = getFirstTaskPosition(projectTasks, 'project_position');
 
         const plannedDate = input.plannedDate ?? null;
+        const defaultPriorityId =
+            this.priorities().find((priority) => priority.is_default)?.id ?? null;
 
         const destinationTask = {
             planned_date: plannedDate,
@@ -939,6 +992,7 @@ export class TasksStore {
             planned_position: plannedPosition,
 
             status: 'todo',
+            priority_id: defaultPriorityId,
 
             created_at: new Date().toISOString(),
             updated_at: new Date().toISOString(),
@@ -1012,6 +1066,58 @@ export class TasksStore {
             finishCreation();
             if (isCurrentSession()) this.wakeSync?.();
         }
+    }
+
+    async setTaskPriority(taskId: string, priorityId: string | null): Promise<void> {
+        if (!this.prioritiesAvailable()) throw new Error('Task priorities are not available.');
+        if (
+            priorityId !== null &&
+            !this.priorities().some(
+                (priority) => priority.id === priorityId && !priority.archived_at,
+            )
+        ) {
+            throw new Error('Choose an available task priority.');
+        }
+        await this.runMutation(taskId, async (isCurrentSession) => {
+            const task = this.tasks().find((current) => current.id === taskId);
+            if (!task) throw new Error('Task no longer exists');
+            if (task.user_id !== this.auth.userId()) throw new Error('Task ownership changed');
+            const previousPriorityId = task.priority_id ?? null;
+            if (previousPriorityId === priorityId) return;
+            this.tasks.update((tasks) =>
+                tasks.map((current) =>
+                    current.id === taskId ? { ...current, priority_id: priorityId } : current,
+                ),
+            );
+            try {
+                const { data, error } = await this.supabase
+                    .from('tasks')
+                    .update({ priority_id: priorityId })
+                    .eq('id', task.id)
+                    .eq('user_id', task.user_id)
+                    .select('*')
+                    .single();
+                if (error) throw error;
+                if (!isCurrentSession()) return;
+                if (data.id !== task.id || data.user_id !== task.user_id)
+                    throw new Error('Updated task identity does not match the request');
+                this.tasks.update((tasks) =>
+                    tasks.map((current) =>
+                        current.id === taskId ? ({ ...current, ...data } as Task) : current,
+                    ),
+                );
+            } catch (error) {
+                if (isCurrentSession())
+                    this.tasks.update((tasks) =>
+                        tasks.map((current) =>
+                            current.id === taskId
+                                ? { ...current, priority_id: previousPriorityId }
+                                : current,
+                        ),
+                    );
+                throw error;
+            }
+        });
     }
 
     async updateContent(task: Task, content: TaskContent): Promise<void> {

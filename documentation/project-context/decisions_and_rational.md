@@ -1,5 +1,13 @@
 # Settled Decisions and Reasoning — Life Is Too Short
 
+## Task priorities Phase 1: neutral No priority and recurrence inheritance
+
+**Status:** Implemented on the unmerged `codex/task-priorities` branch for independent review; not applied to hosted Supabase.
+
+**Decision:** The initial owner-provisioned catalog contains High, Normal, and Low, with Normal the default only for newly inserted ordinary tasks. Existing tasks and recurring series remain unassigned. No priority is `NULL`, distinct from explicit Normal. Priority sorting is opt-in, remains within existing date/list groups, and treats No priority at Normal rank; stable existing order breaks ties. Conversion snapshots the task priority into the series template, generated occurrences inherit that value (including `NULL`), and changing a linked occurrence records an occurrence-local override without mutating its series template.
+
+**Rationale:** This delivers a small useful classification without coupling priorities to dates, completion, or manual ordering. Server-side constraints, owner-scoped reads, and task insert/update triggers keep ownership, defaults, and recurrence inheritance authoritative. Catalog customization and series-wide edits remain out of scope.
+
 *Last reviewed: December 2, 2026 against main `5beb574`*
 
 These decisions represent agreed architectural and product directions. They do not necessarily indicate that implementation is complete.

@@ -41,7 +41,7 @@ function Complete-TestDump([string]$Mode, [string]$Data = '') {
     $tables = @(
         'public.projects', 'public.tasks', 'project_hierarchy_private.account_guards'
     )
-    if ($Mode -ceq 'recurrence-installed') {
+    if ($Mode -ceq 'recurrence-installed' -or $Mode -ceq 'priority-installed') {
         $tables += @(
             'public.recurring_series', 'public.recurring_rule_versions',
             'recurrence_private.action_receipts', 'recurrence_private.completion_restart_origins',
@@ -49,6 +49,7 @@ function Complete-TestDump([string]$Mode, [string]$Data = '') {
             'recurrence_private.reconciliation_turns'
         )
     }
+    if ($Mode -ceq 'priority-installed') { $tables += 'public.task_priorities' }
 
     $lines = @(
         '-- PostgreSQL database dump',
@@ -86,8 +87,8 @@ function Invoke-ExpectedDumpCheck([string]$Name, [string]$Mode, [string]$Dump, [
 
 function New-MigrationListOutput([string]$Mode) {
     $migrationManifest = Get-ApprovedMigrationManifest
-    $localNames = @($migrationManifest.approved | ForEach-Object { $_.name }) + @($migrationManifest.excluded | ForEach-Object { $_.name })
-    $installedNames = if ($Mode -ceq 'pre-recurrence') { @($migrationManifest.pre) } else { @($migrationManifest.pre + $migrationManifest.recurrence) }
+    $localNames = @($migrationManifest.approved | ForEach-Object { $_.name }) + @($migrationManifest.priorityMigrations | ForEach-Object { $_.name }) + @($migrationManifest.excluded | ForEach-Object { $_.name })
+    $installedNames = if ($Mode -ceq 'pre-recurrence') { @($migrationManifest.pre) } elseif ($Mode -ceq 'priority-installed') { @($migrationManifest.pre + $migrationManifest.recurrence + @($migrationManifest.priorityMigrations | ForEach-Object { $_.name })) } else { @($migrationManifest.pre + $migrationManifest.recurrence) }
     $installedIds = @($installedNames | ForEach-Object { $_.Substring(0, 14) })
     $lines = @(
         'LOCAL           |     REMOTE      | TIME (UTC)',
@@ -107,8 +108,8 @@ function New-MigrationListOutput([string]$Mode) {
 
 function New-BacktickMigrationListOutput([string]$Mode, [bool]$InstallDeferredMigration = $false) {
     $migrationManifest = Get-ApprovedMigrationManifest
-    $localNames = @($migrationManifest.approved | ForEach-Object { $_.name }) + @($migrationManifest.excluded | ForEach-Object { $_.name })
-    $installedNames = if ($Mode -ceq 'pre-recurrence') { @($migrationManifest.pre) } else { @($migrationManifest.pre + $migrationManifest.recurrence) }
+    $localNames = @($migrationManifest.approved | ForEach-Object { $_.name }) + @($migrationManifest.priorityMigrations | ForEach-Object { $_.name }) + @($migrationManifest.excluded | ForEach-Object { $_.name })
+    $installedNames = if ($Mode -ceq 'pre-recurrence') { @($migrationManifest.pre) } elseif ($Mode -ceq 'priority-installed') { @($migrationManifest.pre + $migrationManifest.recurrence + @($migrationManifest.priorityMigrations | ForEach-Object { $_.name })) } else { @($migrationManifest.pre + $migrationManifest.recurrence) }
     $installedIds = @($installedNames | ForEach-Object { $_.Substring(0, 14) })
     if ($InstallDeferredMigration) {
         $installedIds += @($migrationManifest.excluded | ForEach-Object { $_.name.Substring(0, 14) })
@@ -183,9 +184,9 @@ $ownerSuppliedMigrationList = @'
    `20261208000000` | ` `              | `2026-12-08 00:00:00`
 '@
 
-# Historical owner output predates the newly approved conversion-stop migration.
-# Add the new local ID for synthetic current-manifest tests; this is not owner evidence.
-$currentSyntheticMigrationList = $ownerSuppliedMigrationList.TrimEnd() + "`n   ``20261216000000`` | `` `` | ``2026-12-16 00:00:00``"
+# Historical owner output predates the conversion-stop and task-priority migrations.
+# Add both IDs only for synthetic current-manifest tests; this is not owner evidence.
+$currentSyntheticMigrationList = $ownerSuppliedMigrationList.TrimEnd() + "`n   ``20261216000000`` | `` `` | ``2026-12-16 00:00:00```n   ``20261217000000`` | `` `` | ``2026-12-17 00:00:00``"
 
 $syntheticMissingWorkingSetMigrationList = [regex]::Replace(
     $currentSyntheticMigrationList,
@@ -311,17 +312,22 @@ try {
     $script:checks += 1
     Write-Host 'PASS: stdout remains parseable for CLI versions and migration lists'
 
-    [void](Assert-MigrationBaselineFailureContains 'rejects historical owner output missing the newly approved local migration' $ownerSuppliedMigrationList 'pre-recurrence' 'Local CLI migration rows differ from the exact reviewed source manifest.')
+    [void](Assert-MigrationBaselineFailureContains 'rejects historical owner output that predates two later local migrations' $ownerSuppliedMigrationList 'pre-recurrence' 'Local CLI migration rows differ from the exact reviewed source manifest.')
     $currentBaseline = Assert-MigrationBaselineCheck 'accepts a synthetic current table based on owner output plus the new local migration' $currentSyntheticMigrationList 'pre-recurrence' $true
-    Assert-That ($currentBaseline.localMigrationIds.Count -eq 23 -and $currentBaseline.installedMigrationNames.Count -eq 8 -and $currentBaseline.pendingApprovedMigrationNames.Count -eq 14 -and $currentBaseline.excludedMigrationNames.Count -eq 1) 'Synthetic current table did not establish the exact 23/8/14/1 inventory.'
+    Assert-That ($currentBaseline.localMigrationIds.Count -eq 24 -and $currentBaseline.installedMigrationNames.Count -eq 8 -and $currentBaseline.pendingApprovedMigrationNames.Count -eq 14 -and $currentBaseline.excludedMigrationNames.Count -eq 1) 'Synthetic current table did not establish the exact 24-local / 8-installed / 14-pending-recurrence / 1-deferred inventory.'
     $script:checks += 1
-    Write-Host 'PASS: synthetic current table establishes 23 local / 8 installed / 14 pending / 1 deferred'
+    Write-Host 'PASS: synthetic current table establishes 24 local / 8 installed / 14 pending recurrence / 1 deferred'
 
     $recurrenceList = New-BacktickMigrationListOutput 'recurrence-installed'
     $recurrenceBaseline = Assert-MigrationBaselineCheck 'accepts complete recurrence installation with wrapped cells' $recurrenceList 'recurrence-installed' $true
     Assert-That ($recurrenceBaseline.installedMigrationNames.Count -eq 22 -and $recurrenceBaseline.pendingApprovedMigrationNames.Count -eq 0 -and $recurrenceBaseline.excludedMigrationNames.Count -eq 1) 'Recurrence baseline did not retain exact installed/pending/deferred state.'
     $script:checks += 1
     Write-Host 'PASS: recurrence-installed baseline preserves deferred Broadcast exclusion'
+
+    $priorityBaseline = Assert-MigrationBaselineCheck 'accepts the separate task-priority installation mode' (New-BacktickMigrationListOutput 'priority-installed') 'priority-installed' $true
+    Assert-That ($priorityBaseline.installedMigrationNames.Count -eq 23 -and $priorityBaseline.pendingApprovedMigrationNames.Count -eq 0 -and $priorityBaseline.pendingTaskPriorityMigrationNames.Count -eq 0) 'Task-priority baseline did not establish 23 installed migrations.'
+    [void](Invoke-ExpectedDumpCheck 'priority-installed-complete' 'priority-installed' (Complete-TestDump 'priority-installed') $true)
+    [void](Invoke-ExpectedDumpCheck 'priority-installed-missing-priority-table' 'priority-installed' (Complete-TestDump 'recurrence-installed') $false)
 
     $remoteOnlyUnexpected = $recurrenceList + "`n   `` `` | ``99999999999999`` | ``2026-12-10 12:00:00``"
     [void](Assert-MigrationBaselineCheck 'rejects a remote-only unexpected migration' $remoteOnlyUnexpected 'recurrence-installed' $false)
@@ -349,7 +355,7 @@ try {
     [System.IO.File]::WriteAllText($currentTablePath, $currentSyntheticMigrationList, [System.Text.UTF8Encoding]::new($false))
     $capturedCurrentTable = Invoke-BackupCli -Arguments @('/d', '/c', "type `"$currentTablePath`"") -Executable $nativeExecutable
     $capturedCurrentBaseline = Assert-MigrationBaselineCheck 'parses the synthetic current table through the native process boundary' $capturedCurrentTable 'pre-recurrence' $true
-    Assert-That ($capturedCurrentBaseline.localMigrationIds.Count -eq 23 -and $capturedCurrentBaseline.installedMigrationNames.Count -eq 8 -and $capturedCurrentBaseline.pendingApprovedMigrationNames.Count -eq 14 -and $capturedCurrentBaseline.excludedMigrationNames.Count -eq 1) 'Native process changed the synthetic current 23/8/14/1 baseline.'
+    Assert-That ($capturedCurrentBaseline.localMigrationIds.Count -eq 24 -and $capturedCurrentBaseline.installedMigrationNames.Count -eq 8 -and $capturedCurrentBaseline.pendingApprovedMigrationNames.Count -eq 14 -and $capturedCurrentBaseline.excludedMigrationNames.Count -eq 1) 'Native process changed the synthetic current 24/8/14/1 baseline.'
     $script:checks += 1
     Write-Host 'PASS: actual cmd.exe stdout parses the synthetic current migration table'
 
@@ -404,7 +410,7 @@ try {
             }
             $fileIndex = [Array]::IndexOf($Arguments, '--file')
             $dumpPath = $Arguments[$fileIndex + 1]
-            $dumpMode = if ($script:fakeMode -ceq 'pre-recurrence' -or $script:fakeDumpBehavior -ceq 'missing-recurrence') { 'pre-recurrence' } else { 'recurrence-installed' }
+    $dumpMode = if ($script:fakeDumpBehavior -ceq 'missing-recurrence') { 'pre-recurrence' } else { $script:fakeMode }
             $dumpText = Complete-TestDump $dumpMode
             if ($script:fakeDumpBehavior -ceq 'unterminated-copy') {
                 $dumpText = $dumpText.Replace("\.`n-- PostgreSQL database dump complete", "-- PostgreSQL database dump complete")
@@ -491,6 +497,17 @@ try {
     Assert-That ($preManifest.source.targetMigrationBaseline.pendingApprovedMigrationNames.Count -eq 14) 'Pending recurrence migrations are missing from the pre-recurrence manifest.'
     $script:checks += 1
     Write-Host 'PASS: predecessor-only expected mode records eight installed and fourteen pending migrations'
+
+    Reset-FakeCli 'priority-installed'
+    $priorityOutputRoot = Join-Path $temporaryRoot 'priority-backups'
+    Invoke-BackupTest 'priority-installed' $priorityOutputRoot
+    $priorityBackup = Get-ChildItem -LiteralPath $priorityOutputRoot -Directory | Select-Object -First 1
+    $priorityManifest = Get-Content -LiteralPath (Join-Path $priorityBackup.FullName 'backup-manifest.json') -Raw | ConvertFrom-Json
+    Assert-That ($priorityManifest.schemaCoverage.expectedMode -ceq 'priority-installed' -and $priorityManifest.schemaCoverage.observedTables -contains 'public.task_priorities' -and $priorityManifest.source.targetMigrationBaseline.installedMigrationNames.Count -eq 23) 'Priority-installed backup did not include its durable catalog and exact migration mode.'
+    $priorityDumpCall = $script:fakeCallRecords | Where-Object { ($_.arguments -join ' ') -match 'supabase db dump' } | Select-Object -First 1
+    Assert-That (($priorityDumpCall.arguments -contains 'recurrence_private.conversion_controls') -and ($priorityDumpCall.arguments -contains '--exclude')) 'Priority backup must continue excluding operational conversion state.'
+    $script:checks += 1
+    Write-Host 'PASS: priority-installed backup coverage and operational-state exclusion'
 
     Reset-FakeCli
     $script:fakeCliVersion = '9.9.9'

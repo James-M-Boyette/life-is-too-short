@@ -9,7 +9,7 @@ param(
     [Parameter(Mandatory = $true, ParameterSetName = 'Export')]
     [Parameter(Mandatory = $true, ParameterSetName = 'Validate')]
     [Parameter(Mandatory = $true, ParameterSetName = 'Verify')]
-    [ValidateSet('pre-recurrence', 'recurrence-installed')]
+    [ValidateSet('pre-recurrence', 'recurrence-installed', 'priority-installed')]
     [string]$ExpectedSchemaMode,
 
     [Parameter(Mandatory = $true, ParameterSetName = 'Validate')]
@@ -46,6 +46,10 @@ function Get-ExpectedTables([string]$Mode) {
         return $base
     }
 
+    if ($Mode -ceq 'priority-installed') {
+        return @($base + $recurrence + 'public.task_priorities')
+    }
+
     return @($base + $recurrence)
 }
 
@@ -75,8 +79,9 @@ function Get-ApprovedMigrationManifest {
     $approved = @($manifest.approvedMigrationFiles)
     $pre = @($manifest.preRecurrenceMigrationNames)
     $recurrence = @($manifest.recurrenceMigrationNames)
+    $priorityMigrations = @($manifest.taskPriorityMigrationFiles)
     $excluded = @($manifest.excludedMigrationFiles)
-    if ($pre.Count -ne 8 -or $recurrence.Count -ne 14 -or $approved.Count -ne 22 -or $excluded.Count -ne 1) {
+    if ($pre.Count -ne 8 -or $recurrence.Count -ne 14 -or $approved.Count -ne 22 -or $priorityMigrations.Count -ne 1 -or $excluded.Count -ne 1) {
         throw 'The explicit migration manifest does not match the reviewed 8 + 14 migration baseline.'
     }
     if ($excluded[0].name -cne '20261109060000_add_private_task_broadcast.sql') {
@@ -99,12 +104,12 @@ function Get-ApprovedMigrationManifest {
 
     $migrationDirectory = Join-Path $script:BackupRootPath 'supabase\migrations'
     $diskFiles = @(Get-ChildItem -LiteralPath $migrationDirectory -Filter '*.sql' -File | Sort-Object Name)
-    $manifestNames = @($approved | ForEach-Object { $_.name }) + @($excluded | ForEach-Object { $_.name })
+    $manifestNames = @($approved | ForEach-Object { $_.name }) + @($priorityMigrations | ForEach-Object { $_.name }) + @($excluded | ForEach-Object { $_.name })
     if (($diskFiles.Name -join "`n") -cne (@($manifestNames | Sort-Object) -join "`n")) {
         throw 'The migration directory contains added or missing files outside the exact reviewed manifest.'
     }
 
-    foreach ($entry in @($approved + $excluded)) {
+    foreach ($entry in @($approved + $priorityMigrations + $excluded)) {
         $path = Join-Path $migrationDirectory $entry.name
         $actualHash = Get-CanonicalFileSha256 $path
         if ($actualHash -cne [string]$entry.sha256) {
@@ -126,6 +131,7 @@ function Get-ApprovedMigrationManifest {
         approved = $approved
         pre = $pre
         recurrence = $recurrence
+        priorityMigrations = $priorityMigrations
         excluded = $excluded
         sha256 = $manifestHash
     }
@@ -162,6 +168,7 @@ function Get-SourceProvenance($MigrationManifest) {
         relevantWorkingTreeDifferences = @()
         migrationManifestSha256 = $MigrationManifest.sha256
         availableApprovedMigrations = @($MigrationManifest.approved)
+        availableTaskPriorityMigrations = @($MigrationManifest.priorityMigrations)
         excludedMigrations = @($MigrationManifest.excluded)
         packageManager = 'pnpm@9.15.9'
         lockedSupabaseCliPackage = '^2.120.0'
@@ -271,24 +278,27 @@ function Get-MigrationBaseline([string]$Output, $MigrationManifest, [string]$Mod
     }
 
     $localIds = @($localIds | Sort-Object)
-    $expectedLocal = @($MigrationManifest.approved + $MigrationManifest.excluded | ForEach-Object { $_.name.Substring(0, 14) } | Sort-Object -Unique)
+    $expectedLocal = @($MigrationManifest.approved + $MigrationManifest.priorityMigrations + $MigrationManifest.excluded | ForEach-Object { $_.name.Substring(0, 14) } | Sort-Object -Unique)
     if (($localIds -join ',') -cne ($expectedLocal -join ',')) {
         throw 'Local CLI migration rows differ from the exact reviewed source manifest.'
     }
 
     $remoteIds = @($remoteIds | Sort-Object)
-    $expectedNames = if ($Mode -ceq 'pre-recurrence') { @($MigrationManifest.pre) } else { @($MigrationManifest.pre + $MigrationManifest.recurrence) }
+    $expectedNames = if ($Mode -ceq 'pre-recurrence') { @($MigrationManifest.pre) } elseif ($Mode -ceq 'priority-installed') { @($MigrationManifest.pre + $MigrationManifest.recurrence + @($MigrationManifest.priorityMigrations | ForEach-Object { $_.name })) } else { @($MigrationManifest.pre + $MigrationManifest.recurrence) }
     $expectedRemote = @($expectedNames | ForEach-Object { $_.Substring(0, 14) } | Sort-Object -Unique)
     if (($remoteIds -join ',') -cne ($expectedRemote -join ',')) {
         throw "The independently observed target migration baseline is not exactly '$Mode'; partial, unknown, and deferred states are rejected."
     }
 
     $availableNames = @($MigrationManifest.approved | ForEach-Object { $_.name })
+    $priorityNames = @($MigrationManifest.priorityMigrations | ForEach-Object { $_.name })
     return [pscustomobject]@{
         mode = $Mode
         installedMigrationIds = $remoteIds
         installedMigrationNames = $expectedNames
         pendingApprovedMigrationNames = @($availableNames | Where-Object { $_ -notin $expectedNames })
+        taskPriorityMigrationNames = $priorityNames
+        pendingTaskPriorityMigrationNames = @($priorityNames | Where-Object { $_ -notin $expectedNames })
         excludedMigrationNames = @($MigrationManifest.excluded | ForEach-Object { $_.name })
         localMigrationIds = $localIds
     }
@@ -549,6 +559,12 @@ function Assert-Manifest([string]$ManifestPath, [string]$DumpPath, [string]$Expe
         throw 'The approved migration source hashes do not match their manifest digest.'
     }
     $migrationManifest = Get-ApprovedMigrationManifest
+    $priorityEntries = @(Get-JsonProperty $source 'availableTaskPriorityMigrations')
+    if ($priorityEntries.Count -ne 1 -or
+        (Get-JsonProperty $priorityEntries[0] 'name') -cne [string]$migrationManifest.priorityMigrations[0].name -or
+        (Get-JsonProperty $priorityEntries[0] 'sha256') -cne [string]$migrationManifest.priorityMigrations[0].sha256) {
+        throw 'The manifest task-priority migration evidence does not match its reviewed additive migration.'
+    }
     $excludedEntries = @((Get-JsonProperty $source 'excludedMigrations'))
     if ($excludedEntries.Count -ne 1 -or
         (Get-JsonProperty $excludedEntries[0] 'name') -cne [string]$migrationManifest.excluded[0].name -or
@@ -557,20 +573,23 @@ function Assert-Manifest([string]$ManifestPath, [string]$DumpPath, [string]$Expe
     }
 
     $approvedBaselineNames = if ($ExpectedMode -ceq 'pre-recurrence') { $approvedNames[0..7] } else { $approvedNames }
+    if ($ExpectedMode -ceq 'priority-installed') {
+        $approvedBaselineNames = @($approvedBaselineNames + $migrationManifest.priorityMigrations[0].name)
+    }
     $pendingBaselineNames = @($approvedNames | Where-Object { $_ -notin $approvedBaselineNames })
     $actualInstalledNames = @((Get-JsonProperty $baseline 'installedMigrationNames'))
     $actualPendingNames = @((Get-JsonProperty $baseline 'pendingApprovedMigrationNames'))
     $actualInstalledIds = @((Get-JsonProperty $baseline 'installedMigrationIds'))
     $expectedInstalledIds = @($approvedBaselineNames | ForEach-Object { $_.Substring(0, 14) })
     $excludedNames = @((Get-JsonProperty $baseline 'excludedMigrationNames'))
-    $requiredInstalledCount = if ($ExpectedMode -ceq 'pre-recurrence') { 8 } else { 22 }
-    $requiredPendingCount = 22 - $requiredInstalledCount
+    $requiredInstalledCount = if ($ExpectedMode -ceq 'pre-recurrence') { 8 } elseif ($ExpectedMode -ceq 'priority-installed') { 23 } else { 22 }
+    $requiredPendingCount = if ($ExpectedMode -ceq 'priority-installed') { 0 } else { 22 - $requiredInstalledCount }
     if ($actualInstalledNames.Count -ne $requiredInstalledCount -or $actualPendingNames.Count -ne $requiredPendingCount -or
         (@($actualInstalledNames | Sort-Object) -join ',') -cne (@($approvedBaselineNames | Sort-Object) -join ',') -or
         (@($actualPendingNames | Sort-Object) -join ',') -cne (@($pendingBaselineNames | Sort-Object) -join ',') -or
         (@($actualInstalledIds | Sort-Object) -join ',') -cne (@($expectedInstalledIds | Sort-Object) -join ',') -or
         (@($excludedNames | Sort-Object) -join ',') -cne '20261109060000_add_private_task_broadcast.sql') {
-        throw 'The manifest migration baseline counts are invalid.'
+        throw "The manifest migration baseline counts are invalid for '$ExpectedMode' (installed names/IDs $($actualInstalledNames.Count)/$($actualInstalledIds.Count), pending $($actualPendingNames.Count), expected installed $requiredInstalledCount, pending $requiredPendingCount)."
     }
 
     $schemaCoverage = Get-JsonProperty $manifest 'schemaCoverage'
@@ -660,7 +679,7 @@ function Invoke-BackupExport([string]$ProjectRef, [string]$Mode, [string]$Output
             '--schema', $selectedSchemas,
             '--use-copy', '--file', $dumpPath, '--workdir', $repositoryRoot
         )
-        if ($Mode -ceq 'recurrence-installed') {
+        if ($Mode -ceq 'recurrence-installed' -or $Mode -ceq 'priority-installed') {
             $dumpArgs += @('--exclude', 'recurrence_private.conversion_controls')
         }
         [void](Invoke-BackupCli $dumpArgs)
@@ -691,9 +710,11 @@ function Invoke-BackupExport([string]$ProjectRef, [string]$Mode, [string]$Output
                 targetMigrationBaseline = [ordered]@{
                     mode = $Mode
                     availableApprovedMigrationNames = @($migrationManifest.approved | ForEach-Object { $_.name })
+                    availableTaskPriorityMigrationNames = @($migrationManifest.priorityMigrations | ForEach-Object { $_.name })
                     installedMigrationIds = @($baselineBefore.installedMigrationIds)
                     installedMigrationNames = @($baselineBefore.installedMigrationNames)
                     pendingApprovedMigrationNames = @($baselineBefore.pendingApprovedMigrationNames)
+                    pendingTaskPriorityMigrationNames = @($baselineBefore.pendingTaskPriorityMigrationNames)
                     excludedMigrationNames = @($baselineBefore.excludedMigrationNames)
                     independentlyObservedBeforeAndAfter = $true
                 }

@@ -18,25 +18,32 @@ import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 
 import {
+    IconBookmark,
+    IconBolt,
     IconCalendar,
     IconCalendarClock,
+    IconCheck,
     IconChevronDown,
+    IconChevronRight,
     IconDots,
     IconFlag,
     IconFolder,
+    IconHeart,
     IconInbox,
     IconMenu2,
     IconPencil,
     IconPlayerPause,
     IconRepeat,
+    IconStar,
     IconTrash,
     IconX,
+    type TablerIcon,
     TablerIconComponent,
 } from '@tabler/icons-angular';
 
 import type { MenuItem, TreeNode } from 'primeng/api';
 import { ButtonModule } from 'primeng/button';
-import { Menu, MenuModule } from 'primeng/menu';
+import { TieredMenu, TieredMenuModule } from 'primeng/tieredmenu';
 import { TagModule } from 'primeng/tag';
 import { TooltipModule } from 'primeng/tooltip';
 import { TreeSelect, TreeSelectModule } from 'primeng/treeselect';
@@ -57,6 +64,7 @@ import type {
     TaskScheduleRequest,
 } from '@/features/tasks/models/task-schedule.model';
 import type { Task } from '@/features/tasks/models/tasks.model';
+import type { TaskPriority } from '@/features/tasks/models/task-priority.model';
 import type { MaterializedTaskAction } from '@/features/tasks/models/recurring-task-action.model';
 import type { TaskRepeatRequested } from '@/features/tasks/models/task-repeat-request.model';
 import type { RecurringTask } from '@/features/tasks/recurrence/recurrence-read.model';
@@ -70,6 +78,14 @@ import { parseLocalDate } from '@/shared/utils/date.util';
 
 import { TaskContentEditorComponent } from '../task-content-editor/task-content-editor.component';
 
+interface TaskRowMenuItem extends MenuItem {
+    readonly priorityBackgroundColor?: string;
+    readonly priorityTextColor?: string;
+    readonly priorityIcon?: TablerIcon | null;
+    readonly selected?: boolean;
+    readonly displayLabel?: string;
+}
+
 @Component({
     standalone: true,
     imports: [
@@ -77,7 +93,7 @@ import { TaskContentEditorComponent } from '../task-content-editor/task-content-
         CommonModule,
         RouterLink,
         ButtonModule,
-        MenuModule,
+        TieredMenuModule,
         TooltipModule,
         FormsModule,
         TagModule,
@@ -94,6 +110,7 @@ export class TaskRowComponent {
     protected readonly calendarClock = inject(CalendarClockService);
 
     readonly task = input.required<Task>(); // The current task
+    readonly priorities = input<readonly TaskPriority[]>([]);
     readonly project = input<Project | null>(null); // The project that the current task belongs to (if any)
     readonly projects = input<ProjectNode[]>([]); // The list of all *possible* projects (for the project dropdown)
     disabled = input<boolean>(false);
@@ -108,6 +125,7 @@ export class TaskRowComponent {
     @Output() remove = new EventEmitter<string>();
     readonly scheduleRequested = output<TaskScheduleRequest>();
     readonly contentSaved = output<TaskContentChange>();
+    readonly priorityChange = output<{ taskId: string; priorityId: string | null }>();
     readonly projectChange = output<{
         task: Task;
         projectId: string | null;
@@ -123,11 +141,12 @@ export class TaskRowComponent {
         viewChild<ElementRef<HTMLButtonElement>>('moreActionsButton');
     private readonly projectSelect = viewChild<TreeSelect>('projectSelect');
     private readonly projectSelector = viewChild<ElementRef<HTMLElement>>('projectSelector');
-    protected readonly actionsMenu = viewChild<Menu>('actionsMenu');
+    protected readonly actionsMenu = viewChild<TieredMenu>('actionsMenu');
 
     protected readonly editing = signal(false);
     protected readonly initialFocus = signal<'title' | 'description'>('title');
     private restoreFocus: 'title' | 'pencil' | 'actions' = 'actions';
+    private restoreMenuFocus = true;
     private readonly contentEditBaseline = signal(0);
     protected readonly movingProject = signal(false);
 
@@ -173,6 +192,10 @@ export class TaskRowComponent {
 
     protected readonly dueDate = computed(() => parseLocalDate(this.task().due_date));
 
+    protected readonly priority = computed(
+        () => this.priorities().find((item) => item.id === this.task().priority_id) ?? null,
+    );
+
     protected readonly menuItems = computed<MenuItem[]>(() => [
         ...(this.recurring() && this.recurrenceEnabled() && this.recurrenceActionContext()
             ? this.recurringMenuItems()
@@ -181,6 +204,7 @@ export class TaskRowComponent {
 
     private ordinaryMenuItems(): MenuItem[] {
         return [
+            ...this.priorityMenuItems(),
             {
                 label: 'Edit task',
                 tablerIcon: IconPencil,
@@ -207,6 +231,7 @@ export class TaskRowComponent {
                           disabled: this.disabled() || this.editing(),
                           command: () => {
                               if (!this.disabled() && !this.editing()) {
+                                  this.restoreMenuFocus = false;
                                   this.repeatRequested.emit({
                                       task: this.task(),
                                       trigger: this.moreActionsButton()
@@ -225,11 +250,13 @@ export class TaskRowComponent {
                           // PrimeNG applies these item-local tokens to both pointer and active-descendant focus states.
                           // Inline item styling follows the popup when it is appended to body.
                           style: {
-                              '--p-menu-item-color': 'var(--color-status-danger)',
-                              '--p-menu-item-icon-color': 'var(--color-status-danger)',
-                              '--p-menu-item-focus-color': 'var(--color-status-danger-hover)',
-                              '--p-menu-item-icon-focus-color': 'var(--color-status-danger-hover)',
-                              '--p-menu-item-focus-background': 'var(--color-status-danger-soft)',
+                              '--p-tieredmenu-item-color': 'var(--color-status-danger)',
+                              '--p-tieredmenu-item-icon-color': 'var(--color-status-danger)',
+                              '--p-tieredmenu-item-focus-color': 'var(--color-status-danger-hover)',
+                              '--p-tieredmenu-item-icon-focus-color':
+                                  'var(--color-status-danger-hover)',
+                              '--p-tieredmenu-item-focus-background':
+                                  'var(--color-status-danger-soft)',
                           },
                           disabled: this.disabled() || this.editing(),
                           command: () => {
@@ -250,6 +277,7 @@ export class TaskRowComponent {
         const disabled = this.disabled() || this.editing();
         const taskItems: MenuItem[] = [
             { label: 'This occurrence', tablerIcon: IconRepeat, disabled: true },
+            ...this.priorityMenuItems(),
             {
                 label: 'Edit task',
                 tablerIcon: IconPencil,
@@ -318,11 +346,13 @@ export class TaskRowComponent {
                           disabled,
                           command: () => this.emitRecurringAction('end'),
                           style: {
-                              '--p-menu-item-color': 'var(--color-status-danger)',
-                              '--p-menu-item-icon-color': 'var(--color-status-danger)',
-                              '--p-menu-item-focus-color': 'var(--color-status-danger-hover)',
-                              '--p-menu-item-icon-focus-color': 'var(--color-status-danger-hover)',
-                              '--p-menu-item-focus-background': 'var(--color-status-danger-soft)',
+                              '--p-tieredmenu-item-color': 'var(--color-status-danger)',
+                              '--p-tieredmenu-item-icon-color': 'var(--color-status-danger)',
+                              '--p-tieredmenu-item-focus-color': 'var(--color-status-danger-hover)',
+                              '--p-tieredmenu-item-icon-focus-color':
+                                  'var(--color-status-danger-hover)',
+                              '--p-tieredmenu-item-focus-background':
+                                  'var(--color-status-danger-soft)',
                           },
                       },
                   ]
@@ -337,9 +367,69 @@ export class TaskRowComponent {
         ];
     }
 
+    private priorityMenuItems(): MenuItem[] {
+        const priorities = [...this.priorities()]
+            .filter((priority) => !priority.archived_at)
+            .sort((left, right) => left.sort_order - right.sort_order);
+        if (!priorities.length) return [];
+        const current = this.task().priority_id ?? null;
+        const disabled = this.disabled() || this.editing();
+        const options: TaskRowMenuItem[] = [
+            ...priorities.map((priority) => ({
+                label: `${priority.name}${current === priority.id ? ', selected' : ''}`,
+                displayLabel: priority.name,
+                priorityBackgroundColor: priority.background_color,
+                priorityTextColor: priority.text_color,
+                priorityIcon: this.priorityIcon(priority.icon_identifier),
+                selected: current === priority.id,
+                disabled,
+                command: () => this.setPriority(priority.id),
+            })),
+            { separator: true },
+            {
+                label: `No priority${current === null ? ', selected' : ''}`,
+                displayLabel: 'No priority',
+                priorityIcon: IconX,
+                selected: current === null,
+                disabled,
+                command: () => this.setPriority(null),
+            },
+        ];
+        return [
+            {
+                label: 'Priority',
+                tablerIcon: IconFlag,
+                items: options,
+            },
+        ];
+    }
+
+    private priorityIcon(identifier: string | null): TablerIcon | null {
+        switch (identifier) {
+            case 'bookmark':
+                return IconBookmark;
+            case 'bolt':
+                return IconBolt;
+            case 'flag':
+                return IconFlag;
+            case 'heart':
+                return IconHeart;
+            case 'star':
+                return IconStar;
+            default:
+                return null;
+        }
+    }
+
+    private setPriority(priorityId: string | null): void {
+        if (this.disabled() || this.editing()) return;
+        this.priorityChange.emit({ taskId: this.task().id, priorityId });
+    }
+
     private emitRecurringAction(action: RecurringTaskActionRequest['action']): void {
         const context = this.recurrenceActionContext();
         if (!context || this.disabled() || this.editing()) return;
+        this.restoreMenuFocus = false;
         this.recurringActionRequested.emit({
             action,
             taskId: this.task().id,
@@ -360,6 +450,8 @@ export class TaskRowComponent {
     protected readonly icons = {
         menu2: IconMenu2,
         calendarClock: IconCalendarClock,
+        check: IconCheck,
+        chevronRight: IconChevronRight,
         dots: IconDots,
         x: IconX,
         folder: IconFolder,
@@ -530,6 +622,7 @@ export class TaskRowComponent {
         if (this.disabled() || this.editing()) {
             return;
         }
+        this.restoreMenuFocus = false;
         this.scheduleRequested.emit({
             taskId: this.task().id,
             event,
@@ -539,12 +632,32 @@ export class TaskRowComponent {
     }
 
     protected openActions(event: Event): void {
-        if (!this.disabled()) this.actionsMenu()?.toggle(event);
+        if (!this.disabled()) {
+            this.restoreMenuFocus = true;
+            this.actionsMenu()?.toggle(event);
+        }
     }
 
     protected openActionsWithKeyboard(event: Event): void {
         event.preventDefault();
-        if (!this.disabled()) this.actionsMenu()?.show(event);
+        if (!this.disabled()) {
+            this.restoreMenuFocus = true;
+            this.actionsMenu()?.show(event);
+        }
+    }
+
+    protected onActionsMenuShow(): void {
+        const menu = this.actionsMenu();
+        if (menu) {
+            // PrimeNG gates mouse hover until its first submenu interaction; enable first-hover use.
+            menu.dirty = true;
+        }
+    }
+
+    protected onActionsMenuHide(): void {
+        if (this.restoreMenuFocus && this.moreActionsButton()?.nativeElement.isConnected) {
+            this.moreActionsButton()?.nativeElement.focus();
+        }
     }
 
     protected onProjectChange(project: TreeNode | null): void {

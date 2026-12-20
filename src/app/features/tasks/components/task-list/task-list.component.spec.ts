@@ -4,7 +4,7 @@ import { TaskListComponent } from './task-list.component';
 import { provideRouter } from '@angular/router';
 import { By } from '@angular/platform-browser';
 import { CdkDrag, CdkDropList } from '@angular/cdk/drag-drop';
-import { vi } from 'vitest';
+import { afterEach, beforeEach, vi } from 'vitest';
 import type { Task } from '@/features/tasks/models/tasks.model';
 import type { ProjectedOccurrence } from '@/features/tasks/recurrence/recurrence-read.model';
 
@@ -13,6 +13,19 @@ describe('TaskListComponent', () => {
     let fixture: ComponentFixture<TaskListComponent>;
 
     beforeEach(async () => {
+        vi.stubGlobal(
+            'matchMedia',
+            vi.fn().mockImplementation((query: string) => ({
+                matches: false,
+                media: query,
+                onchange: null,
+                addListener: vi.fn(),
+                removeListener: vi.fn(),
+                addEventListener: vi.fn(),
+                removeEventListener: vi.fn(),
+                dispatchEvent: vi.fn(),
+            })),
+        );
         await TestBed.configureTestingModule({
             imports: [TaskListComponent],
             providers: [provideRouter([])],
@@ -25,6 +38,8 @@ describe('TaskListComponent', () => {
 
         await fixture.whenStable();
     });
+
+    afterEach(() => vi.unstubAllGlobals());
 
     it('should create', () => {
         expect(component).toBeTruthy();
@@ -102,6 +117,33 @@ describe('TaskListComponent', () => {
         for (const host of fixture.nativeElement.querySelectorAll('app-task-row')) {
             expect(getComputedStyle(host).display).toBe('contents');
         }
+    });
+
+    it('sorts priorities stably within each supplied group and treats No priority as Normal', () => {
+        const task = (id: string, priority_id: string | null) => ({
+            id, title: id, project_id: null, planned_date: null, due_date: null, priority_id,
+        }) as Task;
+        const firstHigh = task('high-1', 'high');
+        const normal = task('normal', 'normal');
+        const unassigned = task('unassigned', null);
+        const lastHigh = task('high-2', 'high');
+        const laterGroup = task('later-group', 'low');
+        fixture.componentRef.setInput('tasks', [firstHigh, normal, unassigned, lastHigh, laterGroup]);
+        fixture.componentRef.setInput('groups', [
+            { id: 'first', label: 'First group', tasks: [firstHigh, normal, unassigned, lastHigh] },
+            { id: 'second', label: 'Second group', tasks: [laterGroup] },
+        ]);
+        fixture.componentRef.setInput('priorities', [
+            { id: 'high', sort_order: 10, is_default: false, archived_at: null },
+            { id: 'normal', sort_order: 20, is_default: true, archived_at: null },
+            { id: 'low', sort_order: 30, is_default: false, archived_at: null },
+        ]);
+        fixture.componentRef.setInput('prioritySortEnabled', true);
+        fixture.detectChanges();
+
+        const rendered = fixture.debugElement.queryAll(By.css('app-task-row'))
+            .map((row) => (row.componentInstance as { task: () => Task }).task().id);
+        expect(rendered).toEqual(['high-1', 'high-2', 'normal', 'unassigned', 'later-group']);
     });
 
     it('renders projections as non-task rows outside the CDK task ordering data', () => {

@@ -209,6 +209,7 @@ export function evaluateFixedOccurrenceProjections(
                             title: series.template_title,
                             description: series.template_description,
                             projectId: series.template_project_id,
+                            priorityId: series.template_priority_id ?? null,
                         }),
                     );
                     if (projections.length > MAX_FIXED_PROJECTIONS_PER_EVALUATION) {

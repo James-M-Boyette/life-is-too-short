@@ -149,6 +149,38 @@ describe('TasksStore', () => {
         config.recurrenceReadEnabled = true;
     }
 
+    it('assigns and clears priorities through the owner-scoped queued task mutation', async () => {
+        await authenticateForCreation();
+        const task = createTask();
+        const priority = {
+            id: 'priority-high',
+            user_id: 'user-1',
+            name: 'High',
+            sort_order: 10,
+            text_color: '#FFFFFF',
+            background_color: '#AD3029',
+            icon_identifier: 'flag',
+            is_default: false,
+            archived_at: null,
+            created_at: '2026-12-17T00:00:00Z',
+            updated_at: '2026-12-17T00:00:00Z',
+        } as const;
+        store.tasks.set([task]);
+        store.priorities.set([priority]);
+        store.prioritiesAvailable.set(true);
+        single
+            .mockResolvedValueOnce({ data: { ...task, priority_id: priority.id }, error: null })
+            .mockResolvedValueOnce({ data: { ...task, priority_id: null }, error: null });
+
+        await store.setTaskPriority(task.id, priority.id);
+        expect(store.tasks()[0].priority_id).toBe(priority.id);
+        await store.setTaskPriority(task.id, null);
+        expect(store.tasks()[0].priority_id).toBeNull();
+        expect(from).toHaveBeenCalledWith('tasks');
+        expect(update).toHaveBeenNthCalledWith(1, { priority_id: priority.id });
+        expect(update).toHaveBeenNthCalledWith(2, { priority_id: null });
+    });
+
     it('preserves the explicitly selected PostgreSQL Changes contract for pre-cutover development', async () => {
         expect(TestBed.inject(TASK_SYNC_CONFIG).mode).toBe('postgres-changes');
         await authenticateForCreation();

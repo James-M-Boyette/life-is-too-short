@@ -6,6 +6,7 @@ import { RepeatEditorComponent } from '@/features/tasks/components/repeat-editor
 import { TaskSchedulerComponent } from '@/features/tasks/components/task-scheduler/task-scheduler.component';
 import type { RecurringTaskActionRequest } from '@/features/tasks/models/recurring-task-action.model';
 import type { TaskRepeatRequested } from '@/features/tasks/models/task-repeat-request.model';
+import type { TaskPriority } from '@/features/tasks/models/task-priority.model';
 import type { Task } from '@/features/tasks/models/tasks.model';
 import type {
     TaskDateSelection,
@@ -33,6 +34,8 @@ const initialTask: Task = {
     is_done: false,
     completed_at: null,
     description: 'Seasonal clean-up and donation sorting.',
+    priority_id: 'ui-preview-priority-high',
+    priority_overridden: false,
     planned_date: '2026-12-08',
     due_date: '2026-12-11',
     due_at: null,
@@ -43,6 +46,68 @@ const initialTask: Task = {
     updated_at: '2026-12-08T12:00:00.000Z',
 };
 
+const companionTask: Task = {
+    id: 'ui-preview-task-2',
+    user_id: 'ui-preview-user',
+    project_id: null,
+    title: 'Review release notes',
+    is_done: false,
+    completed_at: null,
+    description: null,
+    priority_id: 'ui-preview-priority-normal',
+    priority_overridden: false,
+    planned_date: '2026-12-09',
+    due_date: null,
+    due_at: null,
+    project_position: 2,
+    planned_position: 2,
+    status: 'todo',
+    created_at: '2026-12-08T12:00:00.000Z',
+    updated_at: '2026-12-08T12:00:00.000Z',
+};
+
+const previewPriorities: readonly TaskPriority[] = [
+    {
+        id: 'ui-preview-priority-high',
+        user_id: 'ui-preview-user',
+        name: 'High',
+        sort_order: 10,
+        text_color: '#FFFFFF',
+        background_color: '#AD3029',
+        icon_identifier: 'flag',
+        is_default: false,
+        archived_at: null,
+        created_at: '2026-12-08T12:00:00.000Z',
+        updated_at: '2026-12-08T12:00:00.000Z',
+    },
+    {
+        id: 'ui-preview-priority-normal',
+        user_id: 'ui-preview-user',
+        name: 'Normal',
+        sort_order: 20,
+        text_color: '#FFFFFF',
+        background_color: '#176C84',
+        icon_identifier: null,
+        is_default: true,
+        archived_at: null,
+        created_at: '2026-12-08T12:00:00.000Z',
+        updated_at: '2026-12-08T12:00:00.000Z',
+    },
+    {
+        id: 'ui-preview-priority-low',
+        user_id: 'ui-preview-user',
+        name: 'Low',
+        sort_order: 30,
+        text_color: '#52666B',
+        background_color: '#EAF2F1',
+        icon_identifier: null,
+        is_default: false,
+        archived_at: null,
+        created_at: '2026-12-08T12:00:00.000Z',
+        updated_at: '2026-12-08T12:00:00.000Z',
+    },
+];
+
 @Component({
     selector: 'app-recurring-tasks-preview',
     standalone: true,
@@ -52,6 +117,8 @@ const initialTask: Task = {
 })
 export class RecurringTasksPreviewComponent {
     private readonly taskState = signal<Task & Partial<RecurringTask>>({ ...initialTask });
+    private readonly companionTaskState = signal<Task>({ ...companionTask });
+    private readonly seriesTemplatePriorityId = signal<string | null>(null);
     private readonly conversion = signal<RecurringTaskConversionRule | null>(null);
     protected readonly seriesState = signal<'active' | 'paused' | 'ended'>('active');
     protected readonly currentRule = signal<RecurringRuleVersion | null>(null);
@@ -76,8 +143,9 @@ export class RecurringTasksPreviewComponent {
     protected readonly restoreInformation = signal(false);
 
     protected readonly task = this.taskState.asReadonly();
+    protected readonly priorities = previewPriorities;
     protected readonly tasks = computed(() =>
-        [this.taskState(), this.materializedTask()].filter(
+        [this.taskState(), this.companionTaskState(), this.materializedTask()].filter(
             (task): task is Task & Partial<RecurringTask> => task !== null,
         ),
     );
@@ -110,6 +178,7 @@ export class RecurringTasksPreviewComponent {
                 title: task.title,
                 description: task.description,
                 projectId: task.project_id,
+                priorityId: this.seriesTemplatePriorityId(),
             },
         ];
     });
@@ -140,6 +209,7 @@ export class RecurringTasksPreviewComponent {
             advancing_task_id:
                 rule.mode === 'after_completion' && this.completionHead() ? task.id : null,
             next_work_at: null,
+            template_priority_id: this.seriesTemplatePriorityId(),
             created_at: task.created_at,
             updated_at: task.updated_at,
         };
@@ -225,6 +295,7 @@ export class RecurringTasksPreviewComponent {
             recurrence_calendar_anchor_date: rule.anchorDate,
             generated_from_task_id: null,
         }));
+        this.seriesTemplatePriorityId.set(this.taskState().priority_id ?? null);
         this.currentRule.set(this.toRuleVersion(rule, ruleId, seriesId));
         this.conversion.set(rule);
         this.repeatEditorVisible.set(false);
@@ -300,6 +371,8 @@ export class RecurringTasksPreviewComponent {
             original_expires_on: null,
             original_expires_at: null,
             recurrence_policy: rule.unfinished_policy,
+            priority_id: this.seriesTemplatePriorityId(),
+            priority_overridden: false,
             keep_outstanding_override: false,
             recurrence_outcome: 'pending' as const,
             outcome_effective_at: null,
@@ -391,6 +464,8 @@ export class RecurringTasksPreviewComponent {
 
     protected resetPreview(): void {
         this.taskState.set({ ...initialTask });
+        this.companionTaskState.set({ ...companionTask });
+        this.seriesTemplatePriorityId.set(null);
         this.conversion.set(null);
         this.currentRule.set(null);
         this.seriesState.set('active');
@@ -435,6 +510,20 @@ export class RecurringTasksPreviewComponent {
                 recurrence_outcome: current.is_done ? 'pending' : 'completed',
                 recurrence_advanced_at: current.is_done ? null : new Date().toISOString(),
             }));
+        }
+    }
+
+    protected changeTaskPriority(change: { taskId: string; priorityId: string | null }): void {
+        if (change.taskId === this.taskState().id) {
+            this.taskState.update((task) => ({ ...task, priority_id: change.priorityId }));
+        } else if (change.taskId === this.companionTaskState().id) {
+            this.companionTaskState.update((task) => ({ ...task, priority_id: change.priorityId }));
+        } else if (change.taskId === this.materializedTask()?.id) {
+            this.materializedTask.update((task) =>
+                task
+                    ? { ...task, priority_id: change.priorityId, priority_overridden: true }
+                    : null,
+            );
         }
     }
 
