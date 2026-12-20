@@ -1,8 +1,8 @@
 # Product Roadmap — Life Is Too Short
 
-*Reviewed December 20, 2026 against updated main `4c08c8c` after PR #154. The committed Pages mode is recurrence-aware; the owner reports applying the 22 approved recurrence migrations and installing the worker while keeping conversion stopped. No artifact publication or hosted catalog state is independently verified here. The current recurrence manifest remains 8 predecessor + 14 recurrence migrations, excluding Broadcast. Isolated connection-based pg_cron acceptance passed in a no-network/no-published-port disposable PostgreSQL container. See the [connection-based acceptance report](../verification/recurring-tasks-connection-cron-acceptance.md), [production controls report](../verification/recurring-tasks-production-controls.md), [current status](Current_status.md) and ordered [production deployment runbook](../operations/recurring-tasks-production-deployment.md).*
+*Reviewed December 20, 2026 following PR #155's merge and successful production deployment (`d7df9e5`). The owner reports recurrence conversion enabled, the existing scheduled worker active, and the approved priority migration installed: 23 migrations total (8 predecessors + 14 recurrence + 1 priority), with Broadcast excluded. The owner reported a validated pre-priority app-data backup and correct owner catalogs and permission checks for all expected Auth accounts. Hosted checks were owner-operated; this roadmap does not claim independent hosted access. A fresh `priority-installed` backup remains the final release housekeeping step. See the [current status](Current_status.md), [production deployment runbook](../operations/recurring-tasks-production-deployment.md), and [backup coverage](../operations/backup-and-recovery.md). This dated update supersedes older release-state descriptions below.*
 
-Task priorities Phase 1 is implemented on separate branch `codex/task-priorities`, based on updated main `4c08c8c`; PR #155 is open and unmerged, with owner visual acceptance pending. Owner-run isolated recovery acceptance passed all three schema modes, including priority-installed. The existing local UI preview now shows synthetic assigned priorities. The MVP provides the fixed High/Normal/Low owner catalog, task assignment and clearing, within-group opt-in sorting, and recurrence template inheritance. It excludes catalog editing and series-wide priority changes, and is not production-enabled. See its [verification report](../verification/task-priorities-phase-1.md).
+Task priorities Phase 1 is merged and deployed in [PR #155](https://github.com/James-M-Boyette/life-is-too-short/pull/155). The MVP provides the High/Normal/Low owner catalog, task assignment/clearing, optional priority sorting within existing groups, and recurrence template inheritance. Owner-run isolated recovery acceptance passed all three schema modes, including priority-installed. Owner production smoke testing confirmed existing unassigned tasks, Normal on new tasks, persistence with or without a priority, the existing priority control and ordinary CRUD; multi-occurrence recurrence inheritance was only partially testable without Calendar. The owner also accepted the compact TieredMenu flyout, hover and keyboard behavior. See the [Phase 1 verification report](../verification/task-priorities-phase-1.md).
 
 ## Completed code foundation (merged, acceptance still ongoing)
 
@@ -20,9 +20,15 @@ Project **sections** are *not* child projects and are not authorized in these PR
 
 ## Quality initiative and current product work
 
-Pass 1 reliability fixes and Pass 2A/2B formatting/readability batches are merged through PR #102. PR #103 stopped tracking root .env; private historical secret review remains an owner/security matter. PR #104 completed focused Login/TaskCreate label corrections. The current recurring-task implementation is complete through Phase 8C; its next step is controlled, separately authorized release readiness, not another feature phase. [Current status and evidence](Current_status.md)
+Pass 1 reliability fixes and Pass 2A/2B formatting/readability batches are merged through PR #102. PR #103 stopped tracking root .env; private historical secret review remains an owner/security matter. PR #104 completed focused Login/TaskCreate label corrections. The recurring-task implementation is complete through Phase 8C and has been released for private owner use. [Current status and evidence](Current_status.md)
 
-Recurring tasks are implemented and locally integrated. Current work is operational release preparation, not another feature phase. Follow the ordered [production deployment runbook](../operations/recurring-tasks-production-deployment.md); production remains API-only and recurrence-off until its engineering and owner gates are independently reviewed and separately authorized. Later features and wider-beta improvements remain separately prioritized.
+Recurring tasks and Task Priorities Phase 1 are deployed for private owner use. Next, complete the remaining priority phases before selecting from the owner's subsequent enhancement backlog. Wider-beta improvements remain separately prioritized.
+
+## Next: Task priorities customization
+
+- **Phase 2:** Allow the owner to edit existing priority definitions (name, order, icon, text and background colors). Introduce a per-user setting to enable or disable automatic default-priority assignment for new ordinary tasks. Keep the existing enabled behavior initially. When disabled, new ordinary tasks start unassigned; changing the setting does not rewrite existing tasks or series. Preserve series-template inheritance and explicit occurrence overrides independently of this setting. The precise settings UI and data contract require design before implementation.
+- **Phase 3:** Allow owners to add bespoke priority definitions beyond the three initial levels. Preserve accessible, compact priority selection as the catalog grows.
+- **Deferred:** Series-wide priority changes and selection of this occurrence versus future occurrences remain separate later work; never retroactively rewrite completed occurrence history.
 
 ## Deferred design guidance — Mobile task views
 
@@ -50,7 +56,7 @@ Continue project/task affordances, navigation, quick capture, useful keyboard in
 
 Consider persistent relative task sequencing as a later quality-of-life improvement. For example, a user may want “call the clinic before submit the form” to remain in that order when both tasks move to another day. This expresses order only; it is distinct from priority, scheduled time, and manual ordering among occurrences of one repeating series. Revisit it with user evidence; this note does not authorize implementation or schema changes.
 
-## In progress: Recurring tasks
+## Released: Recurring tasks (historical implementation and acceptance)
 
 The date engine, additive schema, conversion/outcomes/rescheduling, bounded reconciliation, pause/end, rule revisions, and fixed/completion-based Resume are implemented on main through Phase 6B4B.1. Disposable PostgreSQL 17.11/17.6 and native local Supabase verification is recorded; this does not establish hosted installation, activation, or UI acceptance. [Backend acceptance and integration readiness](../verification/recurring-tasks-backend-acceptance.md)
 
@@ -66,7 +72,7 @@ Phase 7A defines the recurrence read models and query contracts; Phase 7B.1's co
 
 ## Planned: Dedicated second UI/UX assessment
 
-After recurrence, revisit palettes, semantic tokens, density, usability and personalization across the whole app.
+After recurrence and completion of the task-priority phases, revisit palettes, semantic tokens, density, usability and personalization across the whole app. Select the owner's subsequent enhancements explicitly before scheduling optional initiatives.
 
 ## Planned: Habit Tracker MVP
 
@@ -74,7 +80,11 @@ After the second UI pass, evaluate whether Habits is a distinct domain. Preserve
 
 ## Exploratory: Calendar versus whiteboard
 
-Evaluate calendar/time-blocking against cross-project visual planning based on user needs after Habit Tracker work.
+Evaluate calendar/time-blocking against cross-project visual planning based on user needs after Habit Tracker work. When a Calendar or equivalent multi-occurrence view is available, revisit production owner acceptance of priorities across recurring series: verify that future projected/materialized occurrences inherit series priority and that occurrence-local overrides do not change other instances. The owner only partially verified this in the current task views; isolated engineering verification already passed. This follow-up is not a prerequisite for Phase 2.
+
+## Medium-term nice to have: Unified filtering
+
+Keep the current priority control; no filtering redesign is required for the priority phases. After the owner's higher-priority post-priorities enhancement backlog, evaluate a consistent Filter icon in the upper-right area of applicable views (for example, Today, Upcoming, Inbox and Project tasks). A reusable filter interaction should support at least one relevant attribute and ideally multiple combined criteria (such as priority, completion state, project and dates), with visible active filters and a straightforward way to clear them. Define combination semantics and view-specific attributes during design. This is an optional medium-term quality-of-life improvement, not an approved implementation task or a release blocker.
 
 ## Planned: Broader invited beta only after readiness
 
@@ -83,7 +93,7 @@ Invite trusted friends/family with explicit data-access disclosures, support/cos
 ## Longer horizon / not currently authorized
 
 - **Sections within projects**, distinct from nested projects.
-- Subtasks or checklists; priorities; search/filtering; reminders/notifications.
+- Subtasks or checklists; broader search; reminders/notifications.
 - Project archiving, duplication, reusable templates and recurring projects.
 - PWA/home screen, offline behavior and potential external calendar integration.
 - Incremental custom Angular component library replacing selected PrimeNG pieces.
