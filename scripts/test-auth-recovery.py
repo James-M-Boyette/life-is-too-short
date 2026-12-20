@@ -443,8 +443,12 @@ def validate_priority_api(stack, owner, other, ids):
 
 def validate_completion_priority_inheritance(stack, owner, priority_id):
     headers = app_headers(stack, owner['access'])
-    def make_task(title, offset):
-        scheduled = sql(stack.db, f'SELECT (current_date + {offset})::text', user='supabase_admin')
+    def make_task(title, offset=None, scheduled_date=None):
+        scheduled = scheduled_date or sql(
+            stack.db,
+            f"SELECT ((clock_timestamp() AT TIME ZONE 'UTC')::date + {offset})::text",
+            user='supabase_admin',
+        )
         status, rows = http(
             stack.db, 'rest:3000', 'POST', '/tasks?select=id,updated_at',
             headers={**headers, 'Prefer': 'return=representation'},
@@ -497,7 +501,11 @@ def validate_completion_priority_inheritance(stack, owner, priority_id):
                user='supabase_admin') == 't', \
         'completion-generated successor did not inherit the series template priority'
 
-    scheduled, headless_task = make_task('Synthetic completion Resume priority', 14)
+    headless_date = sql(stack.db, "SELECT (clock_timestamp() AT TIME ZONE 'UTC')::date::text",
+                        user='supabase_admin')
+    scheduled, headless_task = make_task(
+        'Synthetic completion Resume priority', scheduled_date=headless_date,
+    )
     series_id = convert(headless_task, scheduled, end_date=scheduled)
     completed = complete(headless_task['id'], series_id)
     assert len(completed.get('affected_task_ids', [])) == 1, \
@@ -553,7 +561,7 @@ def validate_fixed_worker_priority_inheritance(stack, owner, priority_id):
             '{yesterday}',recurrence_private.resolve_boundary('{yesterday}','UTC'),'{today}',
             recurrence_private.resolve_boundary('{today}','UTC'),'replace',false,'pending',1,'{yesterday}','todo',false);
         COMMIT;
-    """, user='supabase_admin')
+    """, user='postgres')
     result = json.loads(sql(stack.db, 'SELECT recurrence_private.run_reconciliation_batch(10,10)',
                             user='supabase_admin'))
     generated = sql(stack.db,
