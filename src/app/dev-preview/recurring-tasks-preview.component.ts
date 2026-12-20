@@ -66,6 +66,19 @@ const companionTask: Task = {
     updated_at: '2026-12-08T12:00:00.000Z',
 };
 
+const scrollFixtureTasks: readonly Task[] =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('scroll-fixture') === '1'
+        ? Array.from({ length: 28 }, (_, index) => ({
+              ...companionTask,
+              id: `ui-preview-scroll-task-${index + 1}`,
+              title: `Scroll test task ${String(index + 1).padStart(2, '0')}`,
+              priority_id: 'ui-preview-priority-high',
+              planned_position: index + 3,
+              project_position: index + 3,
+          }))
+        : [];
+
 const previewPriorities: readonly TaskPriority[] = [
     {
         id: 'ui-preview-priority-high',
@@ -118,6 +131,7 @@ const previewPriorities: readonly TaskPriority[] = [
 export class RecurringTasksPreviewComponent {
     private readonly taskState = signal<Task & Partial<RecurringTask>>({ ...initialTask });
     private readonly companionTaskState = signal<Task>({ ...companionTask });
+    private readonly scrollFixtureTaskState = signal<Task[]>([...scrollFixtureTasks]);
     private readonly seriesTemplatePriorityId = signal<string | null>(null);
     private readonly conversion = signal<RecurringTaskConversionRule | null>(null);
     protected readonly seriesState = signal<'active' | 'paused' | 'ended'>('active');
@@ -144,11 +158,13 @@ export class RecurringTasksPreviewComponent {
 
     protected readonly task = this.taskState.asReadonly();
     protected readonly priorities = previewPriorities;
-    protected readonly tasks = computed(() =>
-        [this.taskState(), this.companionTaskState(), this.materializedTask()].filter(
+    protected readonly scrollFixtureTaskCount = scrollFixtureTasks.length;
+    protected readonly tasks = computed(() => [
+        ...[this.taskState(), this.companionTaskState(), this.materializedTask()].filter(
             (task): task is Task & Partial<RecurringTask> => task !== null,
         ),
-    );
+        ...this.scrollFixtureTaskState(),
+    ]);
     protected readonly projectionDate = computed(() =>
         this.projectionScope() === 'today' ? '2026-12-09' : '2026-12-10',
     );
@@ -465,6 +481,7 @@ export class RecurringTasksPreviewComponent {
     protected resetPreview(): void {
         this.taskState.set({ ...initialTask });
         this.companionTaskState.set({ ...companionTask });
+        this.scrollFixtureTaskState.set([...scrollFixtureTasks]);
         this.seriesTemplatePriorityId.set(null);
         this.conversion.set(null);
         this.currentRule.set(null);
@@ -523,6 +540,12 @@ export class RecurringTasksPreviewComponent {
                 task
                     ? { ...task, priority_id: change.priorityId, priority_overridden: true }
                     : null,
+            );
+        } else {
+            this.scrollFixtureTaskState.update((tasks) =>
+                tasks.map((task) =>
+                    task.id === change.taskId ? { ...task, priority_id: change.priorityId } : task,
+                ),
             );
         }
     }
