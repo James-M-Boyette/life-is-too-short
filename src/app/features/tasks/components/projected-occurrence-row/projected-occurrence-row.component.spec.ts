@@ -2,6 +2,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 
 import type { ProjectedOccurrence } from '@/features/tasks/recurrence/recurrence-read.model';
+import type { TaskPriority } from '@/features/tasks/models/task-priority.model';
 import { ProjectedOccurrenceRowComponent } from './projected-occurrence-row.component';
 
 const projection: ProjectedOccurrence = {
@@ -65,6 +66,30 @@ describe('ProjectedOccurrenceRowComponent', () => {
         ]);
         expect(actionRequested.mock.calls[0][0].projection).toBe(projection);
         expect('id' in actionRequested.mock.calls[0][0].projection).toBe(false);
+    });
+
+    it('renders projected priority foreground and background colors together', () => {
+        const high: TaskPriority = {
+            id: 'priority-high',
+            user_id: 'user-1',
+            name: 'High',
+            sort_order: 10,
+            text_color: '#FFFFFF',
+            background_color: '#AD3029',
+            icon_identifier: 'flag',
+            is_default: false,
+            archived_at: null,
+            created_at: '2026-12-01T00:00:00Z',
+            updated_at: '2026-12-01T00:00:00Z',
+        };
+        fixture.componentRef.setInput('projection', { ...projection, priorityId: high.id });
+        fixture.componentRef.setInput('priorities', [high]);
+        fixture.detectChanges();
+
+        const indicator = fixture.nativeElement.querySelector('.priority-indicator') as HTMLElement;
+        expect(indicator.textContent.trim()).toBe('High');
+        expect(indicator.style.color).toBe('rgb(255, 255, 255)');
+        expect(indicator.style.backgroundColor).toBe('rgb(173, 48, 41)');
     });
 
     it('opens the occurrence and repetition menu groups and restores focus on Escape', async () => {

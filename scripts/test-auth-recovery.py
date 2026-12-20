@@ -275,6 +275,11 @@ def enable_local_conversion(stack):
     sql(stack.db, "INSERT INTO recurrence_private.conversion_controls(singleton,enabled) VALUES (true,true) ON CONFLICT(singleton) DO UPDATE SET enabled=true; GRANT EXECUTE ON FUNCTION public.convert_task_to_recurring(uuid,uuid,timestamptz,jsonb) TO authenticated; NOTIFY pgrst, 'reload schema';", user='supabase_admin')
 
 
+def enable_local_priority_lifecycle_rpcs(stack):
+    # These temporary grants exist only in the disposable synthetic source.
+    sql(stack.db, "GRANT EXECUTE ON FUNCTION public.ensure_recurring_occurrence(uuid,uuid,bigint,uuid,bigint), public.complete_recurring_occurrence(uuid,uuid,bigint,bigint), public.pause_recurring_series(uuid,uuid,bigint), public.resume_completion_recurring_series(uuid,uuid,bigint,uuid,date,jsonb) TO authenticated; NOTIFY pgrst, 'reload schema';", user='supabase_admin')
+
+
 def assert_conversion_defaults_off(stack):
     assert sql(stack.db, 'SELECT count(*) FROM recurrence_private.conversion_controls',
                user='supabase_admin') == '0', 'replacement unexpectedly imported conversion availability state'
@@ -323,7 +328,10 @@ def create_owned_records(stack, user, other, *, priorities=False):
     assert status == 201 and other_project and other_project[0]['user_id'] == other['id'], \
         f'second owner project creation through PostgREST failed (HTTP {status}, error code {other_project.get("code") if isinstance(other_project, dict) else "none"})'
     planned = sql(stack.db, 'SELECT (current_date + 7)::text')
-    status, task = http(stack.db, 'rest:3000', 'POST', '/tasks?select=id,user_id,title,updated_at,planned_date,project_id,priority_id',
+    task_selection = 'id,user_id,title,updated_at,planned_date,project_id'
+    if priorities:
+        task_selection += ',priority_id'
+    status, task = http(stack.db, 'rest:3000', 'POST', f'/tasks?select={task_selection}',
                         headers={**headers, 'Prefer': 'return=representation'},
                         body={'user_id': user['id'], 'title': 'Synthetic recurring routine', 'project_id': project[0]['id'],
                               'planned_date': planned, 'is_done': False, 'status': 'todo'})
@@ -389,10 +397,176 @@ def validate_priority_api(stack, owner, other, ids):
     assert status >= 400, "same-owner foreign key accepted another owner's priority"
     assert sql(stack.db, f"SELECT template_priority_id='{ids['priority_id']}' FROM public.recurring_series WHERE id='{ids['series_id']}'", user='supabase_admin') == 't', \
         'an occurrence priority update changed the immutable series template priority'
+    status, low_rows = http(stack.db, 'rest:3000', 'GET',
+                            f"/task_priorities?user_id=eq.{owner['id']}&name=eq.Low&select=id",
+                            headers=headers)
+    assert status == 200 and len(low_rows) == 1, 'owner Low definition was not provisioned'
+    revision = int(sql(stack.db,
+                       f"SELECT generation_revision FROM public.recurring_series WHERE id='{ids['series_id']}'",
+                       user='supabase_admin'))
+    materialized_ids = []
+    for slot_index in (1, 2):
+        status, receipt = http(
+            stack.db, 'rest:3000', 'POST', '/rpc/ensure_recurring_occurrence', headers=headers,
+            body={'p_series_id': ids['series_id'], 'p_rule_id': ids['rule_id'],
+                  'p_slot_index': slot_index, 'p_request_id': str(uuid.uuid4()),
+                  'p_expected_series_revision': revision},
+        )
+        assert status == 200 and receipt.get('resolution') == 'created', \
+            'exact fixed-slot materialization failed in the priority-installed stack'
+        materialized_ids.append(receipt['task_id'])
+        materialized_priority = sql(
+            stack.db,
+            f"SELECT priority_id::text||':'||priority_overridden::text FROM public.tasks WHERE id='{receipt['task_id']}'",
+            user='supabase_admin',
+        )
+        assert materialized_priority == f"{ids['priority_id']}:false", \
+            'exactly materialized occurrence did not inherit its template priority'
+        revision = int(receipt['current_series_revision'])
+    status, changed_materialized = http(
+        stack.db, 'rest:3000', 'PATCH',
+        f"/tasks?id=eq.{materialized_ids[0]}&select=id,priority_id,priority_overridden",
+        headers={**headers, 'Prefer': 'return=representation'}, body={'priority_id': low_rows[0]['id']},
+    )
+    assert status == 200 and changed_materialized[0]['priority_id'] == low_rows[0]['id'] and \
+        changed_materialized[0]['priority_overridden'] is True, \
+        'materialized occurrence priority edit did not record an occurrence-local override'
+    assert sql(stack.db,
+               f"SELECT template_priority_id='{ids['priority_id']}' AND (SELECT priority_id FROM public.tasks WHERE id='{materialized_ids[1]}')='{ids['priority_id']}' FROM public.recurring_series WHERE id='{ids['series_id']}'",
+               user='supabase_admin') == 't', \
+        'occurrence-local priority override changed the series template or another occurrence'
     status, _ = http(stack.db, 'rest:3000', 'PATCH',
                      f"/task_priorities?id=eq.{ids['priority_id']}",
                      headers={**headers, 'Prefer': 'return=representation'}, body={'name': 'Changed'})
     assert status in (401, 403), 'client could modify server-provisioned priority definitions'
+
+
+def validate_completion_priority_inheritance(stack, owner, priority_id):
+    headers = app_headers(stack, owner['access'])
+    def make_task(title, offset):
+        scheduled = sql(stack.db, f'SELECT (current_date + {offset})::text', user='supabase_admin')
+        status, rows = http(
+            stack.db, 'rest:3000', 'POST', '/tasks?select=id,updated_at',
+            headers={**headers, 'Prefer': 'return=representation'},
+            body={'user_id': owner['id'], 'title': title, 'planned_date': scheduled,
+                  'is_done': False, 'status': 'todo'},
+        )
+        assert status == 201 and len(rows) == 1, 'synthetic completion task creation failed'
+        status, changed = http(
+            stack.db, 'rest:3000', 'PATCH', f"/tasks?id=eq.{rows[0]['id']}&select=id,updated_at",
+            headers={**headers, 'Prefer': 'return=representation'}, body={'priority_id': priority_id},
+        )
+        assert status == 200 and len(changed) == 1, 'synthetic task priority assignment failed'
+        return scheduled, changed[0]
+
+    def convert(task, scheduled, end_date=None):
+        rule = {'mode': 'after_completion', 'frequency': 'day', 'interval': 1,
+                'weekdays': None, 'anchor_date': scheduled, 'end_date': end_date,
+                'date_field': 'planned_date', 'timezone': 'UTC', 'unfinished_policy': None}
+        status, receipt = http(
+            stack.db, 'rest:3000', 'POST', '/rpc/convert_task_to_recurring', headers=headers,
+            body={'p_task_id': task['id'], 'p_request_id': str(uuid.uuid4()),
+                  'p_expected_updated_at': task['updated_at'], 'p_rule': rule},
+        )
+        assert status == 200 and receipt.get('series_id'), 'synthetic completion-priority conversion failed'
+        return receipt['series_id']
+
+    def complete(task_id, series_id):
+        revisions = sql(
+            stack.db,
+            f"SELECT s.generation_revision::text||':'||t.recurrence_revision::text FROM public.recurring_series s JOIN public.tasks t ON t.id='{task_id}' WHERE s.id='{series_id}'",
+            user='supabase_admin',
+        ).split(':')
+        status, receipt = http(
+            stack.db, 'rest:3000', 'POST', '/rpc/complete_recurring_occurrence', headers=headers,
+            body={'p_task_id': task_id, 'p_request_id': str(uuid.uuid4()),
+                  'p_expected_task_revision': int(revisions[1]),
+                  'p_expected_series_revision': int(revisions[0])},
+        )
+        assert status == 200, 'synthetic recurring Complete failed'
+        return receipt
+
+    scheduled, task = make_task('Synthetic completion successor priority', 7)
+    series_id = convert(task, scheduled)
+    completed = complete(task['id'], series_id)
+    assert len(completed.get('affected_task_ids', [])) == 2, \
+        'completion-based occurrence did not produce its expected successor'
+    successor_id = next(task_id for task_id in completed['affected_task_ids'] if task_id != task['id'])
+    assert sql(stack.db,
+               f"SELECT priority_id='{priority_id}' AND priority_overridden=false AND generated_from_task_id='{task['id']}' FROM public.tasks WHERE id='{successor_id}'",
+               user='supabase_admin') == 't', \
+        'completion-generated successor did not inherit the series template priority'
+
+    scheduled, headless_task = make_task('Synthetic completion Resume priority', 14)
+    series_id = convert(headless_task, scheduled, end_date=scheduled)
+    completed = complete(headless_task['id'], series_id)
+    assert len(completed.get('affected_task_ids', [])) == 1, \
+        'final completion-based slot unexpectedly created a successor'
+    status, paused = http(
+        stack.db, 'rest:3000', 'POST', '/rpc/pause_recurring_series', headers=headers,
+        body={'p_series_id': series_id, 'p_request_id': str(uuid.uuid4()),
+              'p_expected_series_revision': completed['current_series_revision']},
+    )
+    assert status == 200 and paused.get('current_state') == 'paused', \
+        'headless completion series did not pause for Resume acceptance'
+    restart_date = sql(stack.db, 'SELECT (current_date + 15)::text', user='supabase_admin')
+    resumed_rule = {'mode': 'after_completion', 'frequency': 'day', 'interval': 1,
+                    'weekdays': None, 'anchor_date': restart_date, 'end_date': None,
+                    'date_field': 'planned_date', 'timezone': 'UTC', 'unfinished_policy': None}
+    status, resumed = http(
+        stack.db, 'rest:3000', 'POST', '/rpc/resume_completion_recurring_series', headers=headers,
+        body={'p_series_id': series_id, 'p_request_id': str(uuid.uuid4()),
+              'p_expected_series_revision': paused['current_series_revision'],
+              'p_expected_head_id': None, 'p_restart_date': restart_date, 'p_rule': resumed_rule},
+    )
+    assert status == 200 and resumed.get('created_task_id'), \
+        'headless completion Resume did not create an occurrence'
+    assert sql(stack.db,
+               f"SELECT priority_id='{priority_id}' AND priority_overridden=false FROM public.tasks WHERE id='{resumed['created_task_id']}'",
+               user='supabase_admin') == 't', \
+        'completion Resume-created occurrence did not inherit the series template priority'
+
+
+def validate_fixed_worker_priority_inheritance(stack, owner, priority_id):
+    series_id, rule_id, root_id = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+    today = sql(stack.db, 'SELECT current_date::text', user='supabase_admin')
+    yesterday = sql(stack.db, 'SELECT (current_date - 1)::text', user='supabase_admin')
+    sql(stack.db, f"""
+        BEGIN;
+        INSERT INTO public.recurring_series(
+            id,user_id,state,mode,template_title,template_description,current_rule_id,
+            generation_revision,last_generated_rule_id,last_generated_index,reconciled_through,next_work_at,
+            template_priority_id
+        ) VALUES ('{series_id}','{owner['id']}','active','fixed','Synthetic due fixed series',NULL,
+            '{rule_id}',1,'{rule_id}',0,'{yesterday}T00:00:00Z','{yesterday}T00:00:00Z','{priority_id}');
+        INSERT INTO public.recurring_rule_versions(
+            id,user_id,series_id,version_no,mode,frequency,interval,anchor_date,date_field,timezone,
+            unfinished_policy,generation_from
+        ) VALUES ('{rule_id}','{owner['id']}','{series_id}',1,'fixed','day',1,'{yesterday}',
+            'planned_date','UTC','replace','{yesterday}T00:00:00Z');
+        INSERT INTO public.tasks(
+            id,user_id,title,planned_date,recurring_series_id,recurrence_rule_id,recurrence_index,
+            original_scheduled_date,original_available_at,original_expires_on,original_expires_at,
+            recurrence_policy,keep_outstanding_override,recurrence_outcome,recurrence_revision,
+            recurrence_calendar_anchor_date,status,is_done
+        ) VALUES ('{root_id}','{owner['id']}','Synthetic yesterday slot','{yesterday}','{series_id}','{rule_id}',0,
+            '{yesterday}',recurrence_private.resolve_boundary('{yesterday}','UTC'),'{today}',
+            recurrence_private.resolve_boundary('{today}','UTC'),'replace',false,'pending',1,'{yesterday}','todo',false);
+        COMMIT;
+    """, user='supabase_admin')
+    result = json.loads(sql(stack.db, 'SELECT recurrence_private.run_reconciliation_batch(10,10)',
+                            user='supabase_admin'))
+    generated = sql(stack.db,
+                    f"SELECT priority_id::text||':'||priority_overridden::text FROM public.tasks WHERE recurring_series_id='{series_id}' AND recurrence_index=1",
+                    user='supabase_admin')
+    expired = sql(stack.db,
+                  f"SELECT recurrence_outcome FROM public.tasks WHERE id='{root_id}'",
+                  user='supabase_admin')
+    assert expired == 'missed', 'fixed Replace worker did not reconcile the expired synthetic occurrence'
+    assert generated == f"{priority_id}:false", \
+        'fixed reconciliation worker did not create a template-priority occurrence'
+    assert result.get('generated', 0) >= 1 and result.get('expired_existing', 0) >= 1, \
+        'fixed reconciliation worker did not report bounded generation and expiry work'
 
 
 def validate_owner_api(stack, owner, other, ids):
@@ -601,12 +775,30 @@ def run_cli_recovery_mode(schema_mode, names):
             enable_local_conversion(source)
             historical = create_owned_records(source, owner, other)
             source.apply_migration_files([PRIORITY_MIGRATION])
+            enable_local_priority_lifecycle_rpcs(source)
             assert sql(source.db,
                        f"SELECT priority_id IS NULL AND priority_overridden=false FROM public.tasks WHERE id='{historical['task_id']}'",
                        user='supabase_admin') == 't', 'priority migration assigned or overrode a pre-existing task'
             assert sql(source.db,
                        f"SELECT template_priority_id IS NULL FROM public.recurring_series WHERE id='{historical['series_id']}'",
                        user='supabase_admin') == 't', 'priority migration assigned a pre-existing series template'
+            null_series_revision, null_rule_id = sql(
+                source.db,
+                f"SELECT generation_revision::text||':'||current_rule_id::text FROM public.recurring_series WHERE id='{historical['series_id']}'",
+                user='supabase_admin',
+            ).split(':')
+            status, null_materialization = http(
+                source.db, 'rest:3000', 'POST', '/rpc/ensure_recurring_occurrence',
+                headers=app_headers(source, owner['access']),
+                body={'p_series_id': historical['series_id'], 'p_rule_id': null_rule_id,
+                      'p_slot_index': 1, 'p_request_id': str(uuid.uuid4()),
+                      'p_expected_series_revision': int(null_series_revision)},
+            )
+            assert status == 200 and null_materialization.get('resolution') == 'created' and \
+                sql(source.db,
+                    f"SELECT priority_id IS NULL AND priority_overridden=false FROM public.tasks WHERE id='{null_materialization['task_id']}'",
+                    user='supabase_admin') == 't', \
+                'fixed materialization from a pre-priority NULL template did not preserve No priority'
             future = create_and_login(source, f'cli-future-{source.tag}@example.invalid')
             future_rows = http(source.db, 'rest:3000', 'GET', '/task_priorities?select=id,user_id',
                                headers=app_headers(source, future['access']))
@@ -627,6 +819,8 @@ def run_cli_recovery_mode(schema_mode, names):
             validate_owner_api(source, owner, other, ids)
             if priorities:
                 validate_priority_api(source, owner, other, ids)
+                validate_completion_priority_inheritance(source, owner, ids['priority_id'])
+                validate_fixed_worker_priority_inheritance(source, owner, ids['priority_id'])
         else:
             validate_pre_recurrence_api(source, owner, other, ids)
         if recurrence:

@@ -28,7 +28,12 @@
             >
             @if (priority(); as priority) {
                 <span aria-hidden="true">·</span>
-                <span [style.color]="priority.text_color">{{ priority.name }}</span>
+                <span
+                    class="priority-indicator"
+                    [style.color]="priority.text_color"
+                    [style.backgroundColor]="priority.background_color">
+                    {{ priority.name }}
+                </span>
             }
             <span aria-hidden="true">·</span>
             <time [attr.datetime]="projection().originalScheduledDate">{{
