@@ -601,6 +601,40 @@ describe('TaskRowComponent More actions', () => {
         expect(document.querySelector('[role="menu"]')?.textContent).not.toContain('Repeat…');
     });
 
+    it('offers owner-provided priority choices and emits the selected task priority', async () => {
+        const { fixture, trigger } = await setup();
+        fixture.componentRef.setInput('priorities', [
+            {
+                id: 'priority-high', user_id: 'user-1', name: 'High', sort_order: 10,
+                text_color: '#FFFFFF', background_color: '#AD3029', icon_identifier: 'flag',
+                is_default: false, archived_at: null, created_at: '', updated_at: '',
+            },
+            {
+                id: 'priority-normal', user_id: 'user-1', name: 'Normal', sort_order: 20,
+                text_color: '#FFFFFF', background_color: '#176C84', icon_identifier: null,
+                is_default: true, archived_at: null, created_at: '', updated_at: '',
+            },
+        ]);
+        fixture.componentRef.setInput('task', {
+            ...fixture.componentInstance.task(),
+            priority_id: 'priority-high',
+        });
+        const changed = vi.fn();
+        fixture.componentInstance.priorityChange.subscribe(changed);
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('[aria-label="Priority: High"]')).toBeTruthy();
+        trigger.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+
+        const normal = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"] a'))
+            .find((item) => item.textContent?.trim() === 'Normal');
+        expect(normal).toBeTruthy();
+        normal!.click();
+        fixture.detectChanges();
+        expect(changed).toHaveBeenCalledExactlyOnceWith({ taskId: 'menu-task', priorityId: 'priority-normal' });
+    });
+
     it('offers Repeat only for an incomplete ordinary task when recurrence is enabled', async () => {
         const { fixture, trigger } = await setup();
         fixture.componentRef.setInput('recurrenceEnabled', true);

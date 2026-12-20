@@ -26,6 +26,10 @@
                 >Projected ·
                 {{ projection().dateField === 'planned_date' ? 'Planned' : 'Due' }}</span
             >
+            @if (priority(); as priority) {
+                <span aria-hidden="true">·</span>
+                <span [style.color]="priority.text_color">{{ priority.name }}</span>
+            }
             <span aria-hidden="true">·</span>
             <time [attr.datetime]="projection().originalScheduledDate">{{
                 projection().originalScheduledDate | date: 'mediumDate'

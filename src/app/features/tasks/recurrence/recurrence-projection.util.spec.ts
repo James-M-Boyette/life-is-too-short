@@ -52,6 +52,7 @@ function makeSeries(id: string, overrides: Partial<RecurringSeries> = {}): Recur
         template_title: `Task ${id}`,
         template_description: null,
         template_project_id: null,
+            template_priority_id: 'priority-high',
         current_rule_id: `rule-${id}`,
         generation_revision: 2,
         last_generated_rule_id: null,
@@ -211,6 +212,7 @@ describe('evaluateFixedOccurrenceProjections', () => {
             originalScheduledDate: '2026-03-01',
             expiresOn: null,
             title: 'Task series-a',
+            priorityId: 'priority-high',
         });
         expect('id' in result.projections[0]).toBe(false);
         expect(result.projections[0].slotKey).toBe('["series-a","rule-series-a",0]');

@@ -148,6 +148,16 @@
                 </span>
             }
             <div class="task-date-tags">
+                @if (priority(); as priority) {
+                    <span
+                        class="priority-indicator"
+                        role="img"
+                        [attr.aria-label]="'Priority: ' + priority.name"
+                        [style.color]="priority.text_color"
+                        [style.backgroundColor]="priority.background_color">
+                        {{ priority.name }}
+                    </span>
+                }
                 @if (recurring()) {
                     <span
                         class="recurring-indicator"

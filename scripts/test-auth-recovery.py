@@ -31,6 +31,7 @@ LABEL = 'life-is-too-short.disposable'
 OWNER_LABEL = 'auth-recovery'
 BASELINE = '20261008000000_baseline.sql'
 BROADCAST = '20261109060000_add_private_task_broadcast.sql'
+PRIORITY_MIGRATION = '20261217000000_add_task_priorities.sql'
 APP_TABLES = [
     'public.projects',
     'public.tasks',
@@ -45,6 +46,7 @@ APP_TABLES = [
 ]
 AUTH_TABLES = ['auth.users', 'auth.identities']
 OPERATIONAL_APP_TABLES = ['recurrence_private.conversion_controls']
+PRIORITY_APP_TABLES = APP_TABLES + ['public.task_priorities']
 
 
 def run(args, *, data=None, check=True, timeout=60, env=None):
@@ -229,10 +231,18 @@ class Stack:
         return self
 
     def apply_application_migrations(self, names, *, schema_mode='recurrence-installed'):
-        migration_names = names if schema_mode == 'recurrence-installed' else names[:8]
-        if schema_mode not in ('pre-recurrence', 'recurrence-installed'):
+        if schema_mode == 'pre-recurrence':
+            migration_names = names[:8]
+        elif schema_mode == 'recurrence-installed':
+            migration_names = names
+        elif schema_mode == 'priority-installed':
+            migration_names = [*names, PRIORITY_MIGRATION]
+        else:
             raise RuntimeError('unsupported synthetic recovery schema mode')
-        for name in migration_names[migration_names.index(BASELINE):]:
+        self.apply_migration_files(migration_names[migration_names.index(BASELINE):])
+
+    def apply_migration_files(self, migration_names):
+        for name in migration_names:
             path = ROOT / 'supabase/migrations' / name
             result = run(
                 ['docker', 'exec', '-i', self.db, 'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1',
@@ -300,7 +310,7 @@ def create_and_login(stack, email):
             'access': session['access_token'], 'refresh': session['refresh_token']}
 
 
-def create_owned_records(stack, user, other):
+def create_owned_records(stack, user, other, *, priorities=False):
     headers = app_headers(stack, user['access'])
     status, project = http(stack.db, 'rest:3000', 'POST', '/projects?select=id,user_id,name',
                            headers={**headers, 'Prefer': 'return=representation'},
@@ -313,12 +323,31 @@ def create_owned_records(stack, user, other):
     assert status == 201 and other_project and other_project[0]['user_id'] == other['id'], \
         f'second owner project creation through PostgREST failed (HTTP {status}, error code {other_project.get("code") if isinstance(other_project, dict) else "none"})'
     planned = sql(stack.db, 'SELECT (current_date + 7)::text')
-    status, task = http(stack.db, 'rest:3000', 'POST', '/tasks?select=id,user_id,title,updated_at,planned_date,project_id',
+    status, task = http(stack.db, 'rest:3000', 'POST', '/tasks?select=id,user_id,title,updated_at,planned_date,project_id,priority_id',
                         headers={**headers, 'Prefer': 'return=representation'},
                         body={'user_id': user['id'], 'title': 'Synthetic recurring routine', 'project_id': project[0]['id'],
                               'planned_date': planned, 'is_done': False, 'status': 'todo'})
     assert status == 201 and task and task[0]['user_id'] == user['id'], \
         f'owner task creation through PostgREST failed (HTTP {status}, error code {task.get("code") if isinstance(task, dict) else "none"})'
+    high_priority_id = None
+    if priorities:
+        status, normal_rows = http(stack.db, 'rest:3000', 'GET',
+                                   f"/task_priorities?user_id=eq.{user['id']}&name=eq.Normal&select=id",
+                                   headers=headers)
+        assert status == 200 and len(normal_rows) == 1 and task[0]['priority_id'] == normal_rows[0]['id'], \
+            "new ordinary task did not receive the owner's Normal default"
+        status, high_rows = http(stack.db, 'rest:3000', 'GET',
+                                 f"/task_priorities?user_id=eq.{user['id']}&name=eq.High&select=id",
+                                 headers=headers)
+        assert status == 200 and len(high_rows) == 1, 'priority definitions were not provisioned for the synthetic owner'
+        high_priority_id = high_rows[0]['id']
+        status, changed = http(stack.db, 'rest:3000', 'PATCH',
+                               f"/tasks?id=eq.{task[0]['id']}&select=id,priority_id,updated_at",
+                               headers={**headers, 'Prefer': 'return=representation'},
+                               body={'priority_id': high_priority_id})
+        assert status == 200 and changed[0]['priority_id'] == high_priority_id, \
+            'priority assignment through authenticated PostgREST failed'
+        task[0]['updated_at'] = changed[0]['updated_at']
     request_id = str(uuid.uuid4())
     rule = {'mode': 'fixed', 'frequency': 'day', 'interval': 1, 'weekdays': None,
             'anchor_date': planned, 'end_date': None, 'date_field': 'planned_date',
@@ -328,9 +357,42 @@ def create_owned_records(stack, user, other):
                                                   'p_expected_updated_at': task[0]['updated_at'], 'p_rule': rule})
     assert status == 200 and receipt and receipt.get('series_id') and receipt.get('rule_id'), \
         'recurring conversion RPC through authenticated PostgREST failed'
+    if priorities:
+        assert sql(stack.db, f"SELECT template_priority_id='{high_priority_id}' FROM public.recurring_series WHERE id=(SELECT recurring_series_id FROM public.tasks WHERE id='{task[0]['id']}')", user='supabase_admin') == 't', \
+            'conversion did not copy the source task priority into the series template'
     return {'owner_project_id': project[0]['id'], 'other_project_id': other_project[0]['id'],
             'task_id': task[0]['id'], 'series_id': receipt['series_id'], 'rule_id': receipt['rule_id'],
-            'request_id': request_id}
+            'request_id': request_id, 'priority_id': high_priority_id}
+
+
+def validate_priority_api(stack, owner, other, ids):
+    other_headers = app_headers(stack, other['access'])
+    status, foreign_rows = http(stack.db, 'rest:3000', 'GET',
+                                f"/task_priorities?user_id=eq.{other['id']}&select=id",
+                                headers=other_headers)
+    assert status == 200 and len(foreign_rows) == 3, 'second owner did not receive its own seeded priorities'
+    for account in (owner, other):
+        status, rows = http(stack.db, 'rest:3000', 'GET', '/task_priorities?select=id,user_id',
+                            headers=app_headers(stack, account['access']))
+        assert status == 200 and len(rows) == 3 and all(row['user_id'] == account['id'] for row in rows), \
+            'task priority catalog did not remain owner-scoped'
+    headers = app_headers(stack, owner['access'])
+    status, changed = http(stack.db, 'rest:3000', 'PATCH',
+                           f"/tasks?id=eq.{ids['task_id']}&select=id,priority_id,priority_overridden",
+                           headers={**headers, 'Prefer': 'return=representation'}, body={'priority_id': None})
+    assert status == 200 and changed[0]['priority_id'] is None and changed[0]['priority_overridden'] is True, \
+        'clearing a recurring task priority did not record an occurrence override'
+    status, _ = http(stack.db, 'rest:3000', 'PATCH',
+                     f"/tasks?id=eq.{ids['task_id']}",
+                     headers={**headers, 'Prefer': 'return=representation'},
+                     body={'priority_id': foreign_rows[0]['id']})
+    assert status >= 400, "same-owner foreign key accepted another owner's priority"
+    assert sql(stack.db, f"SELECT template_priority_id='{ids['priority_id']}' FROM public.recurring_series WHERE id='{ids['series_id']}'", user='supabase_admin') == 't', \
+        'an occurrence priority update changed the immutable series template priority'
+    status, _ = http(stack.db, 'rest:3000', 'PATCH',
+                     f"/task_priorities?id=eq.{ids['priority_id']}",
+                     headers={**headers, 'Prefer': 'return=representation'}, body={'name': 'Changed'})
+    assert status in (401, 403), 'client could modify server-provisioned priority definitions'
 
 
 def validate_owner_api(stack, owner, other, ids):
@@ -426,8 +488,8 @@ def export_with_pinned_supabase_cli(stack, schema_mode):
     auth_tables = sql(stack.db, "SELECT tablename FROM pg_tables WHERE schemaname='auth' ORDER BY tablename",
                       user='supabase_admin').splitlines()
     excluded_auth_tables = [f'auth.{name}' for name in auth_tables if name not in ('users', 'identities')]
-    excluded_operational_tables = (OPERATIONAL_APP_TABLES
-                                   if schema_mode == 'recurrence-installed' else [])
+    installed = schema_mode in ('recurrence-installed', 'priority-installed')
+    excluded_operational_tables = OPERATIONAL_APP_TABLES if installed else []
     excluded_tables = excluded_auth_tables + excluded_operational_tables
     schemas = ('auth,public,project_hierarchy_private' if schema_mode == 'pre-recurrence'
                else 'auth,public,project_hierarchy_private,recurrence_private')
@@ -438,7 +500,8 @@ def export_with_pinned_supabase_cli(stack, schema_mode):
         seed_path = temp_path / 'validator-seed.sql'
         version_path = temp_path / 'cli-version.txt'
         seed_tables = (['public.projects', 'public.tasks', 'project_hierarchy_private.account_guards']
-                       if schema_mode == 'pre-recurrence' else APP_TABLES)
+                       if schema_mode == 'pre-recurrence' else
+                       PRIORITY_APP_TABLES if schema_mode == 'priority-installed' else APP_TABLES)
         seed_lines = ['-- PostgreSQL database dump']
         for table in seed_tables:
             schema, name = table.split('.', 1)
@@ -498,7 +561,8 @@ foreach ($table in $excludedTables) { $cliArguments += @('--exclude', $table) }
         headers = re.findall(r'^COPY\s+"?([\w]+)"?\."?([\w]+)"?\s*\(', dump_text, re.M)
         observed = [f'{schema}.{table}' for schema, table in headers]
         expected_app = (['public.projects', 'public.tasks', 'project_hierarchy_private.account_guards']
-                        if schema_mode == 'pre-recurrence' else APP_TABLES)
+                        if schema_mode == 'pre-recurrence' else
+                        PRIORITY_APP_TABLES if schema_mode == 'priority-installed' else APP_TABLES)
         expected_tables = set(['auth.users', 'auth.identities', *expected_app])
         if set(observed) != expected_tables or len(observed) != len(expected_tables):
             raise RuntimeError(f'pinned CLI emitted unexpected table coverage in {schema_mode} mode')
@@ -519,21 +583,50 @@ foreach ($table in $excludedTables) { $cliArguments += @('--exclude', $table) }
 
 
 def run_cli_recovery_mode(schema_mode, names):
-    recurrence = schema_mode == 'recurrence-installed'
+    recurrence = schema_mode in ('recurrence-installed', 'priority-installed')
+    priorities = schema_mode == 'priority-installed'
     source = target = None
     try:
         source = Stack(f'cli-{schema_mode}-source')
         source.start()
-        source.apply_application_migrations(names, schema_mode=schema_mode)
+        if priorities:
+            # Establish pre-migration accounts, task rows, and a recurring series
+            # so the priority migration's existing-owner backfill is exercised.
+            source.apply_application_migrations(names, schema_mode='pre-recurrence')
+            assert auth_settings(source)
+            owner = create_and_login(source, f'cli-owner-{source.tag}@example.invalid')
+            other = create_and_login(source, f'cli-other-{source.tag}@example.invalid')
+            create_pre_recurrence_records(source, owner, other)
+            source.apply_migration_files(names[8:])
+            enable_local_conversion(source)
+            historical = create_owned_records(source, owner, other)
+            source.apply_migration_files([PRIORITY_MIGRATION])
+            assert sql(source.db,
+                       f"SELECT priority_id IS NULL AND priority_overridden=false FROM public.tasks WHERE id='{historical['task_id']}'",
+                       user='supabase_admin') == 't', 'priority migration assigned or overrode a pre-existing task'
+            assert sql(source.db,
+                       f"SELECT template_priority_id IS NULL FROM public.recurring_series WHERE id='{historical['series_id']}'",
+                       user='supabase_admin') == 't', 'priority migration assigned a pre-existing series template'
+            future = create_and_login(source, f'cli-future-{source.tag}@example.invalid')
+            future_rows = http(source.db, 'rest:3000', 'GET', '/task_priorities?select=id,user_id',
+                               headers=app_headers(source, future['access']))
+            assert future_rows[0] == 200 and len(future_rows[1]) == 3 and \
+                all(row['user_id'] == future['id'] for row in future_rows[1]), \
+                'new Auth user was not provisioned with three owner priorities'
+        else:
+            source.apply_application_migrations(names, schema_mode=schema_mode)
         if recurrence:
             enable_local_conversion(source)
-        assert auth_settings(source)
-        owner = create_and_login(source, f'cli-owner-{source.tag}@example.invalid')
-        other = create_and_login(source, f'cli-other-{source.tag}@example.invalid')
-        ids = (create_owned_records(source, owner, other) if recurrence
-               else create_pre_recurrence_records(source, owner, other))
+        if not priorities:
+            assert auth_settings(source)
+            owner = create_and_login(source, f'cli-owner-{source.tag}@example.invalid')
+            other = create_and_login(source, f'cli-other-{source.tag}@example.invalid')
+        ids = create_owned_records(source, owner, other, priorities=priorities) if recurrence \
+            else create_pre_recurrence_records(source, owner, other)
         if recurrence:
             validate_owner_api(source, owner, other, ids)
+            if priorities:
+                validate_priority_api(source, owner, other, ids)
         else:
             validate_pre_recurrence_api(source, owner, other, ids)
         if recurrence:
@@ -542,7 +635,7 @@ def run_cli_recovery_mode(schema_mode, names):
         assert int(sql(source.db, 'SELECT count(*) FROM auth.sessions', user='supabase_admin')) >= 2
         assert int(sql(source.db, 'SELECT count(*) FROM auth.refresh_tokens', user='supabase_admin')) >= 2
         assert_catalog_integrity(source, recurrence=recurrence)
-        app_tables = APP_TABLES if recurrence else [
+        app_tables = (PRIORITY_APP_TABLES if priorities else APP_TABLES) if recurrence else [
             'public.projects', 'public.tasks', 'project_hierarchy_private.account_guards']
         tables = AUTH_TABLES + app_tables
         before = {table: table_hash(source, table) for table in tables}
@@ -774,7 +867,7 @@ def run_acceptance():
         report['source_access_token_rejected_by_replacement'] = True
         report['source_refresh_token_rejected_by_replacement'] = True
         cli_results = [run_cli_recovery_mode(mode, names)
-                       for mode in ('pre-recurrence', 'recurrence-installed')]
+                       for mode in ('pre-recurrence', 'recurrence-installed', 'priority-installed')]
         report['pinned_cli_schema_mode_roundtrips'] = cli_results
         report['auth_table_inventory_from_synthetic_gotrue'] = cli_results[-1]['auth_table_inventory']
         report['completed'] += [

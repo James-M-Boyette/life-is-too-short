@@ -12,6 +12,11 @@ export type Task = {
     completed_at: string | null;
     description: string | null;
 
+    /** Optional until the additive priority migration is installed on the target database. */
+    priority_id?: string | null;
+    /** True only for a recurring occurrence explicitly assigned a local priority. */
+    priority_overridden?: boolean;
+
     planned_date: string | null;
     due_date: string | null;
     due_at: string | null;

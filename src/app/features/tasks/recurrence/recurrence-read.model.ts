@@ -37,6 +37,8 @@ export interface RecurringSeries {
     readonly template_title: string;
     readonly template_description: string | null;
     readonly template_project_id: string | null;
+    /** Optional on legacy snapshots until the additive priorities migration is installed. */
+    readonly template_priority_id?: string | null;
     readonly current_rule_id: string;
     readonly generation_revision: number;
     readonly last_generated_rule_id: string | null;
@@ -92,6 +94,7 @@ export interface ProjectedOccurrence extends RecurrenceDateSlot {
     readonly title: string;
     readonly description: string | null;
     readonly projectId: string | null;
+    readonly priorityId?: string | null;
 }
 
 export interface ArchivedHistoryPage {

@@ -290,6 +290,7 @@ function validateSeries(row: Row): RecurringSeries {
     requiredString(row, 'template_title');
     nullableString(row, 'template_description');
     nullableString(row, 'template_project_id');
+    if ('template_priority_id' in row) nullableString(row, 'template_priority_id');
     if (!['active', 'paused', 'ended'].includes(String(row.state)))
         throw new Error('Invalid series state');
     if (!['fixed', 'after_completion'].includes(String(row.mode)))

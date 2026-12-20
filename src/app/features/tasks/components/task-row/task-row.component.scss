@@ -34,6 +34,16 @@ app-task-content-editor {
     min-width: 0;
 }
 
+.priority-indicator {
+    display: inline-flex;
+    align-items: center;
+    min-height: 1.25rem;
+    padding: 0 var(--space-2);
+    border-radius: var(--radius-sm);
+    font-size: 0.75rem;
+    line-height: 1.25rem;
+}
+
 :is(.task-primary-section, .left-column, .task-actions, .meta-row, .meta, .task-date-tags) {
     display: flex;
     align-items: center;

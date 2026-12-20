@@ -116,6 +116,12 @@
     "20261208000000_add_exact_recurring_occurrence_materialization.sql",
     "20261216000000_add_recurring_conversion_emergency_stop.sql"
   ],
+  "taskPriorityMigrationFiles": [
+    {
+      "name": "20261217000000_add_task_priorities.sql",
+      "sha256": "d261a987ec49f21e25f9992ffe3aacf65f537a8407a6e6011a26f877b2ca8076"
+    }
+  ],
   "excludedMigrationFiles": [
     {
       "name": "20261109060000_add_private_task_broadcast.sql",

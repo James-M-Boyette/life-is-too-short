@@ -5,6 +5,8 @@ import type { ProjectNode } from '@/features/projects/models/project.model';
 import { TaskRowComponent } from '@/features/tasks/components/task-row/task-row.component';
 import { ProjectedOccurrenceRowComponent } from '@/features/tasks/components/projected-occurrence-row/projected-occurrence-row.component';
 import type { Task } from '@/features/tasks/models/tasks.model';
+import type { TaskPriority } from '@/features/tasks/models/task-priority.model';
+import { sortTasksByPriority } from '@/features/tasks/utils/task-priority.util';
 import type { RecurringTaskActionRequest } from '@/features/tasks/models/recurring-task-action.model';
 import type {
     MaterializedTaskAction,
@@ -48,6 +50,8 @@ export class TaskListComponent {
     readonly projectionStatus = input<'disabled' | 'loading' | 'ready' | 'unavailable'>('disabled');
     readonly materializedTaskAction = input<MaterializedTaskAction | null>(null);
     readonly contentFeedback = input<Partial<Record<string, TaskContentFeedback>>>({});
+    readonly priorities = input<readonly TaskPriority[]>([]);
+    readonly prioritySortEnabled = input(false);
     readonly groups = input<TaskListGroup[]>([]);
     readonly planningTransition = input<TaskGroupPlanningTransition | null>(null);
     readonly projects = input<ProjectNode[]>([]);
@@ -79,6 +83,7 @@ export class TaskListComponent {
     readonly projectedActionRequested = output<ProjectedOccurrenceActionRequest>();
     readonly projectedSeriesActionRequested = output<ProjectedSeriesActionRequest>();
     readonly materializedTaskActionHandled = output<string>();
+    readonly priorityChange = output<{ taskId: string; priorityId: string | null }>();
 
     private readonly planningInsertionTarget =
         viewChild<ElementRef<HTMLElement>>('planningInsertionTarget');
@@ -86,23 +91,35 @@ export class TaskListComponent {
         if (!this.draggable()) return null;
         const transition = this.planningTransition();
         if (!transition) return null;
-        const source = this.groups().find((group) => group.id === transition.sourceGroupId);
-        const target = this.groups().find((group) => group.id === transition.targetGroupId);
+        const source = this.displayGroups().find((group) => group.id === transition.sourceGroupId);
+        const target = this.displayGroups().find((group) => group.id === transition.targetGroupId);
         return source?.tasks.length && target ? { source, target, transition } : null;
     });
+    protected readonly displayGroups = computed(() =>
+        this.groups().map((group) => ({
+            ...group,
+            tasks: this.prioritySortEnabled()
+                ? sortTasksByPriority(group.tasks, this.priorities())
+                : group.tasks,
+        })),
+    );
     protected readonly displayTasks = computed(() =>
-        this.groups().length ? this.groups().flatMap((group) => group.tasks) : this.tasks(),
+        this.displayGroups().length
+            ? this.displayGroups().flatMap((group) => group.tasks)
+            : this.prioritySortEnabled()
+              ? sortTasksByPriority(this.tasks(), this.priorities())
+              : this.tasks(),
     );
     protected readonly groupByTask = computed(() => {
         const result = new Map<string, TaskListGroup>();
-        for (const group of this.groups()) {
+        for (const group of this.displayGroups()) {
             for (const task of group.tasks) result.set(task.id, group);
         }
         return result;
     });
     protected readonly groupHeaders = computed(() => {
         const result = new Map<string, TaskListGroup>();
-        for (const group of this.groups()) {
+        for (const group of this.displayGroups()) {
             if (group.tasks.length) result.set(group.tasks[0].id, group);
         }
         return result;
@@ -260,6 +277,7 @@ export class TaskListComponent {
                     return;
                 }
             }
+            if (this.prioritySortEnabled()) return;
             if (event.previousIndex === event.currentIndex) {
                 return;
             }

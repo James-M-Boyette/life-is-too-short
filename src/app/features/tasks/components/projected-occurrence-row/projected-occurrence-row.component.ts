@@ -20,6 +20,7 @@ import type {
     ProjectedOccurrenceActionRequest,
     ProjectedSeriesActionRequest,
 } from '@/features/tasks/models/recurring-task-action.model';
+import type { TaskPriority } from '@/features/tasks/models/task-priority.model';
 import type { ProjectedOccurrence } from '@/features/tasks/recurrence/recurrence-read.model';
 
 @Component({
@@ -31,6 +32,7 @@ import type { ProjectedOccurrence } from '@/features/tasks/recurrence/recurrence
 })
 export class ProjectedOccurrenceRowComponent {
     readonly projection = input.required<ProjectedOccurrence>();
+    readonly priorities = input<readonly TaskPriority[]>([]);
     readonly disabled = input(false);
     readonly canManageSeries = input(false);
 
@@ -46,6 +48,9 @@ export class ProjectedOccurrenceRowComponent {
         dots: IconDots,
         repeat: IconRepeat,
     };
+    protected readonly priority = computed(
+        () => this.priorities().find((item) => item.id === this.projection().priorityId) ?? null,
+    );
     protected readonly menuItems = computed<MenuItem[]>(() => {
         const blocked = this.disabled();
         const occurrence: MenuItem[] = [

@@ -16,6 +16,7 @@ import { AuthStore } from '@/shared/supabase/auth.store';
 import { CalendarClockService } from '@/shared/services/calendar-clock.service';
 import type { Project } from '@/features/projects/models/project.model';
 import type { Task } from '@/features/tasks/models/tasks.model';
+import type { TaskPriority } from '@/features/tasks/models/task-priority.model';
 import type {
     ProjectedOccurrence,
     RecurrenceAwareWorkingSet,
@@ -45,6 +46,10 @@ describe('TasksPage', () => {
     afterEach(() => vi.useRealTimers());
     const viewport = new BehaviorSubject({ matches: false, breakpoints: {} });
     const tasks = signal<Task[]>([]);
+    const priorities = signal<readonly TaskPriority[]>([]);
+    const prioritiesAvailable = signal(false);
+    const prioritiesLoading = signal(false);
+    const prioritiesError = signal<string | null>(null);
     const recurrenceServerSnapshot = signal<RecurrenceAwareWorkingSet | null>(null);
     const fixedOccurrenceProjections = signal<FixedProjectionEvaluation | null>(null);
     const fixedOccurrenceProjectionStatus = signal<'disabled' | 'loading' | 'ready' | 'unavailable'>(
@@ -101,6 +106,10 @@ describe('TasksPage', () => {
         for (const operation of [toggleDone, updateProject, remove]) operation.mockReset().mockResolvedValue(undefined);
         viewport.next({ matches: false, breakpoints: {} });
         projects.set([]);
+        priorities.set([]);
+        prioritiesAvailable.set(false);
+        prioritiesLoading.set(false);
+        prioritiesError.set(null);
         mutating.set(false);
         userId.set('user-1');
         sessionGeneration.set(0);
@@ -163,7 +172,9 @@ describe('TasksPage', () => {
                 { provide: CalendarClockService, useValue: { today: calendarDay } },
                 { provide: TASK_SYNC_CONFIG, useValue: syncConfig },
                 { provide: TasksStore, useValue: {
-                    tasks, updatePlannedDate, updateDueDate, updateTaskPosition, updateContent, toggleDone, updateProject, remove, refreshTasks, refreshRecurringManagementPage, recurringManagementPageCursor: () => managementCursor(), mutating, error: storeError, loading,
+                    tasks, priorities, prioritiesAvailable, prioritiesLoading, prioritiesError,
+                    retryTaskPriorities: vi.fn(), setTaskPriority: vi.fn(),
+                    updatePlannedDate, updateDueDate, updateTaskPosition, updateContent, toggleDone, updateProject, remove, refreshTasks, refreshRecurringManagementPage, recurringManagementPageCursor: () => managementCursor(), mutating, error: storeError, loading,
                     convertTaskToRecurring, retryRecurringTaskConversion, hasPendingRecurringTaskConversion,
                     skipRecurringOccurrence, pauseRecurringSeries, endRecurringSeries,
                     completeRecurringOccurrence,
