@@ -35,6 +35,11 @@
     </section>
 
     <section class="recurring-preview__tasks" aria-label="Synthetic task preview">
+        @if (scrollFixtureTaskCount) {
+            <p class="recurring-preview__hint" role="status">
+                Scroll fixture active: {{ scrollFixtureTaskCount }} additional synthetic tasks.
+            </p>
+        }
         <app-task-list
             [tasks]="tasks()"
             [priorities]="priorities"

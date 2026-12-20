@@ -730,7 +730,7 @@ describe('TaskRowComponent More actions', () => {
         expect(document.activeElement).toBe(trigger);
     });
 
-    it('opens the Priority submenu on first mouse hover after opening the actions menu', async () => {
+    it('opens the Priority submenu on first mouse hover and permits pointer selection', async () => {
         const { fixture, trigger } = await setup();
         fixture.componentRef.setInput('priorities', [
             {
@@ -747,7 +747,12 @@ describe('TaskRowComponent More actions', () => {
                 updated_at: '',
             },
         ]);
+        const changed = vi.fn();
+        fixture.componentInstance.priorityChange.subscribe(changed);
         fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('p-tieredmenu').getAttribute('breakpoint')).toBe(
+            '768px',
+        );
         trigger.click();
         fixture.detectChanges();
         await fixture.whenStable();
@@ -761,7 +766,17 @@ describe('TaskRowComponent More actions', () => {
         await fixture.whenStable();
 
         expect(document.querySelectorAll('[role="menu"]')).toHaveLength(2);
-        expect(document.querySelector('[role="menu"] [aria-label="High"]')).toBeTruthy();
+        const high = document.querySelector<HTMLElement>('[role="menu"] [aria-label="High"]');
+        expect(high).toBeTruthy();
+        high!.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+        high!.querySelector('a')!.click();
+        fixture.detectChanges();
+
+        expect(changed).toHaveBeenCalledExactlyOnceWith({
+            taskId: 'menu-task',
+            priorityId: 'priority-high',
+        });
+        expect(document.querySelectorAll('[role="menu"]')).toHaveLength(0);
     });
 
     it('offers Repeat only for an incomplete ordinary task when recurrence is enabled', async () => {
