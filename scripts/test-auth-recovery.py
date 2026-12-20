@@ -1073,7 +1073,7 @@ def run_acceptance():
         report['pinned_cli_schema_mode_roundtrips'] = cli_results
         report['auth_table_inventory_from_synthetic_gotrue'] = cli_results[-1]['auth_table_inventory']
         report['completed'] += [
-            'pinned Supabase CLI v2.120.0 exports and transactionally restores both supported schema modes through Windows PowerShell 5.1',
+            'pinned Supabase CLI v2.120.0 exports and transactionally restores all three supported schema modes through Windows PowerShell 5.1',
             'CLI Auth COPY coverage is allowlisted to users and identities; all other discovered Auth tables are excluded',
             'CLI dump hashes are rechecked before restore and complete COPY/footer framing is validated',
         ]

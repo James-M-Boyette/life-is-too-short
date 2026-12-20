@@ -61,6 +61,33 @@ describe('RecurringTasksPreviewComponent', () => {
         expect(fixture.nativeElement.textContent).toContain('Saved preview rule');
     });
 
+    it('shows synthetic assigned priorities and carries the converted template to projections', () => {
+        const initialIndicators = fixture.nativeElement.querySelectorAll('.priority-indicator');
+        expect(
+            Array.from(initialIndicators, (indicator: HTMLElement) => indicator.textContent.trim()),
+        ).toEqual(['High', 'Normal']);
+
+        fixture.componentInstance['completeLocalConversion']({
+            mode: 'fixed',
+            frequency: 'week',
+            interval: 1,
+            weekdays: [2],
+            anchorDate: '2026-12-08',
+            endDate: null,
+            dateField: 'planned_date',
+            timeZone: 'UTC',
+            unfinishedPolicy: 'replace',
+        });
+        fixture.detectChanges();
+
+        const projected = fixture.nativeElement.querySelector(
+            '.projected-row .priority-indicator',
+        ) as HTMLElement;
+        expect(projected.textContent.trim()).toBe('High');
+        expect(projected.style.color).toBe('rgb(255, 255, 255)');
+        expect(projected.style.backgroundColor).toBe('rgb(173, 48, 41)');
+    });
+
     it('previews Skip, Pause, Resume and End through the real task menu with local confirmations', async () => {
         fixture.componentInstance['completeLocalConversion']({
             mode: 'fixed',

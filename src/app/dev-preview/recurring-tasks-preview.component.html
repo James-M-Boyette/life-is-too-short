@@ -37,13 +37,15 @@
     <section class="recurring-preview__tasks" aria-label="Synthetic task preview">
         <app-task-list
             [tasks]="tasks()"
+            [priorities]="priorities"
             [recurrenceEnabled]="true"
             [recurrenceSnapshot]="recurrenceSnapshot()"
             [hasPendingSeriesOperation]="hasNoPendingOperation"
             (repeatRequested)="openRepeat($event)"
             (recurringActionRequested)="requestRecurringAction($event)"
             (scheduleRequested)="openLocalSchedule($event)"
-            (toggleDone)="taskCompleted($event)" />
+            (toggleDone)="taskCompleted($event)"
+            (priorityChange)="changeTaskPriority($event)" />
     </section>
 
     <section
@@ -76,6 +78,7 @@
         <h3>{{ projectionScope() | titlecase }} · {{ projectionDate() | date: 'mediumDate' }}</h3>
         <app-task-list
             [tasks]="materializedTask() ? [materializedTask()!] : []"
+            [priorities]="priorities"
             [projections]="projectedOccurrences()"
             [projectionStatus]="'ready'"
             [materializedTaskAction]="materializedAction()"
@@ -88,6 +91,7 @@
             (toggleDone)="taskCompleted($event)"
             (scheduleRequested)="openLocalSchedule($event)"
             (recurringActionRequested)="requestRecurringAction($event)"
+            (priorityChange)="changeTaskPriority($event)"
             emptyMessage="No materialized occurrences." />
         @if (projectionMessage(); as message) {
             <p role="status">{{ message }}</p>
