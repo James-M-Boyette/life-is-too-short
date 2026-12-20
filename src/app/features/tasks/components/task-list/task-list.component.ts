@@ -6,6 +6,7 @@ import { TaskRowComponent } from '@/features/tasks/components/task-row/task-row.
 import { ProjectedOccurrenceRowComponent } from '@/features/tasks/components/projected-occurrence-row/projected-occurrence-row.component';
 import type { Task } from '@/features/tasks/models/tasks.model';
 import type { TaskPriority } from '@/features/tasks/models/task-priority.model';
+import type { RecurringTaskActionContext } from '@/features/tasks/models/recurring-task-action.model';
 import { sortTasksByPriority } from '@/features/tasks/utils/task-priority.util';
 import type { RecurringTaskActionRequest } from '@/features/tasks/models/recurring-task-action.model';
 import type {
@@ -125,37 +126,48 @@ export class TaskListComponent {
         return result;
     });
 
-    protected recurrenceContextFor(task: Task) {
-        if (!this.recurrenceEnabled()) return null;
+    protected readonly recurrenceContextsByTaskId = computed(() => {
+        const contexts = new Map<string, RecurringTaskActionContext>();
+        if (!this.recurrenceEnabled()) return contexts;
+
         const snapshot = this.recurrenceSnapshot();
-        if (
-            !snapshot ||
-            snapshot.ownerId !== task.user_id ||
-            snapshot.consistency.status !== 'consistent'
-        )
-            return null;
-        const recurringTask = task as Partial<{
-            recurring_series_id: string;
-            recurrence_rule_id: string;
-        }>;
-        if (!recurringTask.recurring_series_id || !recurringTask.recurrence_rule_id) return null;
-        const series =
-            snapshot.series.find((item) => item.id === recurringTask.recurring_series_id) ??
-            snapshot.managementPage.series.find(
-                (item) => item.id === recurringTask.recurring_series_id,
-            );
-        if (!series || series.user_id !== task.user_id) return null;
+        if (!snapshot || snapshot.consistency.status !== 'consistent') return contexts;
+
         const rules = [...snapshot.rules, ...snapshot.managementPage.currentRuleVersions];
-        const currentRule = rules.find(
-            (item) => item.id === series.current_rule_id && item.series_id === series.id,
-        );
-        if (!currentRule) return null;
-        const originRule =
-            rules.find(
-                (item) =>
-                    item.id === recurringTask.recurrence_rule_id && item.series_id === series.id,
-            ) ?? null;
-        return { series, currentRule, originRule };
+        for (const task of this.tasks()) {
+            if (snapshot.ownerId !== task.user_id) continue;
+
+            const recurringTask = task as Partial<{
+                recurring_series_id: string;
+                recurrence_rule_id: string;
+            }>;
+            if (!recurringTask.recurring_series_id || !recurringTask.recurrence_rule_id) continue;
+
+            const series =
+                snapshot.series.find((item) => item.id === recurringTask.recurring_series_id) ??
+                snapshot.managementPage.series.find(
+                    (item) => item.id === recurringTask.recurring_series_id,
+                );
+            if (!series || series.user_id !== task.user_id) continue;
+
+            const currentRule = rules.find(
+                (item) => item.id === series.current_rule_id && item.series_id === series.id,
+            );
+            if (!currentRule) continue;
+
+            const originRule =
+                rules.find(
+                    (item) =>
+                        item.id === recurringTask.recurrence_rule_id &&
+                        item.series_id === series.id,
+                ) ?? null;
+            contexts.set(task.id, { series, currentRule, originRule });
+        }
+        return contexts;
+    });
+
+    protected recurrenceContextFor(task: Task) {
+        return this.recurrenceContextsByTaskId().get(task.id) ?? null;
     }
 
     protected materializedActionFor(task: Task): MaterializedTaskAction | null {

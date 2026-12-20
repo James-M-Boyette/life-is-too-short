@@ -7,6 +7,7 @@ import { CdkDrag, CdkDropList } from '@angular/cdk/drag-drop';
 import { afterEach, beforeEach, vi } from 'vitest';
 import type { Task } from '@/features/tasks/models/tasks.model';
 import type { ProjectedOccurrence } from '@/features/tasks/recurrence/recurrence-read.model';
+import type { RecurrenceAwareWorkingSet } from '@/features/tasks/recurrence/recurrence-read.model';
 
 describe('TaskListComponent', () => {
     let component: TaskListComponent;
@@ -55,6 +56,111 @@ describe('TaskListComponent', () => {
         const rows = fixture.debugElement.queryAll(By.css('app-task-row'));
         expect(rows).toHaveLength(2);
         expect(rows.every((row) => row.componentInstance.disabled())).toBe(true);
+    });
+
+    it('keeps recurrence context references stable until relevant snapshot inputs change', () => {
+        const series = {
+            id: 'series-1',
+            user_id: 'owner-1',
+            state: 'active',
+            mode: 'fixed',
+            template_title: 'Recurring task',
+            template_description: null,
+            template_project_id: null,
+            current_rule_id: 'rule-1',
+            generation_revision: 1,
+            last_generated_rule_id: null,
+            last_generated_index: null,
+            reconciled_through: null,
+            advancing_task_id: null,
+            next_work_at: null,
+            created_at: '2026-01-01T00:00:00Z',
+            updated_at: '2026-01-01T00:00:00Z',
+        } as const;
+        const makeRule = (id: string, versionNo: number) => ({
+            id,
+            user_id: 'owner-1',
+            series_id: 'series-1',
+            mode: 'fixed',
+            version_no: versionNo,
+            definition_version: 1,
+            frequency: 'week',
+            interval: 1,
+            weekdays: [2],
+            anchor_date: '2026-01-06',
+            end_date: null,
+            date_field: 'planned_date',
+            timezone: 'UTC',
+            unfinished_policy: 'replace',
+            calendar_policy: 'clamp',
+            generation_from: '2026-01-06',
+            generation_until: null,
+            created_at: '2026-01-01T00:00:00Z',
+        } as const);
+        const firstRule = makeRule('rule-1', 1);
+        const secondRule = makeRule('rule-2', 2);
+        const recurringTask = {
+            id: 'task-1',
+            user_id: 'owner-1',
+            title: 'Recurring task',
+            recurring_series_id: 'series-1',
+            recurrence_rule_id: 'rule-1',
+            is_done: false,
+            status: 'pending',
+            completed_at: null,
+        } as unknown as Task;
+        const ordinaryTask = {
+            id: 'task-2',
+            user_id: 'owner-1',
+            title: 'Ordinary task',
+        } as Task;
+        const snapshot = {
+            ownerId: 'owner-1',
+            tasks: [recurringTask, ordinaryTask],
+            series: [series],
+            rules: [firstRule],
+            materializedSlots: [],
+            projectionHorizon: { fromDate: '2026-01-01', throughDate: '2026-03-31' },
+            managementPage: { series: [], currentRuleVersions: [], pageSize: 20, hasMore: false, nextCursor: null },
+            resourceLimits: { maxProjectionHorizonDays: 90, managementPageSizeMax: 100, maxResponseBytes: 1_000_000, statementTimeoutMs: 5_000, workingSetTaskLimit: null },
+            contractVersion: 1,
+            consistency: { status: 'consistent', reasons: [] },
+        } as unknown as RecurrenceAwareWorkingSet;
+
+        fixture.componentRef.setInput('tasks', [recurringTask, ordinaryTask]);
+        fixture.componentRef.setInput('recurrenceEnabled', true);
+        fixture.componentRef.setInput('recurrenceSnapshot', snapshot);
+        fixture.detectChanges();
+
+        const recurringRow = fixture.debugElement.queryAll(By.css('app-task-row'))[0]
+            .componentInstance as { recurrenceActionContext: () => { currentRule: { id: string } } | null };
+        const ordinaryRow = fixture.debugElement.queryAll(By.css('app-task-row'))[1]
+            .componentInstance as { recurrenceActionContext: () => unknown };
+        const firstContext = recurringRow.recurrenceActionContext();
+        expect(firstContext?.currentRule.id).toBe('rule-1');
+        expect(ordinaryRow.recurrenceActionContext()).toBeNull();
+
+        fixture.detectChanges();
+        fixture.detectChanges();
+        expect(recurringRow.recurrenceActionContext()).toBe(firstContext);
+
+        const revisedSnapshot = {
+            ...snapshot,
+            series: [{ ...series, current_rule_id: 'rule-2', generation_revision: 2 }],
+            rules: [firstRule, secondRule],
+        } as unknown as RecurrenceAwareWorkingSet;
+        fixture.componentRef.setInput('recurrenceSnapshot', revisedSnapshot);
+        fixture.detectChanges();
+        const revisedContext = recurringRow.recurrenceActionContext();
+        expect(revisedContext).not.toBe(firstContext);
+        expect(revisedContext?.currentRule.id).toBe('rule-2');
+
+        fixture.componentRef.setInput('recurrenceSnapshot', {
+            ...revisedSnapshot,
+            consistency: { status: 'inconsistent', reasons: ['test'] },
+        } as unknown as RecurrenceAwareWorkingSet);
+        fixture.detectChanges();
+        expect(recurringRow.recurrenceActionContext()).toBeNull();
     });
 
     function groupedList() {
