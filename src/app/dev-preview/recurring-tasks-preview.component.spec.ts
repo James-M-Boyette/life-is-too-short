@@ -1,4 +1,5 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { provideRouter } from '@angular/router';
 import { afterEach, vi } from 'vitest';
 
@@ -370,6 +371,54 @@ describe('RecurringTasksPreviewComponent', () => {
 
         expect(fixture.componentInstance['materializedTask']()).not.toBeNull();
         expect(fixture.nativeElement.querySelector('app-task-scheduler')).toBeTruthy();
+    });
+
+    it('keeps the materialized recurring task menu stable through repeated board checks', async () => {
+        fixture.componentInstance['completeLocalConversion']({
+            mode: 'fixed',
+            frequency: 'week',
+            interval: 1,
+            weekdays: [4],
+            anchorDate: '2026-12-08',
+            endDate: null,
+            dateField: 'planned_date',
+            timeZone: 'UTC',
+            unfinishedPolicy: 'replace',
+        });
+        fixture.detectChanges();
+        await chooseProjectedMenuAction('Edit task');
+
+        const cancelEdit = fixture.nativeElement.querySelector(
+            '[aria-label="Cancel editing task"]',
+        ) as HTMLButtonElement;
+        expect(cancelEdit).toBeTruthy();
+        cancelEdit.click();
+        fixture.detectChanges();
+
+        const taskRow = fixture.debugElement.query(By.css('app-task-row')).componentInstance as {
+            recurrenceActionContext: () => unknown;
+            menuItems: () => unknown;
+        };
+        const context = taskRow.recurrenceActionContext();
+        const menuItems = taskRow.menuItems();
+        const moreActions = fixture.nativeElement.querySelector(
+            'app-task-row .more-actions-btn',
+        ) as HTMLButtonElement;
+        moreActions.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+
+        for (let pass = 0; pass < 4; pass += 1) {
+            fixture.detectChanges();
+            await fixture.whenStable();
+        }
+
+        const menuText = document.querySelector('[role="menu"]')?.textContent ?? '';
+        expect(menuText).toContain('Priority');
+        expect(menuText).toContain('This occurrence');
+        expect(menuText).toContain('Repetition');
+        expect(taskRow.recurrenceActionContext()).toBe(context);
+        expect(taskRow.menuItems()).toBe(menuItems);
     });
 
     it('shows rule-cutover removal of unmaterialized slots while retaining persisted task rows', () => {
