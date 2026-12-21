@@ -20,6 +20,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 
@@ -50,6 +51,20 @@ AUTH_TABLES = ['auth.users', 'auth.identities']
 OPERATIONAL_APP_TABLES = ['recurrence_private.conversion_controls']
 PRIORITY_APP_TABLES = APP_TABLES + ['public.task_priorities']
 PRIORITY_CUSTOMIZED_APP_TABLES = PRIORITY_APP_TABLES + ['public.task_priority_preferences']
+
+
+class SyntheticApiRequestFailure(RuntimeError):
+    def __init__(self, process_exit_code, elapsed_seconds, http_status, failure_type):
+        self.process_exit_code = process_exit_code
+        self.elapsed_seconds = elapsed_seconds
+        self.http_status = http_status
+        self.failure_type = failure_type
+        super().__init__(
+            'synthetic API request failed; '
+            f'process_exit_code={process_exit_code}; elapsed_seconds={elapsed_seconds:.3f}; '
+            f'http_status={http_status if http_status is not None else "unavailable"}; '
+            f'failure_type={failure_type}'
+        )
 
 
 def run(args, *, data=None, check=True, timeout=60, env=None):
@@ -146,26 +161,14 @@ def http(db, host, method, path, *, headers=None, body=None):
     except subprocess.TimeoutExpired as error:
         elapsed = time.monotonic() - started
         status = http_status_from_output(error.output)
-        raise RuntimeError(
-            'synthetic API request failed; '
-            f'process_exit_code=unavailable; elapsed_seconds={elapsed:.3f}; '
-            f'http_status={status if status is not None else "unavailable"}; failure_type=timeout'
-        ) from None
+        raise SyntheticApiRequestFailure('unavailable', elapsed, status, 'timeout') from None
     elapsed = time.monotonic() - started
     status = http_status_from_output(result.stdout)
     if result.returncode:
         failure_type = 'timeout' if result.returncode == 28 else 'transport_error'
-        raise RuntimeError(
-            'synthetic API request failed; '
-            f'process_exit_code={result.returncode}; elapsed_seconds={elapsed:.3f}; '
-            f'http_status={status if status is not None else "unavailable"}; '
-            f'failure_type={failure_type}'
-        )
+        raise SyntheticApiRequestFailure(result.returncode, elapsed, status, failure_type)
     if status is None:
-        raise RuntimeError(
-            'synthetic API request failed; process_exit_code=0; '
-            f'elapsed_seconds={elapsed:.3f}; http_status=unavailable; failure_type=transport_error'
-        )
+        raise SyntheticApiRequestFailure(0, elapsed, None, 'transport_error')
     response, _ = result.stdout.rsplit(b'\n', 1)
     try:
         decoded = json.loads(response) if response else None
@@ -615,63 +618,216 @@ def validate_priority_customization(stack, owner, other, ids):
         'database accepted a stale client default while automatic assignment was disabled'
 
     concurrent_payloads = []
-    concurrent_names = []
     for suffix in ('A', 'B'):
         candidate = [dict(row) for row in changed]
         default = next(row for row in candidate if row['is_default'])
         default['name'] = f'Urgent {suffix}'
         concurrent_payloads.append(candidate)
-        concurrent_names.append(default['name'])
+    def safe_http_outcome(method, path, *, request_body=None):
+        started = time.monotonic()
+        try:
+            status, body = http(
+                stack.db, 'rest:3000', method, path, headers=headers, body=request_body,
+            )
+            sqlstate = body.get('code') if isinstance(body, dict) else None
+            if not isinstance(sqlstate, str) or not re.fullmatch(r'[0-9A-Z]{5}', sqlstate):
+                sqlstate = None
+            return {
+                'process_exit_code': 0,
+                'elapsed_seconds': round(time.monotonic() - started, 3),
+                'http_status': status,
+                'sqlstate': sqlstate,
+                'failure_type': None,
+            }
+        except SyntheticApiRequestFailure as error:
+            return {
+                'process_exit_code': error.process_exit_code,
+                'elapsed_seconds': round(error.elapsed_seconds, 3),
+                'http_status': error.http_status,
+                'sqlstate': None,
+                'failure_type': error.failure_type,
+            }
+        except Exception as error:
+            return {
+                'process_exit_code': 'unavailable',
+                'elapsed_seconds': round(time.monotonic() - started, 3),
+                'http_status': None,
+                'sqlstate': None,
+                'failure_type': 'harness_error',
+                'error_type': type(error).__name__,
+            }
+
+    wait_sql = """
+        SELECT coalesce(json_agg(json_build_object(
+            'state', activity.state,
+            'wait_event_type', activity.wait_event_type,
+            'wait_event', activity.wait_event,
+            'blocking_pids', pg_blocking_pids(activity.pid),
+            'transaction_age_seconds', CASE WHEN activity.xact_start IS NULL THEN NULL
+                ELSE floor(extract(epoch FROM clock_timestamp() - activity.xact_start))::integer END
+        )), '[]'::json)
+        FROM pg_stat_activity AS activity
+        WHERE activity.datname = current_database()
+          AND activity.pid <> pg_backend_pid()
+          AND activity.usename IN ('authenticator', 'authenticated')
+    """
+    monitor_stop = threading.Event()
+    monitor_ready = threading.Event()
+    wait_observations = {'sample_count': 0, 'monitor_errors': 0, 'states': set(),
+                         'wait_events': set(), 'blocking_pids': set(), 'max_transaction_age_seconds': 0}
+
+    def inspect_waits():
+        while not monitor_stop.is_set():
+            try:
+                result = run(
+                    ['docker', 'exec', '-i', stack.db, 'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1',
+                     '-U', 'supabase_admin', '-d', 'postgres'],
+                    data=wait_sql.encode(), check=False, timeout=3,
+                )
+                if result.returncode:
+                    raise RuntimeError('database wait observation unavailable')
+                rows = json.loads(result.stdout.decode())
+                wait_observations['sample_count'] += 1
+                for row in rows:
+                    if row.get('state'):
+                        wait_observations['states'].add(row['state'])
+                    if row.get('wait_event_type') or row.get('wait_event'):
+                        wait_observations['wait_events'].add(
+                            (row.get('wait_event_type'), row.get('wait_event')),
+                        )
+                    wait_observations['blocking_pids'].update(row.get('blocking_pids') or [])
+                    age = row.get('transaction_age_seconds')
+                    if isinstance(age, int):
+                        wait_observations['max_transaction_age_seconds'] = max(
+                            wait_observations['max_transaction_age_seconds'], age,
+                        )
+            except Exception:
+                wait_observations['monitor_errors'] += 1
+            finally:
+                monitor_ready.set()
+            monitor_stop.wait(0.2)
+
+    monitor = threading.Thread(target=inspect_waits, name='priority-settings-db-wait-observer', daemon=True)
+    monitor.start()
+    monitor_ready.wait(timeout=4)
+
     def save_candidate(candidate):
-        return http(
-            stack.db, 'rest:3000', 'POST', '/rpc/save_task_priority_settings', headers=headers,
-            body={'p_priorities': candidate, 'p_auto_assign_default_priority': True,
-                  'p_expected_revision': receipt['revision']},
+        return safe_http_outcome(
+            'POST', '/rpc/save_task_priority_settings',
+            request_body={'p_priorities': candidate, 'p_auto_assign_default_priority': True,
+                          'p_expected_revision': receipt['revision']},
         )
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        concurrent_results = list(executor.map(save_candidate, concurrent_payloads))
-    concurrent_successes = [index for index, result in enumerate(concurrent_results) if result[0] == 200]
-    concurrent_conflicts = [
-        result for result in concurrent_results
-        if result[0] != 200 and isinstance(result[1], dict) and result[1].get('code') == '40001'
-    ]
-    concurrent_summary = ', '.join(
-        f"request {index + 1}: HTTP {status}, SQLSTATE "
-        f"{body.get('code') if isinstance(body, dict) else 'unavailable'}"
-        for index, (status, body) in enumerate(concurrent_results)
-    )
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            concurrent_results = list(executor.map(save_candidate, concurrent_payloads))
+    finally:
+        monitor_stop.set()
+        monitor.join(timeout=4)
+
+    wait_summary = {
+        'sample_count': wait_observations['sample_count'],
+        'monitor_errors': wait_observations['monitor_errors'],
+        'states': sorted(wait_observations['states']),
+        'wait_events': [
+            {'type': wait_type, 'event': event}
+            for wait_type, event in sorted(wait_observations['wait_events'], key=str)
+        ],
+        'blocking_pids': sorted(wait_observations['blocking_pids']),
+        'max_transaction_age_seconds': wait_observations['max_transaction_age_seconds'],
+    }
+
+    # If either write failed before producing an HTTP status, compare with two
+    # harmless reads through the same Docker/curl path. No write is retried.
+    harmless_read_results = None
+    if any(result['failure_type'] in ('timeout', 'transport_error') and
+           result['http_status'] is None for result in concurrent_results):
+        read_path = f"/task_priority_preferences?user_id=eq.{owner['id']}&select=revision"
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            harmless_read_results = list(executor.map(
+                lambda _: safe_http_outcome('GET', read_path), range(2),
+            ))
+
+    concurrent_successes = [index for index, result in enumerate(concurrent_results)
+                            if result['http_status'] == 200 and result['failure_type'] is None]
+    concurrent_conflicts = [result for result in concurrent_results
+                            if result['http_status'] is not None and result['http_status'] != 200
+                            and result['sqlstate'] == '40001']
+
+    quiescence_sql = """
+        SELECT count(*)
+        FROM pg_stat_activity AS activity
+        WHERE activity.datname = current_database()
+          AND activity.pid <> pg_backend_pid()
+          AND activity.usename IN ('authenticator', 'authenticated')
+          AND activity.xact_start IS NOT NULL
+          AND activity.state IN ('active', 'idle in transaction', 'idle in transaction (aborted)')
+    """
+    settle_deadline = time.monotonic() + 4
+    outstanding_transactions = None
+    while time.monotonic() < settle_deadline:
+        settle_output = sql(stack.db, quiescence_sql, user='supabase_admin', check=False)
+        try:
+            outstanding_transactions = int(settle_output)
+        except (TypeError, ValueError):
+            outstanding_transactions = None
+            break
+        if outstanding_transactions == 0:
+            break
+        time.sleep(0.1)
+    wait_summary['outstanding_backend_transactions_after_requests'] = outstanding_transactions
+
+    # Inspect committed state through a new local PostgreSQL connection after
+    # both HTTP subprocesses have terminated. Values remain in process memory.
+    persisted_sql = f"""
+        SELECT jsonb_build_object(
+            'revision', preference.revision,
+            'auto_assign_default_priority', preference.auto_assign_default_priority,
+            'priorities', coalesce(jsonb_agg(jsonb_build_object(
+                'id', priority.id, 'name', priority.name, 'sort_order', priority.sort_order,
+                'text_color', priority.text_color, 'background_color', priority.background_color,
+                'icon_identifier', priority.icon_identifier, 'is_default', priority.is_default
+            ) ORDER BY priority.sort_order, priority.id)
+                FILTER (WHERE priority.id IS NOT NULL), '[]'::jsonb)
+        )::text
+        FROM public.task_priority_preferences AS preference
+        LEFT JOIN public.task_priorities AS priority ON priority.user_id = preference.user_id
+        WHERE preference.user_id = '{owner['id']}'
+        GROUP BY preference.revision, preference.auto_assign_default_priority
+    """
+    persisted_state = json.loads(sql(stack.db, persisted_sql, user='supabase_admin'))
+    persisted_map = {
+        row['id']: {key: row[key] for key in editable_keys}
+        for row in persisted_state['priorities']
+    }
+    winner_index = concurrent_successes[0] if len(concurrent_successes) == 1 else None
+    catalog_matches_winner = winner_index is not None and persisted_map == {
+        row['id']: row for row in concurrent_payloads[winner_index]
+    }
+    state_evidence = {
+        'revision': persisted_state['revision'],
+        'automatic_assignment_enabled': persisted_state['auto_assign_default_priority'],
+        'catalog_count': len(persisted_state['priorities']),
+        'catalog_matches_only_successful_request': catalog_matches_winner,
+    }
+    concurrent_evidence = {
+        'requests': concurrent_results,
+        'database_waits': wait_summary,
+        'harmless_read_requests': harmless_read_results,
+        'persisted_state': state_evidence,
+    }
     assert len(concurrent_successes) == 1 and len(concurrent_conflicts) == 1, \
-        'concurrent settings saves did not produce one commit and one 40001 revision conflict; ' + concurrent_summary
+        'concurrent settings saves did not produce one success and one SQLSTATE 40001 conflict; ' + \
+        json.dumps(concurrent_evidence, sort_keys=True)
 
     winner_index = concurrent_successes[0]
-    winner_name = concurrent_names[winner_index]
-    status, current = http(
-        stack.db, 'rest:3000', 'GET',
-        f"/task_priority_preferences?user_id=eq.{owner['id']}&select=revision,auto_assign_default_priority",
-        headers=headers,
-    )
-    current_sqlstate = current.get('code') if isinstance(current, dict) else 'unavailable'
-    assert status == 200 and isinstance(current, list) and len(current) == 1 and \
-        current[0]['revision'] == receipt['revision'] + 1 and \
-        current[0]['auto_assign_default_priority'] is True, \
-        f"concurrent save state was not a single winning revision; HTTP {status}, SQLSTATE {current_sqlstate}"
-    status, current_definitions = http(
-        stack.db, 'rest:3000', 'GET',
-        f"/task_priorities?user_id=eq.{owner['id']}&select=id,name,sort_order,text_color,background_color,icon_identifier,is_default,archived_at&order=sort_order",
-        headers=headers,
-    )
-    expected_winner = {row['id']: row for row in concurrent_payloads[winner_index]}
-    persisted_winner = {
-        row['id']: {key: row[key] for key in editable_keys}
-        for row in current_definitions
-    } if status == 200 else {}
-    persisted_default = next(
-        (row for row in current_definitions if row['is_default']), None,
-    ) if status == 200 else None
-    definitions_sqlstate = current_definitions.get('code') if isinstance(current_definitions, dict) else 'unavailable'
-    assert status == 200 and persisted_winner == expected_winner and \
-        persisted_default is not None and persisted_default['name'] == winner_name, \
-        f"persisted catalog did not match only the successful concurrent request; HTTP {status}, SQLSTATE {definitions_sqlstate}"
+    expected_revision = receipt['revision'] + 1
+    assert outstanding_transactions == 0 and persisted_state['revision'] == expected_revision and \
+        persisted_state['auto_assign_default_priority'] is True and catalog_matches_winner, \
+        'persisted state did not reflect exactly one successful concurrent request; ' + \
+        json.dumps(concurrent_evidence, sort_keys=True)
+
+    current_definitions = persisted_state['priorities']
 
     status, stale_body = http(
         stack.db, 'rest:3000', 'POST', '/rpc/save_task_priority_settings', headers=headers,
@@ -688,7 +844,7 @@ def validate_priority_customization(stack, owner, other, ids):
     status, enabled_receipt = http(
         stack.db, 'rest:3000', 'POST', '/rpc/save_task_priority_settings', headers=headers,
         body={'p_priorities': enabled_payload, 'p_auto_assign_default_priority': True,
-              'p_expected_revision': current[0]['revision']},
+              'p_expected_revision': persisted_state['revision']},
     )
     assert status == 200, 'automatic assignment could not be durably enabled'
     active_default = next(row['id'] for row in enabled_receipt['priorities'] if row['is_default'])
