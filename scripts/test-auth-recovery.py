@@ -139,15 +139,51 @@ def http(db, host, method, path, *, headers=None, body=None):
     if body is not None:
         args += ['--data-binary', '@-']
     args.append(f'http://{host}{path}')
-    result = run(args, data=json.dumps(body).encode() if body is not None else None, check=False, timeout=15)
+    started = time.monotonic()
+    try:
+        result = run(args, data=json.dumps(body).encode() if body is not None else None,
+                     check=False, timeout=15)
+    except subprocess.TimeoutExpired as error:
+        elapsed = time.monotonic() - started
+        status = http_status_from_output(error.output)
+        raise RuntimeError(
+            'synthetic API request failed; '
+            f'process_exit_code=unavailable; elapsed_seconds={elapsed:.3f}; '
+            f'http_status={status if status is not None else "unavailable"}; failure_type=timeout'
+        ) from None
+    elapsed = time.monotonic() - started
+    status = http_status_from_output(result.stdout)
     if result.returncode:
-        raise RuntimeError('synthetic API request failed before receiving an HTTP response')
-    response, status_text = result.stdout.rsplit(b'\n', 1)
+        failure_type = 'timeout' if result.returncode == 28 else 'transport_error'
+        raise RuntimeError(
+            'synthetic API request failed; '
+            f'process_exit_code={result.returncode}; elapsed_seconds={elapsed:.3f}; '
+            f'http_status={status if status is not None else "unavailable"}; '
+            f'failure_type={failure_type}'
+        )
+    if status is None:
+        raise RuntimeError(
+            'synthetic API request failed; process_exit_code=0; '
+            f'elapsed_seconds={elapsed:.3f}; http_status=unavailable; failure_type=transport_error'
+        )
+    response, _ = result.stdout.rsplit(b'\n', 1)
     try:
         decoded = json.loads(response) if response else None
     except json.JSONDecodeError:
         decoded = None
-    return int(status_text), decoded
+    return status, decoded
+
+
+def http_status_from_output(output):
+    if output is None:
+        return None
+    if isinstance(output, str):
+        output = output.encode()
+    match = re.search(rb'\n([0-9]{3})\s*$', output)
+    if not match:
+        return None
+    status = int(match.group(1))
+    return status if 100 <= status <= 599 else None
 
 
 class Stack:
@@ -1337,8 +1373,22 @@ def run_acceptance():
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--report', type=pathlib.Path)
+    parser.add_argument(
+        '--cli-schema-mode',
+        choices=('pre-recurrence', 'recurrence-installed', 'priority-installed', 'priority-customized'),
+        help='Run only one pinned-CLI export/restore schema mode instead of the full recovery matrix.',
+    )
     args = parser.parse_args()
-    report = run_acceptance()
+    if args.cli_schema_mode:
+        report = {
+            'test': 'synthetic-supabase-cli-recovery-mode',
+            'status': 'passed',
+            'schema_mode': args.cli_schema_mode,
+            'generated_data_only': True,
+            'result': run_cli_recovery_mode(args.cli_schema_mode, manifest()),
+        }
+    else:
+        report = run_acceptance()
     rendered = json.dumps(report, indent=2) + '\n'
     if args.report:
         path = args.report if args.report.is_absolute() else ROOT / args.report

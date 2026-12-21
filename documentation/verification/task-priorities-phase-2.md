@@ -4,6 +4,8 @@
 
 **Review correction:** Future-user catalog provisioning now avoids `ON CONFLICT` against the deferrable catalog constraint, and the customization RPC schema-qualifies its deferred constraints. `read_task_priority_settings` publishes the catalog, preference and revision from one database snapshot. The editor submits the revision it captured when opened; stale drafts receive reload guidance and cannot silently use a newer revision. Failed automatic-assignment saves restore the last confirmed checkbox state. The synthetic database harness now checks future-account provisioning, successful name/order swaps, one-call coherent reads, and stale-revision rejection. Concurrent saves send exactly the seven editable fields and assert one success, one SQLSTATE `40001` conflict, a single revision increment, and a persisted catalog matching the winner. Database execution remains blocked by Docker access.
 
+HTTP transport diagnostics from `http()` are limited to process exit code (or `unavailable` if the wrapper timed out), elapsed seconds, an HTTP status when curl emitted one, and a `timeout` / `transport_error` classification. They omit arguments, credentials, headers, request bodies, and raw response or stderr contents. The `--cli-schema-mode priority-customized` option runs only the pinned-CLI priority-customized export/restore mode; the no-option full recovery command remains required before deployment.
+
 ## Scope and implementation
 
 Phase 2 adds an owner-scoped Settings page for the existing priority definitions, with name/color/icon customization, live preview, AA contrast validation, default selection, drag and button-based reordering, and a durable automatic-assignment preference. Catalog IDs remain stable. The `save_task_priority_settings` RPC updates the complete active catalog and preference atomically under an owner preference-row lock and optimistic revision check. Direct catalog writes remain unavailable to API clients. Ordinary task creation omits `priority_id` from the client payload; the database applies its current default only while the owner preference is enabled. Recurring inserts continue to take their template priority, including NULL. Existing task assignments, templates, and overrides are not rewritten by settings changes.
@@ -37,6 +39,12 @@ The repository now has harness coverage for both priority-installed and priority
 
 ```powershell
 py -3 -B scripts/test-auth-recovery.py --report documentation/verification/task-priorities-phase-2-local.json
+```
+
+To diagnose only the priority-customized pinned-CLI round trip, without repeating the earlier recovery modes:
+
+```powershell
+py -3 -B scripts/test-auth-recovery.py --cli-schema-mode priority-customized --report documentation/verification/task-priorities-priority-customized-local.json
 ```
 
 The harness uses uniquely owned disposable resources and synthetic users. A passing generated JSON report should be reviewed and committed as evidence only after the owner runs it successfully. Do not overwrite the earlier Phase 1 evidence.
