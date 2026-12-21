@@ -231,7 +231,7 @@ BEGIN
         RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'Priority preferences are not provisioned';
     END IF;
     IF v_preference.revision <> p_expected_revision THEN
-        RAISE EXCEPTION USING ERRCODE = '40001', MESSAGE = 'Priority settings changed in another session; reload and try again';
+        RAISE SQLSTATE 'PT409' USING MESSAGE = 'Priority settings changed in another session; reload and try again';
     END IF;
 
     SELECT count(*) INTO v_definition_count
@@ -347,7 +347,7 @@ BEGIN
      WHERE user_id = v_owner AND revision = p_expected_revision
      RETURNING * INTO v_preference;
     IF NOT FOUND THEN
-        RAISE EXCEPTION USING ERRCODE = '40001', MESSAGE = 'Priority settings changed in another session; reload and try again';
+        RAISE SQLSTATE 'PT409' USING MESSAGE = 'Priority settings changed in another session; reload and try again';
     END IF;
 
     SELECT jsonb_build_object(

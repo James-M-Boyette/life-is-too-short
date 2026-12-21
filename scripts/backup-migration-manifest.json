@@ -125,7 +125,7 @@
   "taskPriorityCustomizationMigrationFiles": [
     {
       "name": "20261220000000_customize_task_priorities.sql",
-      "sha256": "37b9d634771a7adcdebb9f817744c4ffd24501ad5526f72be0dda1fc095446b3"
+      "sha256": "0c1af0e2ef10b789039aadd8e14527743b151ef8d1e1231c8c10bcd278e07525"
     }
   ],
   "excludedMigrationFiles": [

@@ -751,8 +751,7 @@ def validate_priority_customization(stack, owner, other, ids):
     concurrent_successes = [index for index, result in enumerate(concurrent_results)
                             if result['http_status'] == 200 and result['failure_type'] is None]
     concurrent_conflicts = [result for result in concurrent_results
-                            if result['http_status'] is not None and result['http_status'] != 200
-                            and result['sqlstate'] == '40001']
+                            if result['http_status'] == 409 and result['sqlstate'] == 'PT409']
 
     quiescence_sql = """
         SELECT count(*)
@@ -817,7 +816,7 @@ def validate_priority_customization(stack, owner, other, ids):
         'persisted_state': state_evidence,
     }
     assert len(concurrent_successes) == 1 and len(concurrent_conflicts) == 1, \
-        'concurrent settings saves did not produce one success and one SQLSTATE 40001 conflict; ' + \
+        'concurrent settings saves did not produce one HTTP 200 and one HTTP 409/PT409 conflict; ' + \
         json.dumps(concurrent_evidence, sort_keys=True)
 
     winner_index = concurrent_successes[0]
@@ -835,8 +834,8 @@ def validate_priority_customization(stack, owner, other, ids):
               'p_expected_revision': receipt['revision']},
     )
     stale_sqlstate = stale_body.get('code') if isinstance(stale_body, dict) else 'unavailable'
-    assert status != 200 and stale_sqlstate == '40001', \
-        f"stale priority settings revision did not fail specifically with 40001; HTTP {status}, SQLSTATE {stale_sqlstate}"
+    assert status == 409 and stale_sqlstate == 'PT409', \
+        f"stale priority settings revision did not fail specifically with HTTP 409/PT409; HTTP {status}, SQLSTATE {stale_sqlstate}"
 
     enabled_payload = [{key: row[key] for key in (
         'id', 'name', 'sort_order', 'text_color', 'background_color', 'icon_identifier', 'is_default')}

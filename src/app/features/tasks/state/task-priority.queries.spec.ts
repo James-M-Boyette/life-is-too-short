@@ -191,7 +191,7 @@ describe('task-priority settings queries', () => {
     it('gives actionable reload feedback when the database rejects a stale revision', async () => {
         const rpc = vi.fn().mockResolvedValue({
             data: null,
-            error: { code: '40001', message: 'revision changed' },
+            error: { code: 'PT409', message: 'revision changed' },
         });
         await expect(
             saveTaskPrioritySettings(
@@ -202,5 +202,21 @@ describe('task-priority settings queries', () => {
                 3,
             ),
         ).rejects.toThrow('Reload the latest settings before saving again');
+    });
+
+    it('does not classify a genuine PostgreSQL serialization failure as a stale editor revision', async () => {
+        const rpc = vi.fn().mockResolvedValue({
+            data: null,
+            error: { code: '40001', message: 'could not serialize access due to concurrent update' },
+        });
+        await expect(
+            saveTaskPrioritySettings(
+                { rpc } as unknown as SupabaseClient,
+                'owner',
+                rows() as never,
+                true,
+                3,
+            ),
+        ).rejects.toThrow('Unable to save task-priority settings: could not serialize access');
     });
 });

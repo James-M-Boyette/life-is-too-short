@@ -248,7 +248,7 @@ export async function saveTaskPrioritySettings(
         p_expected_revision: expectedRevision,
     });
     if (error) {
-        if (error.code === '40001') {
+        if (error.code === 'PT409') {
             throw new Error(
                 'Priority settings changed in another session. Reload the latest settings before saving again.',
             );
