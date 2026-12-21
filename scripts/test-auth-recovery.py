@@ -565,7 +565,10 @@ def validate_priority_customization(stack, owner, other, ids):
     assert status in (401, 403) or (status == 200 and anonymous_preferences == []), \
         'anonymous client could read priority preferences'
 
-    changed = [dict(row) for row in receipt['priorities']]
+    editable_keys = (
+        'id', 'name', 'sort_order', 'text_color', 'background_color', 'icon_identifier', 'is_default',
+    )
+    changed = [{key: row[key] for key in editable_keys} for row in receipt['priorities']]
     status, disabled_task = http(
         stack.db, 'rest:3000', 'POST', '/tasks?select=id,priority_id',
         headers={**headers, 'Prefer': 'return=representation'},
@@ -576,41 +579,73 @@ def validate_priority_customization(stack, owner, other, ids):
         'database accepted a stale client default while automatic assignment was disabled'
 
     concurrent_payloads = []
+    concurrent_names = []
     for suffix in ('A', 'B'):
         candidate = [dict(row) for row in changed]
         default = next(row for row in candidate if row['is_default'])
         default['name'] = f'Urgent {suffix}'
         concurrent_payloads.append(candidate)
+        concurrent_names.append(default['name'])
     def save_candidate(candidate):
         return http(
             stack.db, 'rest:3000', 'POST', '/rpc/save_task_priority_settings', headers=headers,
             body={'p_priorities': candidate, 'p_auto_assign_default_priority': True,
                   'p_expected_revision': receipt['revision']},
-        )[0]
+        )
     with ThreadPoolExecutor(max_workers=2) as executor:
-        concurrent_statuses = list(executor.map(save_candidate, concurrent_payloads))
-    assert concurrent_statuses.count(200) == 1 and sum(status >= 400 for status in concurrent_statuses) == 1, \
-        'concurrent settings saves did not serialize through the preference revision lock'
-    status, _ = http(
-        stack.db, 'rest:3000', 'POST', '/rpc/save_task_priority_settings', headers=headers,
-        body={'p_priorities': changed, 'p_auto_assign_default_priority': False,
-              'p_expected_revision': receipt['revision']},
+        concurrent_results = list(executor.map(save_candidate, concurrent_payloads))
+    concurrent_successes = [index for index, result in enumerate(concurrent_results) if result[0] == 200]
+    concurrent_conflicts = [
+        result for result in concurrent_results
+        if result[0] != 200 and isinstance(result[1], dict) and result[1].get('code') == '40001'
+    ]
+    concurrent_summary = ', '.join(
+        f"request {index + 1}: HTTP {status}, SQLSTATE "
+        f"{body.get('code') if isinstance(body, dict) else 'unavailable'}"
+        for index, (status, body) in enumerate(concurrent_results)
     )
-    assert status >= 400, 'stale priority settings revision was accepted after a concurrent save'
+    assert len(concurrent_successes) == 1 and len(concurrent_conflicts) == 1, \
+        'concurrent settings saves did not produce one commit and one 40001 revision conflict; ' + concurrent_summary
 
+    winner_index = concurrent_successes[0]
+    winner_name = concurrent_names[winner_index]
     status, current = http(
         stack.db, 'rest:3000', 'GET',
         f"/task_priority_preferences?user_id=eq.{owner['id']}&select=revision,auto_assign_default_priority",
         headers=headers,
     )
-    assert status == 200 and current[0]['auto_assign_default_priority'] is True, \
-        'automatic priority assignment could not be re-enabled after a concurrent update'
+    current_sqlstate = current.get('code') if isinstance(current, dict) else 'unavailable'
+    assert status == 200 and isinstance(current, list) and len(current) == 1 and \
+        current[0]['revision'] == receipt['revision'] + 1 and \
+        current[0]['auto_assign_default_priority'] is True, \
+        f"concurrent save state was not a single winning revision; HTTP {status}, SQLSTATE {current_sqlstate}"
     status, current_definitions = http(
         stack.db, 'rest:3000', 'GET',
         f"/task_priorities?user_id=eq.{owner['id']}&select=id,name,sort_order,text_color,background_color,icon_identifier,is_default,archived_at&order=sort_order",
         headers=headers,
     )
-    assert status == 200
+    expected_winner = {row['id']: row for row in concurrent_payloads[winner_index]}
+    persisted_winner = {
+        row['id']: {key: row[key] for key in editable_keys}
+        for row in current_definitions
+    } if status == 200 else {}
+    persisted_default = next(
+        (row for row in current_definitions if row['is_default']), None,
+    ) if status == 200 else None
+    definitions_sqlstate = current_definitions.get('code') if isinstance(current_definitions, dict) else 'unavailable'
+    assert status == 200 and persisted_winner == expected_winner and \
+        persisted_default is not None and persisted_default['name'] == winner_name, \
+        f"persisted catalog did not match only the successful concurrent request; HTTP {status}, SQLSTATE {definitions_sqlstate}"
+
+    status, stale_body = http(
+        stack.db, 'rest:3000', 'POST', '/rpc/save_task_priority_settings', headers=headers,
+        body={'p_priorities': changed, 'p_auto_assign_default_priority': False,
+              'p_expected_revision': receipt['revision']},
+    )
+    stale_sqlstate = stale_body.get('code') if isinstance(stale_body, dict) else 'unavailable'
+    assert status != 200 and stale_sqlstate == '40001', \
+        f"stale priority settings revision did not fail specifically with 40001; HTTP {status}, SQLSTATE {stale_sqlstate}"
+
     enabled_payload = [{key: row[key] for key in (
         'id', 'name', 'sort_order', 'text_color', 'background_color', 'icon_identifier', 'is_default')}
         for row in current_definitions]
