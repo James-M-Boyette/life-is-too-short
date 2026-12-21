@@ -282,7 +282,7 @@ def enable_local_conversion(stack):
 
 def enable_local_priority_lifecycle_rpcs(stack, *, customization=False):
     # These temporary grants exist only in the disposable synthetic source.
-    settings_grant = ', public.save_task_priority_settings(jsonb,boolean,bigint)' if customization else ''
+    settings_grant = ', public.read_task_priority_settings(), public.save_task_priority_settings(jsonb,boolean,bigint)' if customization else ''
     sql(stack.db, f"GRANT EXECUTE ON FUNCTION public.ensure_recurring_occurrence(uuid,uuid,bigint,uuid,bigint), public.complete_recurring_occurrence(uuid,uuid,bigint,bigint), public.pause_recurring_series(uuid,uuid,bigint), public.resume_completion_recurring_series(uuid,uuid,bigint,uuid,date,jsonb){settings_grant} TO authenticated; NOTIFY pgrst, 'reload schema';", user='supabase_admin')
 
 
@@ -463,6 +463,15 @@ def validate_priority_customization(stack, owner, other, ids):
     )
     assert status == 200 and len(preference) == 1 and preference[0]['auto_assign_default_priority'] is True, \
         'existing owner was not provisioned with the enabled-by-default preference'
+    status, settings_snapshot = http(
+        stack.db, 'rest:3000', 'POST', '/rpc/read_task_priority_settings',
+        headers=headers, body={},
+    )
+    assert status == 200 and settings_snapshot['user_id'] == owner['id'] and \
+        settings_snapshot['revision'] == preference[0]['revision'] and \
+        settings_snapshot['auto_assign_default_priority'] is True and \
+        {row['id'] for row in settings_snapshot['priorities']} == {row['id'] for row in definitions}, \
+        'coherent priority read did not return catalog, preference and revision together'
     status, hidden_preference = http(
         stack.db, 'rest:3000', 'GET',
         f"/task_priority_preferences?user_id=eq.{other['id']}&select=user_id,auto_assign_default_priority",
@@ -473,6 +482,10 @@ def validate_priority_customization(stack, owner, other, ids):
     revision = preference[0]['revision']
     old_default_id = next(row['id'] for row in definitions if row['is_default'])
     new_default_id = next(row['id'] for row in definitions if not row['is_default'])
+    remaining_id = next(row['id'] for row in definitions
+                        if row['id'] not in (old_default_id, new_default_id))
+    old_default_name = next(row['name'] for row in definitions if row['id'] == old_default_id)
+    remaining_name = next(row['name'] for row in definitions if row['id'] == remaining_id)
     task_state_before = sql(
         stack.db,
         f"SELECT coalesce(string_agg(id::text||':'||coalesce(priority_id::text,'null')||':'||priority_overridden::text,',' ORDER BY id),'') FROM public.tasks WHERE user_id='{owner['id']}'",
@@ -483,6 +496,10 @@ def validate_priority_customization(stack, owner, other, ids):
         item = {key: row[key] for key in (
             'id', 'name', 'sort_order', 'text_color', 'background_color', 'icon_identifier', 'is_default')}
         item['sort_order'] = index
+        if item['id'] == old_default_id:
+            item['name'] = remaining_name
+        elif item['id'] == remaining_id:
+            item['name'] = old_default_name
         if item['id'] == new_default_id:
             item['name'] = 'Urgent'
             item['text_color'] = '#FFFFFF'
@@ -502,6 +519,8 @@ def validate_priority_customization(stack, owner, other, ids):
     assert {row['id'] for row in receipt['priorities']} == original_ids and \
         next(row for row in receipt['priorities'] if row['is_default'])['name'] == 'Urgent', \
         'customization changed a stable identity or did not transfer the default'
+    assert {row['name'] for row in receipt['priorities']} >= {old_default_name, remaining_name}, \
+        'deferrable priority-name constraint swap was not retained'
     assert sql(
         stack.db,
         f"SELECT coalesce(string_agg(id::text||':'||coalesce(priority_id::text,'null')||':'||priority_overridden::text,',' ORDER BY id),'') FROM public.tasks WHERE user_id='{owner['id']}'",
@@ -572,6 +591,12 @@ def validate_priority_customization(stack, owner, other, ids):
         concurrent_statuses = list(executor.map(save_candidate, concurrent_payloads))
     assert concurrent_statuses.count(200) == 1 and sum(status >= 400 for status in concurrent_statuses) == 1, \
         'concurrent settings saves did not serialize through the preference revision lock'
+    status, _ = http(
+        stack.db, 'rest:3000', 'POST', '/rpc/save_task_priority_settings', headers=headers,
+        body={'p_priorities': changed, 'p_auto_assign_default_priority': False,
+              'p_expected_revision': receipt['revision']},
+    )
+    assert status >= 400, 'stale priority settings revision was accepted after a concurrent save'
 
     status, current = http(
         stack.db, 'rest:3000', 'GET',

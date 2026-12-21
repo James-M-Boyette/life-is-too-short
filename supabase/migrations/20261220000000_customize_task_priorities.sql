@@ -98,6 +98,64 @@ ALTER TABLE public.task_priorities
     ADD CONSTRAINT task_priorities_user_id_sort_order_key
         UNIQUE (user_id, sort_order) DEFERRABLE INITIALLY IMMEDIATE;
 
+-- The historical auth trigger uses ON CONFLICT against the catalog name
+-- constraint. PostgreSQL cannot use a deferrable constraint as an arbiter, so
+-- replace only the future-user trigger body. Existing catalogs are untouched.
+CREATE OR REPLACE FUNCTION task_priority_private.seed_user_priorities()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' SET row_security = off
+AS $$
+BEGIN
+    INSERT INTO public.task_priorities(user_id, name, sort_order, text_color, background_color, icon_identifier, is_default)
+    SELECT NEW.id, definitions.name, definitions.sort_order, definitions.text_color,
+           definitions.background_color, definitions.icon_identifier, definitions.is_default
+    FROM (VALUES
+        ('High'::text, 10, '#FFFFFF'::text, '#AD3029'::text, 'flag'::text, false),
+        ('Normal'::text, 20, '#FFFFFF'::text, '#176C84'::text, NULL::text, true),
+        ('Low'::text, 30, '#52666B'::text, '#EAF2F1'::text, NULL::text, false)
+    ) AS definitions(name, sort_order, text_color, background_color, icon_identifier, is_default)
+    WHERE NOT EXISTS (
+        SELECT 1 FROM public.task_priorities AS existing
+        WHERE existing.user_id = NEW.id AND existing.name = definitions.name
+    );
+    RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION task_priority_private.seed_user_priorities() FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE FUNCTION public.read_task_priority_settings()
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' SET row_security = off
+AS $$
+DECLARE
+    v_owner uuid := auth.uid();
+    v_result jsonb;
+BEGIN
+    IF v_owner IS NULL THEN
+        RAISE EXCEPTION USING ERRCODE = '42501', MESSAGE = 'An authenticated owner is required';
+    END IF;
+
+    SELECT jsonb_build_object(
+        'user_id', preferences.user_id,
+        'auto_assign_default_priority', preferences.auto_assign_default_priority,
+        'revision', preferences.revision,
+        'priorities', coalesce((
+            SELECT jsonb_agg(to_jsonb(priority) ORDER BY priority.sort_order, priority.id)
+            FROM public.task_priorities AS priority
+            WHERE priority.user_id = v_owner
+        ), '[]'::jsonb)
+    )
+    INTO v_result
+    FROM public.task_priority_preferences AS preferences
+    WHERE preferences.user_id = v_owner;
+
+    IF v_result IS NULL THEN
+        RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'Priority settings are not provisioned';
+    END IF;
+    RETURN v_result;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.read_task_priority_settings() FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.read_task_priority_settings() TO authenticated;
+
 CREATE OR REPLACE FUNCTION task_priority_private.apply_task_priority_defaults()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' SET row_security = off
 AS $$
@@ -184,7 +242,7 @@ BEGIN
         RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'Every existing active priority must be included exactly once';
     END IF;
 
-    SET CONSTRAINTS task_priorities_user_id_name_key, task_priorities_user_id_sort_order_key DEFERRED;
+    SET CONSTRAINTS public.task_priorities_user_id_name_key, public.task_priorities_user_id_sort_order_key DEFERRED;
     FOR v_item IN SELECT value FROM jsonb_array_elements(p_priorities) LOOP
         IF jsonb_typeof(v_item) <> 'object' OR
            (SELECT count(*) FROM jsonb_object_keys(v_item)) <> 7 OR
@@ -312,6 +370,8 @@ COMMENT ON TABLE public.task_priority_preferences IS
     'Owner-scoped priority behavior. Automatic default assignment is enabled for new ordinary tasks unless the owner disables it.';
 COMMENT ON FUNCTION public.save_task_priority_settings(jsonb, boolean, bigint) IS
     'Atomically customizes the owner’s existing priority definitions and default-assignment preference with optimistic revision checking.';
+COMMENT ON FUNCTION public.read_task_priority_settings() IS
+    'Reads one owner’s priority catalog, automatic-assignment preference, and revision as one coherent database snapshot.';
 
 NOTIFY pgrst, 'reload schema';
 COMMIT;

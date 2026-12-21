@@ -42,6 +42,10 @@ export interface TaskPrioritySettingsReceipt {
     readonly revision: number;
 }
 
+export interface TaskPrioritySettingsSnapshot extends TaskPriorityPreference {
+    readonly priorities: readonly TaskPriority[];
+}
+
 function validateCatalog(priorities: readonly TaskPriority[]): void {
     const active = priorities.filter((priority) => priority.archived_at === null);
     const defaultCount = active.filter((priority) => priority.is_default).length;
@@ -168,6 +172,64 @@ export async function readTaskPriorityPreference(
     };
 }
 
+export async function readTaskPrioritySettings(
+    client: SupabaseClient,
+    ownerId: string,
+    signal?: AbortSignal,
+): Promise<TaskPrioritySettingsSnapshot> {
+    if (!ownerId) throw new Error('A task-priority read requires an authenticated owner.');
+
+    let query: any = client.rpc('read_task_priority_settings');
+    if (signal) query = query.abortSignal(signal);
+    const { data, error } = await query;
+    if (error) {
+        const missingRpc = error.code === '42883' || error.code === 'PGRST202';
+        if (!missingRpc) {
+            throw new Error(`Unable to read task-priority settings: ${error.message}`);
+        }
+
+        // Before the customization migration, the catalog is immutable to API
+        // clients and the only preference is the fixed default-on behavior.
+        const [priorities, preference] = await Promise.all([
+            readTaskPriorities(client, ownerId, signal),
+            readTaskPriorityPreference(client, ownerId, signal),
+        ]);
+        if (preference.customizationAvailable) {
+            throw new Error(
+                'Priority settings are installed but their coherent read operation is unavailable. Reload after the database API is refreshed.',
+            );
+        }
+        return { ...preference, priorities };
+    }
+
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        throw new Error('The task-priority settings snapshot was malformed.');
+    }
+    const row = data as Record<string, unknown>;
+    if (
+        row['user_id'] !== ownerId ||
+        typeof row['auto_assign_default_priority'] !== 'boolean' ||
+        !Number.isSafeInteger(row['revision']) ||
+        (row['revision'] as number) < 1 ||
+        !Array.isArray(row['priorities'])
+    ) {
+        throw new Error('The task-priority settings snapshot was incomplete or foreign-owned.');
+    }
+    const priorities = (row['priorities'] as unknown[]).map((item: unknown) => {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) {
+            throw new Error('The task-priority settings snapshot contained a malformed row.');
+        }
+        return validatePriority(item as PriorityRow, ownerId);
+    });
+    validateCatalog(priorities);
+    return {
+        priorities,
+        autoAssignDefaultPriority: row['auto_assign_default_priority'],
+        revision: row['revision'] as number,
+        customizationAvailable: true,
+    };
+}
+
 export async function saveTaskPrioritySettings(
     client: SupabaseClient,
     ownerId: string,
@@ -185,7 +247,14 @@ export async function saveTaskPrioritySettings(
         p_auto_assign_default_priority: autoAssignDefaultPriority,
         p_expected_revision: expectedRevision,
     });
-    if (error) throw new Error(`Unable to save task-priority settings: ${error.message}`);
+    if (error) {
+        if (error.code === '40001') {
+            throw new Error(
+                'Priority settings changed in another session. Reload the latest settings before saving again.',
+            );
+        }
+        throw new Error(`Unable to save task-priority settings: ${error.message}`);
+    }
     if (!data || typeof data !== 'object' || Array.isArray(data)) {
         throw new Error('The task-priority update returned an invalid receipt.');
     }

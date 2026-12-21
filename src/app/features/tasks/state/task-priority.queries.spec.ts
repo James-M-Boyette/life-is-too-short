@@ -3,6 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import {
     readTaskPriorities,
     readTaskPriorityPreference,
+    readTaskPrioritySettings,
     saveTaskPrioritySettings,
 } from './task-priority.queries';
 
@@ -93,6 +94,47 @@ describe('readTaskPriorities', () => {
 });
 
 describe('task-priority settings queries', () => {
+    it('loads catalog, automatic-assignment preference and revision from one owner snapshot', async () => {
+        const rpc = vi.fn().mockResolvedValue({
+            data: {
+                user_id: 'owner',
+                priorities: rows(),
+                auto_assign_default_priority: false,
+                revision: 9,
+            },
+            error: null,
+        });
+        const from = vi.fn();
+        const snapshot = await readTaskPrioritySettings(
+            { rpc, from } as unknown as SupabaseClient,
+            'owner',
+        );
+
+        expect(rpc).toHaveBeenCalledExactlyOnceWith('read_task_priority_settings');
+        expect(from).not.toHaveBeenCalled();
+        expect(snapshot).toMatchObject({
+            priorities: rows(),
+            autoAssignDefaultPriority: false,
+            revision: 9,
+            customizationAvailable: true,
+        });
+    });
+
+    it('rejects an incomplete or foreign-owner coherent snapshot', async () => {
+        const rpc = vi.fn().mockResolvedValue({
+            data: {
+                user_id: 'other',
+                priorities: rows('other'),
+                auto_assign_default_priority: true,
+                revision: 2,
+            },
+            error: null,
+        });
+        await expect(
+            readTaskPrioritySettings({ rpc } as unknown as SupabaseClient, 'owner'),
+        ).rejects.toThrow('incomplete or foreign-owned');
+    });
+
     it('uses the legacy default-on behavior only when the preference table is absent', async () => {
         const missing = clientResponse(null, { code: '42P01', message: 'missing relation' });
         const legacy = await readTaskPriorityPreference(missing.client, 'owner');
@@ -144,5 +186,21 @@ describe('task-priority settings queries', () => {
         expect(receipt.priorities.find((priority) => priority.is_default)?.name).toBe('Urgent');
         expect(receipt.autoAssignDefaultPriority).toBe(false);
         expect(receipt.revision).toBe(4);
+    });
+
+    it('gives actionable reload feedback when the database rejects a stale revision', async () => {
+        const rpc = vi.fn().mockResolvedValue({
+            data: null,
+            error: { code: '40001', message: 'revision changed' },
+        });
+        await expect(
+            saveTaskPrioritySettings(
+                { rpc } as unknown as SupabaseClient,
+                'owner',
+                rows() as never,
+                true,
+                3,
+            ),
+        ).rejects.toThrow('Reload the latest settings before saving again');
     });
 });

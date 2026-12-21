@@ -56,6 +56,7 @@ export class SettingsPage {
             this.orderedPriorities().find((priority) => priority.is_default)?.name ?? 'Unavailable',
     );
     protected readonly editingPriorityId = signal<string | null>(null);
+    protected readonly editingRevision = signal<number | null>(null);
     protected readonly dialogVisible = signal(false);
     protected readonly draftName = signal('');
     protected readonly draftTextColor = signal('#FFFFFF');
@@ -84,6 +85,7 @@ export class SettingsPage {
 
     protected openEditor(priority: TaskPriority): void {
         this.editingPriorityId.set(priority.id);
+        this.editingRevision.set(this.store.prioritySettingsRevision());
         this.draftName.set(priority.name);
         this.draftTextColor.set(priority.text_color);
         this.draftBackgroundColor.set(priority.background_color);
@@ -95,7 +97,10 @@ export class SettingsPage {
     }
 
     protected closeEditor(): void {
-        if (!this.store.prioritySettingsSaving()) this.dialogVisible.set(false);
+        if (!this.store.prioritySettingsSaving()) {
+            this.dialogVisible.set(false);
+            this.editingRevision.set(null);
+        }
     }
 
     protected iconFor(priority: TaskPriority) {
@@ -108,7 +113,14 @@ export class SettingsPage {
 
     protected async saveEditor(): Promise<void> {
         const targetId = this.editingPriorityId();
-        if (!targetId || !this.canSave()) return;
+        const expectedRevision = this.editingRevision();
+        if (!targetId || expectedRevision === null || !this.canSave()) return;
+        if (expectedRevision !== this.store.prioritySettingsRevision()) {
+            this.store.prioritySettingsError.set(
+                'Priority settings changed while you were editing. Reload the latest settings before saving again.',
+            );
+            return;
+        }
         const updated = this.orderedPriorities().map((priority, index) => ({
             id: priority.id,
             name: priority.id === targetId ? this.draftName().trim() : priority.name,
@@ -129,20 +141,33 @@ export class SettingsPage {
             return;
         }
         try {
-            await this.store.savePrioritySettings(updated, this.store.autoAssignDefaultPriority());
+            await this.store.savePrioritySettings(
+                updated,
+                this.store.autoAssignDefaultPriority(),
+                expectedRevision,
+            );
             this.dialogVisible.set(false);
+            this.editingRevision.set(null);
         } catch {
             // TasksStore owns the current-session error signal; keep the draft open for retry.
         }
     }
 
     protected async setAutomaticAssignment(event: Event): Promise<void> {
-        const nextValue = (event.currentTarget as HTMLInputElement).checked;
+        const checkbox = event.currentTarget as HTMLInputElement;
+        const nextValue = checkbox.checked;
         try {
             await this.store.savePrioritySettings(this.currentDefinitions(), nextValue);
         } catch {
-            // The displayed preference remains the last database-confirmed value.
+            // Restore the native checkbox because its click changed the DOM before persistence.
+            checkbox.checked = this.store.autoAssignDefaultPriority();
         }
+    }
+
+    protected async reloadSettings(): Promise<void> {
+        this.closeEditor();
+        this.localValidationMessage.set(null);
+        await this.store.retryTaskPriorities();
     }
 
     protected async movePriority(event: CdkDragDrop<TaskPriority[]>): Promise<void> {

@@ -2,6 +2,8 @@
 
 **Status:** Implementation is ready for independent review on `codex/task-priority-customization`. The additive migration has not been applied to hosted Supabase.
 
+**Review correction:** Future-user catalog provisioning now avoids `ON CONFLICT` against the deferrable catalog constraint, and the customization RPC schema-qualifies its deferred constraints. `read_task_priority_settings` publishes the catalog, preference and revision from one database snapshot. The editor submits the revision it captured when opened; stale drafts receive reload guidance and cannot silently use a newer revision. Failed automatic-assignment saves restore the last confirmed checkbox state. The synthetic database harness now checks future-account provisioning, successful name/order swaps, one-call coherent reads, and stale-revision rejection; database execution remains blocked by Docker access.
+
 ## Scope and implementation
 
 Phase 2 adds an owner-scoped Settings page for the existing priority definitions, with name/color/icon customization, live preview, AA contrast validation, default selection, drag and button-based reordering, and a durable automatic-assignment preference. Catalog IDs remain stable. The `save_task_priority_settings` RPC updates the complete active catalog and preference atomically under an owner preference-row lock and optimistic revision check. Direct catalog writes remain unavailable to API clients. Ordinary task creation omits `priority_id` from the client payload; the database applies its current default only while the owner preference is enabled. Recurring inserts continue to take their template priority, including NULL. Existing task assignments, templates, and overrides are not rewritten by settings changes.
@@ -14,15 +16,15 @@ The isolated preview uses the actual Settings and task-list components with a sy
 
 | Check | Status | Evidence |
 | --- | --- | --- |
-| Focused Settings, priority query/util, task-row, store, and account-menu tests | **Passed** | 301 tests across 6 suites. |
-| Full Angular unit suite | **Passed** | 912 passed; 3 existing opt-in local integration tests skipped. |
+| Focused Settings, priority query, and TasksStore tests | **Passed** | 258 tests across 3 suites, including coherent snapshot parsing, stale editor revision rejection, conflict/reload feedback, and checkbox rollback. |
+| Full Angular unit suite | **Passed** | 917 passed; 3 existing opt-in local integration tests skipped. |
 | Formatting | **Passed** | `pnpm format:check`. |
 | Production build | **Passed** | `ng build --configuration production`; existing component-style budget warnings remain below the error threshold and budgets were not changed. |
 | Synthetic UI preview build | **Passed** | `ng build --configuration ui-preview`. |
 | Local recurrence build | **Blocked** | `ng build --configuration local-recurrence` requires the intentionally generated, ignored `src/environments/environment.local-acceptance.generated.ts`; that file is absent in this checkout. No personal or hosted configuration was created. |
 | Production-mode regression checks | **Passed** | 5 deployment-mode checks. |
 | Windows backup validation/orchestration | **Passed** | `scripts/test-backup-validation.ps1`: 70 checks, including priority-customized coverage and operational preference-data exclusion behavior. |
-| Auth/DB recovery harness syntax | **Passed** | Python AST parse of `scripts/test-auth-recovery.py`. |
+| Auth/DB recovery harness syntax | **Passed** | Python AST parse of `scripts/test-auth-recovery.py`; harness now exercises future-user seed provisioning and a successful name/order swap when run against its disposable database. |
 | Isolated PostgreSQL/Auth acceptance of the new migration | **Blocked** | Docker client 29.8.2 is present, but `docker version` cannot connect: permission denied at `npipe:////./pipe/dockerDesktopLinuxEngine`. No container or database was touched. |
 | Hosted database, migration, or deployment actions | **Not run** | Explicitly outside assignment scope. |
 | Manual desktop/mobile visual acceptance | **Not run** | Owner can inspect the isolated preview URL above. No existing browser profile was opened. |

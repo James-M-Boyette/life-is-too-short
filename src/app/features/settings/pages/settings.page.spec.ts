@@ -41,7 +41,11 @@ describe('SettingsPage', () => {
         const saving = signal(false);
         const error = signal<string | null>(null);
         const savePrioritySettings = vi.fn(
-            async (updates: TaskPriorityDefinitionUpdate[], autoAssignDefaultPriority: boolean) => {
+            async (
+                updates: TaskPriorityDefinitionUpdate[],
+                autoAssignDefaultPriority: boolean,
+                _expectedRevision?: number | null,
+            ) => {
             priorityRows.set(updates.map((update) => ({
                 ...update,
                 user_id: 'owner',
@@ -130,17 +134,43 @@ describe('SettingsPage', () => {
         });
         expect(saved.filter((priority) => priority.is_default)).toHaveLength(1);
         expect(automatic).toBe(true);
+        expect(store.savePrioritySettings.mock.calls[0][2]).toBe(1);
         expect(fixture.nativeElement.querySelector('.settings-page').textContent).toContain('Urgent');
     });
 
-    it('persists automatic assignment changes and leaves the current value on failure', async () => {
+    it('restores the checkbox to the last confirmed value after a failed preference save', async () => {
+        store.savePrioritySettings.mockRejectedValueOnce(new Error('network failure'));
         const checkbox = fixture.nativeElement.querySelector('.automatic-assignment input') as HTMLInputElement;
         checkbox.click();
         fixture.detectChanges();
         await fixture.whenStable();
         expect(store.savePrioritySettings).toHaveBeenCalledOnce();
         expect(store.savePrioritySettings.mock.calls[0][1]).toBe(false);
-        expect(store.autoAssignDefaultPriority()).toBe(false);
+        expect(store.autoAssignDefaultPriority()).toBe(true);
+        expect(checkbox.checked).toBe(true);
+    });
+
+    it('keeps an editor draft bound to its opening revision and offers an explicit reload after conflict', async () => {
+        (fixture.nativeElement.querySelector('[aria-label="Edit High priority"]') as HTMLButtonElement).click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+
+        store.prioritySettingsRevision.set(2);
+        fixture.detectChanges();
+        const save = Array.from<HTMLButtonElement>(document.body.querySelectorAll('button'))
+            .find((button) => button.textContent?.trim() === 'Save') as HTMLButtonElement;
+        save.click();
+        fixture.detectChanges();
+
+        expect(store.savePrioritySettings).not.toHaveBeenCalled();
+        expect(document.body.textContent).toContain('changed while you were editing');
+        const reload = Array.from(document.body.querySelectorAll('button')).find(
+            (button) => button.textContent?.trim() === 'Reload settings',
+        );
+        expect(reload).toBeTruthy();
+        reload?.click();
+        await fixture.whenStable();
+        expect(store.retryTaskPriorities).toHaveBeenCalledOnce();
     });
 
     it('persists accessible button-based reordering without changing priority identities', async () => {

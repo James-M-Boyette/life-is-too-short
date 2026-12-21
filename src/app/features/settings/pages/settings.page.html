@@ -134,6 +134,15 @@
         }
         @if (store.prioritySettingsError(); as error) {
             <p class="settings-error" role="alert">{{ error }}</p>
+            @if (!dialogVisible()) {
+                <button
+                    pButton
+                    type="button"
+                    [text]="true"
+                    label="Reload settings"
+                    [disabled]="store.prioritiesLoading() || store.prioritySettingsSaving()"
+                    (click)="reloadSettings()"></button>
+            }
         }
     </section>
 </main>
@@ -240,6 +249,13 @@
         }
         @if (store.prioritySettingsError(); as error) {
             <p class="settings-error" role="alert">{{ error }}</p>
+            <button
+                pButton
+                type="button"
+                [text]="true"
+                label="Reload settings"
+                [disabled]="store.prioritiesLoading() || store.prioritySettingsSaving()"
+                (click)="reloadSettings()"></button>
         }
         <footer class="priority-editor__actions">
             <button

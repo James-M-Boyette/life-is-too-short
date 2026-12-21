@@ -114,7 +114,35 @@ describe('TasksStore', () => {
                     provide: SUPABASE_CLIENT,
                     useValue: {
                         from,
-                        rpc,
+                        rpc: (name: string, args?: Record<string, unknown>) => {
+                            if (name === 'read_task_priority_settings') {
+                                return Promise.resolve({
+                                    data: {
+                                        user_id: userId() ?? 'user-1',
+                                        priorities: [{
+                                            id: 'test-default-priority',
+                                            user_id: userId() ?? 'user-1',
+                                            name: 'Focus',
+                                            sort_order: 0,
+                                            text_color: '#FFFFFF',
+                                            background_color: '#176C84',
+                                            icon_identifier: null,
+                                            is_default: true,
+                                            archived_at: null,
+                                            created_at: '2026-12-17T00:00:00Z',
+                                            updated_at: '2026-12-17T00:00:00Z',
+                                        }],
+                                        auto_assign_default_priority: true,
+                                        revision: 1,
+                                    },
+                                    error: null,
+                                });
+                            }
+                            return (rpc as unknown as (
+                                rpcName: string,
+                                rpcArgs?: Record<string, unknown>,
+                            ) => unknown)(name, args);
+                        },
                         channel: vi.fn().mockReturnValue(channel),
                         removeChannel: vi.fn().mockResolvedValue(undefined),
                     },
@@ -254,6 +282,41 @@ describe('TasksStore', () => {
         expect(store.autoAssignDefaultPriority()).toBe(true);
         expect(store.prioritySettingsRevision()).toBeNull();
         expect(store.prioritySettingsSaving()).toBe(false);
+    });
+
+    it('rejects a stale editor revision without dispatching a save with the current revision', async () => {
+        await authenticateForCreation();
+        store.prioritySettingsRevision.set(4);
+        const priority: TaskPriority = {
+            id: 'stale-revision-priority',
+            user_id: 'user-1',
+            name: 'Focus',
+            sort_order: 0,
+            text_color: '#FFFFFF',
+            background_color: '#176C84',
+            icon_identifier: null,
+            is_default: true,
+            archived_at: null,
+            created_at: '2026-12-17T00:00:00Z',
+            updated_at: '2026-12-17T00:00:00Z',
+        };
+        store.priorities.set([priority]);
+        store.prioritiesAvailable.set(true);
+        const update: TaskPriorityDefinitionUpdate = {
+            id: priority.id,
+            name: priority.name,
+            sort_order: priority.sort_order,
+            text_color: priority.text_color,
+            background_color: priority.background_color,
+            icon_identifier: priority.icon_identifier,
+            is_default: priority.is_default,
+        };
+
+        await expect(store.savePrioritySettings([update], true, 3)).rejects.toThrow(
+            'changed while you were editing',
+        );
+        expect(rpc).not.toHaveBeenCalled();
+        expect(store.prioritySettingsError()).toContain('Reload the latest settings');
     });
 
     it('preserves the explicitly selected PostgreSQL Changes contract for pre-cutover development', async () => {

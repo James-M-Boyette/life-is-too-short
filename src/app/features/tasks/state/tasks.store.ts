@@ -9,8 +9,7 @@ import type { TaskDateField } from '@/features/tasks/models/task-schedule.model'
 import type { Task } from '@/features/tasks/models/tasks.model';
 import type { TaskPriority } from '@/features/tasks/models/task-priority.model';
 import {
-    readTaskPriorities,
-    readTaskPriorityPreference,
+    readTaskPrioritySettings,
     saveTaskPrioritySettings as persistTaskPrioritySettings,
     type TaskPriorityDefinitionUpdate,
 } from './task-priority.queries';
@@ -455,16 +454,18 @@ export class TasksStore {
         this.prioritiesAbort = controller;
         this.prioritiesLoading.set(true);
         try {
-            const [items, preference] = await Promise.all([
-                readTaskPriorities(this.supabase, ownerId, controller.signal),
-                readTaskPriorityPreference(this.supabase, ownerId, controller.signal),
-            ]);
+            const settings = await readTaskPrioritySettings(
+                this.supabase,
+                ownerId,
+                controller.signal,
+            );
             if (!this.isCurrentSession(ownerId, generation)) return;
-            this.priorities.set([...items]);
+            this.priorities.set([...settings.priorities]);
             this.prioritiesAvailable.set(true);
-            this.autoAssignDefaultPriority.set(preference.autoAssignDefaultPriority);
-            this.prioritySettingsRevision.set(preference.revision);
+            this.autoAssignDefaultPriority.set(settings.autoAssignDefaultPriority);
+            this.prioritySettingsRevision.set(settings.revision);
             this.prioritiesError.set(null);
+            this.prioritySettingsError.set(null);
         } catch (error: unknown) {
             if (!this.isCurrentSession(ownerId, generation) || controller.signal.aborted) return;
             // An uninstalled additive schema is a supported task-only state.
@@ -494,14 +495,21 @@ export class TasksStore {
     async savePrioritySettings(
         priorities: readonly TaskPriorityDefinitionUpdate[],
         autoAssignDefaultPriority: boolean,
+        expectedRevision = this.prioritySettingsRevision(),
     ): Promise<void> {
         const ownerId = this.auth.userId();
         const generation = this.sessionGeneration;
-        const expectedRevision = this.prioritySettingsRevision();
+        const currentRevision = this.prioritySettingsRevision();
         if (!ownerId || !this.prioritiesAvailable() || expectedRevision === null) {
             throw new Error(
                 'Priority customization is unavailable until its database migration is installed.',
             );
+        }
+        if (expectedRevision !== currentRevision) {
+            const message =
+                'Priority settings changed while you were editing. Reload the latest settings before saving again.';
+            if (this.isCurrentSession(ownerId, generation)) this.prioritySettingsError.set(message);
+            throw new Error(message);
         }
         if (this.prioritySettingsSaving()) {
             throw new Error('Task-priority settings are already being saved.');
