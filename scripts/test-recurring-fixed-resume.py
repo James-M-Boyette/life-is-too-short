@@ -114,7 +114,7 @@ def run(lab,node):
     drain()
 
     sid,rid,tid=series(); expected=rev(sid); request=ident(); resume(sid,request=request)
-    error(command(sid),'23514'); error(command(sid,version=expected),'40001'); error(command(sid,first='2040-01-06',request=request,version=expected),'22023')
+    error(command(sid),'23514'); error(command(sid,version=expected),'PT409'); error(command(sid,first='2040-01-06',request=request,version=expected),'22023')
     for status in ['active','ended']:
         target,_,_=series(state=status); error(command(target),'23514')
         if status=='ended': error(f"UPDATE public.recurring_series SET state='active' WHERE id='{target}'",'23514',admin)
@@ -200,7 +200,7 @@ def run(lab,node):
                     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
                         pending=pool.submit(two.execute,second_sql); lab.blocked(two,one); one.execute('COMMIT')
                         try: pending.result(timeout=10); succeeded=True
-                        except c.f.s.p.r.o.c.s.h.SqlError as failure: assert failure.state=='40001'
+                        except c.f.s.p.r.o.c.s.h.SqlError as failure: assert failure.state in ('PT409','40001')
                         else: assert first=='other' and operation in ['pause','reschedule']
                     two.execute('COMMIT' if succeeded else 'ROLLBACK')
                     if first=='other' and operation not in ['resume','end'] and not succeeded: resume(sid)
@@ -220,7 +220,7 @@ def run(lab,node):
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
                 pending=pool.submit(two.execute,original_edit); lab.blocked(two,one); one.execute('COMMIT')
                 try: pending.result(timeout=10)
-                except c.f.s.p.r.o.c.s.h.SqlError as failure: assert failure.state=='40001'
+                except c.f.s.p.r.o.c.s.h.SqlError as failure: assert failure.state in ('PT409','40001')
                 else: raise AssertionError('Stale rule edit after Resume succeeded')
             one.close(); two.close(); user.execute(edit(sid))
         drain()

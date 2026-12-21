@@ -153,7 +153,7 @@ def run(lab,node):
                     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
                         pending=pool.submit(actor.execute,sql); lab.blocked(actor,job); job.execute('COMMIT')
                         try: pending.result(timeout=10)
-                        except f.s.p.r.o.c.s.h.SqlError as failure: assert failure.state=='40001'
+                        except f.s.p.r.o.c.s.h.SqlError as failure: assert failure.state in ('PT409','40001')
                         else: raise AssertionError('Stale action committed across reconciliation')
                     actor.execute('ROLLBACK')
                 else:

@@ -78,7 +78,7 @@ def run(lab,node):
     assert old['generation_until']==fresh['generation_from']==result['cutover_at']
     assert {k:v for k,v in old.items() if k!='generation_until'}=={k:v for k,v in original[0].items() if k!='generation_until'}
     assert json.loads(user.scalar(sql))['rule_id']==result['rule_id']
-    error(command(sid,revision=rev),'40001'); error(command(sid,request=request,revision=rev,rule=definition(interval=3)),'22023')
+    error(command(sid,revision=rev),'PT409'); error(command(sid,request=request,revision=rev,rule=definition(interval=3)),'22023')
     later=edit(sid,rule=definition(frequency='week',interval=2)); retry=json.loads(user.scalar(sql))
     assert retry['rule_id']==result['rule_id'] and retry['current_rule_id']==later['rule_id'] and tasks(sid)==before
     act('skip',tid); assert task(child(tid))['recurrence_rule_id']==later['rule_id'] and task(child(tid))['original_scheduled_date']=='2040-02-14'
@@ -173,7 +173,7 @@ def run(lab,node):
                 with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
                     pending=pool.submit(two.execute,second_sql); lab.blocked(two,one); one.execute('COMMIT')
                     try: pending.result(timeout=10); success=True
-                    except b.s.h.SqlError as failure: assert failure.state=='40001'
+                    except b.s.h.SqlError as failure: assert failure.state in ('PT409','40001')
                     else: assert first=='other' and operation=='reschedule'
                 two.execute('COMMIT' if success else 'ROLLBACK'); one.close(); two.close()
                 current=series(sid)

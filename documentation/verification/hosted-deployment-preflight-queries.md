@@ -269,7 +269,7 @@ Read-only inspection cannot prove allowed/denied writes, transactional rollback,
 
 ## Recurring-task activation preflight (READ ONLY, PREPARATION ONLY)
 
-Use the same transaction wrapper above. These blocks are catalog/data inspection only. Compare the returned installed migration versions with the current exact 22-file manifest in the [production deployment runbook](../operations/recurring-tasks-production-deployment.md); the private Broadcast migration `20261109060000_add_private_task_broadcast.sql` must remain absent. SQL migration history does not prove file hashes, so compare the reviewed local manifest hashes separately. Stop on any missing/extra predecessor, duplicate object, unexpected owner, grant, membership, policy, timeout or extension. Do not repair the ledger or adopt existing objects.
+Use the same transaction wrapper above. These blocks are catalog/data inspection only. Compare the returned installed migration versions with the current exact 23-file recurrence manifest in the [production deployment runbook](../operations/recurring-tasks-production-deployment.md); the private Broadcast migration `20261109060000_add_private_task_broadcast.sql` must remain absent. SQL migration history does not prove file hashes, so compare the reviewed local manifest hashes separately. Stop on any missing/extra predecessor, duplicate object, unexpected owner, grant, membership, policy, timeout or extension. Do not repair the ledger or adopt existing objects.
 
 Before recurrence installation, absence of the recurrence schema, relations, functions and executor roles is expected; do not run post-install queries using relation casts. After all ordered recurrence migration versions are present, run this guarded existence inventory. Any recurrence object missing after the full manifest is installed blocks rollout. A partial ledger or object set is an error; never repair it through this preflight.
 
@@ -343,7 +343,7 @@ ORDER BY expected.signature;
 Run only this phase-specific query at this stage. Every listed API role/function pair is expected to return `can_execute = false`; a missing function returns NULL and is also a blocker.
 
 ```sql
--- Phase A: immediately after all 14 recurrence migrations, before any API grants.
+-- Phase A: immediately after all 15 recurrence migrations, before any API grants.
 -- Every API role must be unable to execute every listed function.
 WITH expected(signature) AS (VALUES
  ('public.read_recurring_task_working_set(date,date,uuid,integer)'),

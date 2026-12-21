@@ -185,9 +185,9 @@ $ownerSuppliedMigrationList = @'
    `20261208000000` | ` `              | `2026-12-08 00:00:00`
 '@
 
-# Historical owner output predates the conversion-stop and both priority migrations.
+# Historical owner output predates the conversion-stop, priority, and RPC-compatibility migrations.
 # Add those IDs only for synthetic current-manifest tests; this is not owner evidence.
-$currentSyntheticMigrationList = $ownerSuppliedMigrationList.TrimEnd() + "`n   ``20261216000000`` | `` `` | ``2026-12-16 00:00:00```n   ``20261217000000`` | `` `` | ``2026-12-17 00:00:00```n   ``20261220000000`` | `` `` | ``2026-12-20 00:00:00``"
+$currentSyntheticMigrationList = $ownerSuppliedMigrationList.TrimEnd() + "`n   ``20261216000000`` | `` `` | ``2026-12-16 00:00:00```n   ``20261217000000`` | `` `` | ``2026-12-17 00:00:00```n   ``20261220000000`` | `` `` | ``2026-12-20 00:00:00```n   ``20261221000000`` | `` `` | ``2026-12-21 00:00:00``"
 
 $syntheticMissingWorkingSetMigrationList = [regex]::Replace(
     $currentSyntheticMigrationList,
@@ -309,28 +309,28 @@ try {
     [System.IO.File]::WriteAllLines($migrationBatchPath, $migrationBatchLines, [System.Text.UTF8Encoding]::new($false))
     $nativeMigrationOutput = Invoke-BackupCli -Arguments @('/d', '/c', "`"$migrationBatchPath`"") -Executable $nativeExecutable
     $nativeMigrationBaseline = Get-MigrationBaseline $nativeMigrationOutput (Get-ApprovedMigrationManifest) 'pre-recurrence'
-    Assert-That ($nativeVersion.Trim() -ceq '2.120.0' -and $nativeMigrationBaseline.installedMigrationNames.Count -eq 8 -and $nativeMigrationBaseline.pendingApprovedMigrationNames.Count -eq 14 -and ($nativeMigrationOutput -notmatch 'diagnostic')) 'Native diagnostics contaminated version or migration-list parsing.'
+    Assert-That ($nativeVersion.Trim() -ceq '2.120.0' -and $nativeMigrationBaseline.installedMigrationNames.Count -eq 8 -and $nativeMigrationBaseline.pendingApprovedMigrationNames.Count -eq 15 -and ($nativeMigrationOutput -notmatch 'diagnostic')) 'Native diagnostics contaminated version or migration-list parsing.'
     $script:checks += 1
     Write-Host 'PASS: stdout remains parseable for CLI versions and migration lists'
 
-    [void](Assert-MigrationBaselineFailureContains 'rejects historical owner output that predates two later local migrations' $ownerSuppliedMigrationList 'pre-recurrence' 'Local CLI migration rows differ from the exact reviewed source manifest.')
-    $currentBaseline = Assert-MigrationBaselineCheck 'accepts a synthetic current table based on owner output plus the three later local migrations' $currentSyntheticMigrationList 'pre-recurrence' $true
-    Assert-That ($currentBaseline.localMigrationIds.Count -eq 25 -and $currentBaseline.installedMigrationNames.Count -eq 8 -and $currentBaseline.pendingApprovedMigrationNames.Count -eq 14 -and $currentBaseline.pendingTaskPriorityMigrationNames.Count -eq 1 -and $currentBaseline.pendingTaskPriorityCustomizationMigrationNames.Count -eq 1 -and $currentBaseline.excludedMigrationNames.Count -eq 1) 'Synthetic current table did not establish the exact 25-local / 8-installed / 14-pending-recurrence / 2-pending-priority / 1-deferred inventory.'
+    [void](Assert-MigrationBaselineFailureContains 'rejects historical owner output that predates four later local migrations' $ownerSuppliedMigrationList 'pre-recurrence' 'Local CLI migration rows differ from the exact reviewed source manifest.')
+    $currentBaseline = Assert-MigrationBaselineCheck 'accepts a synthetic current table based on owner output plus the four later local migrations' $currentSyntheticMigrationList 'pre-recurrence' $true
+    Assert-That ($currentBaseline.localMigrationIds.Count -eq 26 -and $currentBaseline.installedMigrationNames.Count -eq 8 -and $currentBaseline.pendingApprovedMigrationNames.Count -eq 15 -and $currentBaseline.pendingTaskPriorityMigrationNames.Count -eq 1 -and $currentBaseline.pendingTaskPriorityCustomizationMigrationNames.Count -eq 1 -and $currentBaseline.excludedMigrationNames.Count -eq 1) 'Synthetic current table did not establish the exact 26-local / 8-installed / 15-pending-recurrence / 2-pending-priority / 1-deferred inventory.'
     $script:checks += 1
-    Write-Host 'PASS: synthetic current table establishes 25 local / 8 installed / 14 pending recurrence / 2 pending priority migrations / 1 deferred'
+    Write-Host 'PASS: synthetic current table establishes 26 local / 8 installed / 15 pending recurrence / 2 pending priority migrations / 1 deferred'
 
     $recurrenceList = New-BacktickMigrationListOutput 'recurrence-installed'
     $recurrenceBaseline = Assert-MigrationBaselineCheck 'accepts complete recurrence installation with wrapped cells' $recurrenceList 'recurrence-installed' $true
-    Assert-That ($recurrenceBaseline.installedMigrationNames.Count -eq 22 -and $recurrenceBaseline.pendingApprovedMigrationNames.Count -eq 0 -and $recurrenceBaseline.excludedMigrationNames.Count -eq 1) 'Recurrence baseline did not retain exact installed/pending/deferred state.'
+    Assert-That ($recurrenceBaseline.installedMigrationNames.Count -eq 23 -and $recurrenceBaseline.pendingApprovedMigrationNames.Count -eq 0 -and $recurrenceBaseline.excludedMigrationNames.Count -eq 1) 'Recurrence baseline did not retain exact installed/pending/deferred state.'
     $script:checks += 1
     Write-Host 'PASS: recurrence-installed baseline preserves deferred Broadcast exclusion'
 
     $priorityBaseline = Assert-MigrationBaselineCheck 'accepts the separate task-priority installation mode' (New-BacktickMigrationListOutput 'priority-installed') 'priority-installed' $true
-    Assert-That ($priorityBaseline.installedMigrationNames.Count -eq 23 -and $priorityBaseline.pendingApprovedMigrationNames.Count -eq 0 -and $priorityBaseline.pendingTaskPriorityMigrationNames.Count -eq 0) 'Task-priority baseline did not establish 23 installed migrations.'
+    Assert-That ($priorityBaseline.installedMigrationNames.Count -eq 24 -and $priorityBaseline.pendingApprovedMigrationNames.Count -eq 0 -and $priorityBaseline.pendingTaskPriorityMigrationNames.Count -eq 0) 'Task-priority baseline did not establish 24 installed migrations.'
     [void](Invoke-ExpectedDumpCheck 'priority-installed-complete' 'priority-installed' (Complete-TestDump 'priority-installed') $true)
     [void](Invoke-ExpectedDumpCheck 'priority-installed-missing-priority-table' 'priority-installed' (Complete-TestDump 'recurrence-installed') $false)
     $customizedBaseline = Assert-MigrationBaselineCheck 'accepts the separate task-priority customization migration mode' (New-BacktickMigrationListOutput 'priority-customized') 'priority-customized' $true
-    Assert-That ($customizedBaseline.installedMigrationNames.Count -eq 24 -and $customizedBaseline.pendingTaskPriorityCustomizationMigrationNames.Count -eq 0) 'Customized-priority baseline did not establish 24 installed migrations.'
+    Assert-That ($customizedBaseline.installedMigrationNames.Count -eq 25 -and $customizedBaseline.pendingTaskPriorityCustomizationMigrationNames.Count -eq 0) 'Customized-priority baseline did not establish 25 installed migrations.'
     [void](Invoke-ExpectedDumpCheck 'priority-customized-complete' 'priority-customized' (Complete-TestDump 'priority-customized') $true)
     [void](Invoke-ExpectedDumpCheck 'priority-customized-missing-preferences' 'priority-customized' (Complete-TestDump 'priority-installed') $false)
 
@@ -360,7 +360,7 @@ try {
     [System.IO.File]::WriteAllText($currentTablePath, $currentSyntheticMigrationList, [System.Text.UTF8Encoding]::new($false))
     $capturedCurrentTable = Invoke-BackupCli -Arguments @('/d', '/c', "type `"$currentTablePath`"") -Executable $nativeExecutable
     $capturedCurrentBaseline = Assert-MigrationBaselineCheck 'parses the synthetic current table through the native process boundary' $capturedCurrentTable 'pre-recurrence' $true
-    Assert-That ($capturedCurrentBaseline.localMigrationIds.Count -eq 25 -and $capturedCurrentBaseline.installedMigrationNames.Count -eq 8 -and $capturedCurrentBaseline.pendingApprovedMigrationNames.Count -eq 14 -and $capturedCurrentBaseline.pendingTaskPriorityMigrationNames.Count -eq 1 -and $capturedCurrentBaseline.pendingTaskPriorityCustomizationMigrationNames.Count -eq 1 -and $capturedCurrentBaseline.excludedMigrationNames.Count -eq 1) 'Native process changed the synthetic current 25/8/14/2/1 baseline.'
+    Assert-That ($capturedCurrentBaseline.localMigrationIds.Count -eq 26 -and $capturedCurrentBaseline.installedMigrationNames.Count -eq 8 -and $capturedCurrentBaseline.pendingApprovedMigrationNames.Count -eq 15 -and $capturedCurrentBaseline.pendingTaskPriorityMigrationNames.Count -eq 1 -and $capturedCurrentBaseline.pendingTaskPriorityCustomizationMigrationNames.Count -eq 1 -and $capturedCurrentBaseline.excludedMigrationNames.Count -eq 1) 'Native process changed the synthetic current 26/8/15/2/1 baseline.'
     $script:checks += 1
     Write-Host 'PASS: actual cmd.exe stdout parses the synthetic current migration table'
 
@@ -369,7 +369,7 @@ try {
     Write-Host 'PASS: native command restores strict error handling and caller working directory'
 
     $crlfManifest = Get-ApprovedMigrationManifest
-    Assert-That ($crlfManifest.approved.Count -eq 22) 'A clean CRLF Windows checkout failed the reviewed migration hash check.'
+    Assert-That ($crlfManifest.approved.Count -eq 23) 'A clean CRLF Windows checkout failed the reviewed migration hash check.'
     $script:checks += 1
     Write-Host 'PASS: canonical migration hashes accept clean CRLF Windows checkouts'
 
@@ -490,7 +490,7 @@ try {
     Invoke-BackupTest 'pre-recurrence' $syntheticFormatOutputRoot
     $syntheticFormatBackup = Get-ChildItem -LiteralPath $syntheticFormatOutputRoot -Directory | Select-Object -First 1
     $syntheticFormatManifest = Get-Content -LiteralPath (Join-Path $syntheticFormatBackup.FullName 'backup-manifest.json') -Raw | ConvertFrom-Json
-    Assert-That ($syntheticFormatManifest.status -ceq 'complete_validated' -and $syntheticFormatManifest.source.targetMigrationBaseline.installedMigrationNames.Count -eq 8 -and $syntheticFormatManifest.source.targetMigrationBaseline.pendingApprovedMigrationNames.Count -eq 14) 'Synthetic current migration table did not complete safe pre-recurrence backup orchestration.'
+    Assert-That ($syntheticFormatManifest.status -ceq 'complete_validated' -and $syntheticFormatManifest.source.targetMigrationBaseline.installedMigrationNames.Count -eq 8 -and $syntheticFormatManifest.source.targetMigrationBaseline.pendingApprovedMigrationNames.Count -eq 15) 'Synthetic current migration table did not complete safe pre-recurrence backup orchestration.'
     $script:checks += 1
     Write-Host 'PASS: synthetic current table completes backup orchestration and validated manifest publication'
 
@@ -499,16 +499,16 @@ try {
     $preBackup = Get-ChildItem -LiteralPath (Join-Path $temporaryRoot 'pre-backups') -Directory | Select-Object -First 1
     $preManifest = Get-Content -LiteralPath (Join-Path $preBackup.FullName 'backup-manifest.json') -Raw | ConvertFrom-Json
     Assert-That ($preManifest.source.targetMigrationBaseline.installedMigrationNames.Count -eq 8) 'Pre-recurrence baseline was mislabeled as recurrence-installed.'
-    Assert-That ($preManifest.source.targetMigrationBaseline.pendingApprovedMigrationNames.Count -eq 14) 'Pending recurrence migrations are missing from the pre-recurrence manifest.'
+    Assert-That ($preManifest.source.targetMigrationBaseline.pendingApprovedMigrationNames.Count -eq 15) 'Pending recurrence migrations are missing from the pre-recurrence manifest.'
     $script:checks += 1
-    Write-Host 'PASS: predecessor-only expected mode records eight installed and fourteen pending migrations'
+    Write-Host 'PASS: predecessor-only expected mode records eight installed and fifteen pending migrations'
 
     Reset-FakeCli 'priority-installed'
     $priorityOutputRoot = Join-Path $temporaryRoot 'priority-backups'
     Invoke-BackupTest 'priority-installed' $priorityOutputRoot
     $priorityBackup = Get-ChildItem -LiteralPath $priorityOutputRoot -Directory | Select-Object -First 1
     $priorityManifest = Get-Content -LiteralPath (Join-Path $priorityBackup.FullName 'backup-manifest.json') -Raw | ConvertFrom-Json
-    Assert-That ($priorityManifest.schemaCoverage.expectedMode -ceq 'priority-installed' -and $priorityManifest.schemaCoverage.observedTables -contains 'public.task_priorities' -and $priorityManifest.source.targetMigrationBaseline.installedMigrationNames.Count -eq 23) 'Priority-installed backup did not include its durable catalog and exact migration mode.'
+    Assert-That ($priorityManifest.schemaCoverage.expectedMode -ceq 'priority-installed' -and $priorityManifest.schemaCoverage.observedTables -contains 'public.task_priorities' -and $priorityManifest.source.targetMigrationBaseline.installedMigrationNames.Count -eq 24) 'Priority-installed backup did not include its durable catalog and exact migration mode.'
     $priorityDumpCall = $script:fakeCallRecords | Where-Object { ($_.arguments -join ' ') -match 'supabase db dump' } | Select-Object -First 1
     Assert-That (($priorityDumpCall.arguments -contains 'recurrence_private.conversion_controls') -and ($priorityDumpCall.arguments -contains '--exclude')) 'Priority backup must continue excluding operational conversion state.'
     $script:checks += 1
@@ -519,7 +519,7 @@ try {
     Invoke-BackupTest 'priority-customized' $customizedOutputRoot
     $customizedBackup = Get-ChildItem -LiteralPath $customizedOutputRoot -Directory | Select-Object -First 1
     $customizedManifest = Get-Content -LiteralPath (Join-Path $customizedBackup.FullName 'backup-manifest.json') -Raw | ConvertFrom-Json
-    Assert-That ($customizedManifest.schemaCoverage.expectedMode -ceq 'priority-customized' -and $customizedManifest.schemaCoverage.observedTables -contains 'public.task_priorities' -and $customizedManifest.schemaCoverage.observedTables -contains 'public.task_priority_preferences' -and $customizedManifest.source.targetMigrationBaseline.installedMigrationNames.Count -eq 24) 'Priority-customized backup did not include the durable catalog, preference and exact migration mode.'
+    Assert-That ($customizedManifest.schemaCoverage.expectedMode -ceq 'priority-customized' -and $customizedManifest.schemaCoverage.observedTables -contains 'public.task_priorities' -and $customizedManifest.schemaCoverage.observedTables -contains 'public.task_priority_preferences' -and $customizedManifest.source.targetMigrationBaseline.installedMigrationNames.Count -eq 25) 'Priority-customized backup did not include the durable catalog, preference and exact migration mode.'
     $script:checks += 1
     Write-Host 'PASS: priority-customized backup coverage'
 

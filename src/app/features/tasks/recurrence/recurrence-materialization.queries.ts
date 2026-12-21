@@ -163,6 +163,7 @@ export async function ensureRecurringOccurrence(
                 '23503',
                 '23514',
                 '40001',
+                'PT409',
                 '42501',
                 '55000',
                 '55P03',

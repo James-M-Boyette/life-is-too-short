@@ -94,8 +94,8 @@ def run(lab,node):
     replay=reschedule(tid,request=first,expected=v)
     assert row('public.tasks',tid)==latest and replay['current_task_revision']==latest['recurrence_revision']
     error(schedule(tid,request=first,expected=v,date='2040-01-29'),'22023')
-    error(schedule(tid,expected=v),'40001')
-    error(schedule(tid,expected=(latest['recurrence_revision'],999)),'40001')
+    error(schedule(tid,expected=v),'PT409')
+    error(schedule(tid,expected=(latest['recurrence_revision'],999)),'PT409')
     reschedule(tid,field='due_date',date='2040-01-31')
     assert row('public.tasks',tid)['planned_date']=='2040-01-30'
     assert row('public.tasks',tid)['due_at']==before['due_at']
@@ -184,7 +184,7 @@ def run(lab,node):
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
                 pending=pool.submit(two.execute,command(second_op)); lab.blocked(two,one); one.execute('COMMIT')
                 try: pending.result(timeout=10)
-                except o.c.s.h.SqlError as failure: assert failure.state=='40001'
+                except o.c.s.h.SqlError as failure: assert failure.state in ('PT409','40001')
                 else: raise AssertionError('Stale racing mutation succeeded')
             two.execute('ROLLBACK')
             one.close(); two.close()

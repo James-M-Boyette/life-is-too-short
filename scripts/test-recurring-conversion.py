@@ -195,7 +195,7 @@ def run(lab, node):
         assert user.scalar(f"SELECT recurring_series_id IS NULL FROM public.tasks WHERE id='{target}'") == 't'
     error(call(task(), definition=rule(anchor_date='2011-12-30',timezone='Pacific/Apia')), '23514')
     target = task()
-    error(call(target, version='2000-01-01T00:00:00Z'), '40001')
+    error(call(target, version='2000-01-01T00:00:00Z'), 'PT409')
     user.execute(f"UPDATE public.tasks SET is_done=true,status='done' WHERE id='{target}'")
     error(call(target), '23514')
     foreign = task(owner=B)
@@ -269,7 +269,7 @@ def run(lab, node):
                 else:
                     try: pending.result(timeout=10)
                     except s.h.SqlError as failure:
-                        assert failure.state == ({'edit':'40001','complete':'23514','delete':'42501'}[operation] if not conversion_first else {'complete':'42501','delete':'23514'}[operation]), failure
+                        assert failure.state == ({'edit':'PT409','complete':'23514','delete':'42501'}[operation] if not conversion_first else {'complete':'42501','delete':'23514'}[operation]), failure
                     else: raise AssertionError('Conflicting operation unexpectedly succeeded')
     passed('ordinary edit/complete/delete interleavings in both orders preserve complete committed state')
 
@@ -293,7 +293,7 @@ def run(lab, node):
                 pending.result(timeout=10)
             else:
                 try: pending.result(timeout=10)
-                except s.h.SqlError as failure: assert failure.state == '40001'
+                except s.h.SqlError as failure: assert failure.state in ('PT409','40001')
                 else: raise AssertionError('Conversion accepted a stale project snapshot')
         assert user.scalar(f"SELECT project_id IS NULL FROM public.tasks WHERE id='{target}'") == 't'
     passed('conversion and existing project deletion in both committed orders retain task identity and Inbox semantics')

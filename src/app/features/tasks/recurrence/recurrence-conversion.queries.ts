@@ -259,7 +259,15 @@ export async function convertTaskToRecurring(
         });
         if (error) {
             const code = typeof error.code === 'string' ? error.code : null;
-            const definitiveCodes = new Set(['22023', '23503', '23514', '40001', '42501', '55000']);
+            const definitiveCodes = new Set([
+                '22023',
+                '23503',
+                '23514',
+                '40001',
+                '42501',
+                '55000',
+                'PT409',
+            ]);
             if (
                 code === '55000' &&
                 error.message.includes('New recurring-task conversions are temporarily disabled')

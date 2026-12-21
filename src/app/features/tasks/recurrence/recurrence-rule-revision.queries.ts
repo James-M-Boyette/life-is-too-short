@@ -198,7 +198,15 @@ export async function reviseRecurringRule(
         const { data, error } = await client.rpc(rpcName, parameters);
         if (error) {
             const code = typeof error.code === 'string' ? error.code : null;
-            const definitiveCodes = new Set(['22023', '23503', '23514', '40001', '42501', '55000']);
+            const definitiveCodes = new Set([
+                '22023',
+                '23503',
+                '23514',
+                '40001',
+                '42501',
+                '55000',
+                'PT409',
+            ]);
             throw new RecurringRuleRevisionRpcError(
                 `Unable to revise recurring rule: ${error.message}`,
                 code,

@@ -199,7 +199,7 @@ def run(lab, node):
                 pending=pool.submit(two.execute,sql(ops[1],tid,versions=versions))
                 lab.blocked(two,one); one.execute('COMMIT')
                 try: pending.result(timeout=10)
-                except c.s.h.SqlError as failure: assert failure.state=='40001'
+                except c.s.h.SqlError as failure: assert failure.state in ('PT409','40001')
                 else: raise AssertionError('Competing stale outcome succeeded')
             two.execute('ROLLBACK')
             assert admin.scalar(f"SELECT count(*) FROM public.tasks WHERE generated_from_task_id='{tid}'")=='1'
@@ -222,7 +222,7 @@ def run(lab, node):
     user.execute(f"SET request.jwt.claim.sub='{A}'")
     error(f"UPDATE public.tasks SET is_done=true,status='done' WHERE id='{tid}'",'42501')
     error(f"UPDATE public.tasks SET recurrence_advanced_at=statement_timestamp() WHERE id='{tid}'",'42501')
-    error(sql('complete',tid,versions=(999,999)),'40001')
+    error(sql('complete',tid,versions=(999,999)),'PT409')
     passed('cross-account and switched-session requests, anonymous callers, direct writes and stale revisions are denied')
 
     admin.execute("CREATE FUNCTION recurrence_private.test_successor_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.generated_from_task_id IS NOT NULL THEN RAISE EXCEPTION 'Injected successor failure' USING ERRCODE='P0001'; END IF; RETURN NEW; END $$")
