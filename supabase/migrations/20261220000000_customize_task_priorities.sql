@@ -45,47 +45,7 @@ CREATE TRIGGER seed_task_priority_preferences_after_auth_user_insert
     AFTER INSERT ON auth.users
     FOR EACH ROW EXECUTE FUNCTION task_priority_private.seed_priority_preferences();
 
-CREATE FUNCTION task_priority_private.priority_color_contrast_aa(p_text text, p_background text)
-RETURNS boolean LANGUAGE plpgsql IMMUTABLE STRICT SET search_path = ''
-AS $$
-DECLARE
-    v_text_bytes bytea;
-    v_background_bytes bytea;
-    v_text_luminance double precision := 0;
-    v_background_luminance double precision := 0;
-    v_channel double precision;
-    v_index integer;
-    v_highest double precision;
-    v_lowest double precision;
-BEGIN
-    IF p_text !~ '^#[0-9A-Fa-f]{6}$' OR p_background !~ '^#[0-9A-Fa-f]{6}$' THEN
-        RETURN false;
-    END IF;
-    v_text_bytes := decode(substr(p_text, 2), 'hex');
-    v_background_bytes := decode(substr(p_background, 2), 'hex');
-    FOR v_index IN 0..2 LOOP
-        v_channel := get_byte(v_text_bytes, v_index)::double precision / 255;
-        v_text_luminance := v_text_luminance +
-            (CASE WHEN v_channel <= 0.04045 THEN v_channel / 12.92
-                  ELSE power((v_channel + 0.055) / 1.055, 2.4) END) *
-            CASE v_index WHEN 0 THEN 0.2126 WHEN 1 THEN 0.7152 ELSE 0.0722 END;
-        v_channel := get_byte(v_background_bytes, v_index)::double precision / 255;
-        v_background_luminance := v_background_luminance +
-            (CASE WHEN v_channel <= 0.04045 THEN v_channel / 12.92
-                  ELSE power((v_channel + 0.055) / 1.055, 2.4) END) *
-            CASE v_index WHEN 0 THEN 0.2126 WHEN 1 THEN 0.7152 ELSE 0.0722 END;
-    END LOOP;
-    v_highest := greatest(v_text_luminance, v_background_luminance);
-    v_lowest := least(v_text_luminance, v_background_luminance);
-    RETURN (v_highest + 0.05) / (v_lowest + 0.05) >= 4.5;
-END;
-$$;
-REVOKE ALL ON FUNCTION task_priority_private.priority_color_contrast_aa(text, text)
-    FROM PUBLIC, anon, authenticated, service_role;
-
 ALTER TABLE public.task_priorities
-    ADD CONSTRAINT task_priorities_wcag_aa_contrast_check
-        CHECK (task_priority_private.priority_color_contrast_aa(text_color, background_color)),
     ADD CONSTRAINT task_priorities_curated_icon_check
         CHECK (icon_identifier IS NULL OR icon_identifier IN ('bookmark', 'bolt', 'flag', 'heart', 'star'));
 
@@ -282,9 +242,8 @@ BEGIN
            v_text_color IS NULL OR v_text_color !~ '^#[0-9A-Fa-f]{6}$' OR
            v_background_color IS NULL OR v_background_color !~ '^#[0-9A-Fa-f]{6}$' OR
            (v_icon_identifier IS NOT NULL AND
-                v_icon_identifier NOT IN ('bookmark', 'bolt', 'flag', 'heart', 'star')) OR
-           NOT task_priority_private.priority_color_contrast_aa(v_text_color, v_background_color) THEN
-            RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'A priority contains invalid values or insufficient WCAG AA contrast';
+                v_icon_identifier NOT IN ('bookmark', 'bolt', 'flag', 'heart', 'star')) THEN
+            RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'A priority contains invalid values';
         END IF;
         IF NOT EXISTS (
             SELECT 1 FROM public.task_priorities AS priority

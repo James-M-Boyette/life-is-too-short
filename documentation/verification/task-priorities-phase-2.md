@@ -8,7 +8,7 @@ HTTP transport diagnostics from `http()` are limited to process exit code (or `u
 
 ## Scope and implementation
 
-Phase 2 adds an owner-scoped Settings page for the existing priority definitions, with name/color/icon customization, live preview, AA contrast validation, default selection, drag and button-based reordering, and a durable automatic-assignment preference. Catalog IDs remain stable. The `save_task_priority_settings` RPC updates the complete active catalog and preference atomically under an owner preference-row lock and optimistic revision check. Direct catalog writes remain unavailable to API clients. Ordinary task creation omits `priority_id` from the client payload; the database applies its current default only while the owner preference is enabled. Recurring inserts continue to take their template priority, including NULL. Existing task assignments, templates, and overrides are not rewritten by settings changes.
+Phase 2 adds an owner-scoped Settings page for the existing priority definitions, with name/color/icon customization, live preview, an advisory WCAG AA contrast warning, default selection, drag and button-based reordering, and a durable automatic-assignment preference. The visual icon picker uses only the existing curated Tabler icon set and a no-icon choice. Catalog IDs remain stable. The `save_task_priority_settings` RPC updates the complete active catalog and preference atomically under an owner preference-row lock and optimistic revision check. It enforces hexadecimal color syntax but permits well-formed low-contrast combinations. Direct catalog writes remain unavailable to API clients. Ordinary task creation omits `priority_id` from the client payload; the database applies its current default only while the owner preference is enabled. Recurring inserts continue to take their template priority, including NULL. Existing task assignments, templates, and overrides are not rewritten by settings changes.
 
 Persisted task priority badges now open a contextual ordered picker. Saving still uses the existing task priority mutation path, so a materialized occurrence remains occurrence-local. Projected occurrences and series-level priority editing remain unsupported.
 
@@ -18,42 +18,39 @@ The isolated preview uses the actual Settings and task-list components with a sy
 
 | Check | Status | Evidence |
 | --- | --- | --- |
-| Focused priority query tests | **Passed** | 10 tests in `task-priority.queries.spec.ts`, including stale `PT409` feedback and preserving genuine PostgreSQL `40001` errors as database failures. |
-| Full Angular unit suite | **Passed** | 918 passed; 3 existing opt-in local integration tests skipped. |
+| Focused priority query, Settings, and contrast utility tests | **Passed** | 23 tests across 3 suites; low-contrast save/read/receipt, advisory warning and icon-picker selection/preview are covered. |
+| Full Angular unit suite | **Passed** | 921 passed; 3 existing opt-in local integration tests skipped. |
 | Formatting | **Passed** | Repository-wide Prettier check using the installed Node 24.22.3 runtime and local package. |
-| Production build | **Passed** | Production Angular build using the installed Node 24.22.3 runtime and local Angular CLI; existing component-style budget warnings remain below the error threshold and budgets were not changed. |
+| Production build | **Passed** | Production Angular build; the Settings component emitted no new component-style budget warning. Existing unrelated warnings remain below the 8 kB error threshold; budgets were not changed. |
 | Synthetic UI preview build | **Passed** | `ng build --configuration ui-preview`. |
 | Local recurrence build | **Blocked** | `ng build --configuration local-recurrence` requires the intentionally generated, ignored `src/environments/environment.local-acceptance.generated.ts`; that file is absent in this checkout. No personal or hosted configuration was created. |
 | Production-mode regression checks | **Passed** | 5 deployment-mode checks. |
-| Windows backup validation/orchestration | **Passed** | `pwsh -NoProfile -File scripts/test-backup-validation.ps1`: 70 checks, including priority-customized coverage and the revised migration hash. |
-| Auth/DB recovery harness syntax | **Passed** | Python AST parse and `--help` for `scripts/test-auth-recovery.py`; its focused acceptance now requires one HTTP 200, one HTTP 409/`PT409`, one revision increment, and matching persisted winner state. |
-| Isolated PostgreSQL/Auth acceptance of the new migration | **Blocked** | Docker client 29.8.2 is present, but `docker version` cannot connect: permission denied at `npipe:////./pipe/dockerDesktopLinuxEngine`. No container or database was touched. |
+| Windows backup validation/orchestration | **Passed** | `pwsh -NoProfile -File scripts/test-backup-validation.ps1`: 70 checks, including updated migration hash coverage. |
+| Auth/DB recovery harness syntax | **Passed** | Python AST parse and `--help`; focused mode checks low-contrast save, coherent read, malformed-hex rejection, and restored row persistence. |
+| Owner-run four-mode synthetic database acceptance | **Passed at commit `5e187f8`** | Preserved owner-generated [full acceptance evidence](task-priorities-phase-2-local.json); all four schema modes passed against the migration revision at that commit. |
+| Revised migration acceptance | **Blocked** | This turn changes the unreleased migration to permit valid low-contrast colors. Docker client 29.8.2 is present, but `docker version` cannot connect: permission denied at `npipe:////./pipe/dockerDesktopLinuxEngine`. The focused `priority-customized` mode must be rerun against this revision. |
 | Hosted database, migration, or deployment actions | **Not run** | Explicitly outside assignment scope. |
 | Manual desktop/mobile visual acceptance | **Not run** | Owner can inspect the isolated preview URL above. No existing browser profile was opened. |
 
 The Windows backup suite also reports successful checks for the current synthetic migration inventory: 25 local migrations, 8 installed predecessor migrations, 14 pending recurrence migrations, 2 pending priority migrations, and the deferred Broadcast migration. This is synthetic parser/orchestration evidence, not a claim about hosted migration history.
 
+The owner-generated full acceptance evidence is retained unchanged at [the full report](task-priorities-phase-2-local.json) and records all **four** schema modes passing at commit `5e187f8`. It remains evidence for that exact revision and does not cover the low-contrast policy change in this commit. The separate [focused owner report](task-priorities-priority-customized-local.json) is retained unchanged too; neither report has been regenerated during these refinements.
+
 ### PostgREST stale-revision correction
 
 The owner-run diagnostic showed one committed settings revision, persisted catalog definitions matching that successful request, no observed database blockers, two successful concurrent GET requests, and a timeout on the conflicting save. Supabase's [PostgREST 14 retry-loop advisory](https://supabase.com/kb/troubleshooting/high-cpu-and-infinite-transaction-retries-when-using-custom-error-codes-in-rpc-functions-77326b) explains that application-raised `40001` is treated as transient and retried. Both explicit stale-revision raises in the unreleased customization migration now use `PT409`, which maps to HTTP 409 Conflict. Genuine PostgreSQL serialization errors are not rewritten. The Angular query reports `PT409` with reload guidance, while a genuine `40001` retains the generic database-error path. The harness now requires exactly one HTTP 200 and one HTTP 409 with code `PT409` for concurrent saves, and HTTP 409/`PT409` for the deliberate stale request.
 
-The migration SHA-256 was recalculated and checked against `scripts/backup-migration-manifest.json`: `0c1af0e2ef10b789039aadd8e14527743b151ef8d1e1231c8c10bcd278e07525`. PostgreSQL acceptance remains unrun because Docker is inaccessible. The shell's pinned pnpm 9.15.9 could not be fetched due unavailable registry DNS; equivalent Angular and Prettier commands ran with the repository-installed packages and Node 24.22.3.
+The migration SHA-256 is recalculated as `2042a0f45cc340f68413a8da1e3bc93de2a3a1ca755e5678596553638b717bf8` and is recorded in `scripts/backup-migration-manifest.json`. The local Node/pnpm shim could not fetch pinned pnpm 9.15.9 because registry DNS is unavailable; Angular and Prettier ran with repository-installed packages and Node 24.22.3. PostgreSQL acceptance of this modified migration remains pending an owner run because Docker is inaccessible here.
 
 ## Database acceptance still needed
 
-The repository now has harness coverage for both priority-installed and priority-customized modes, including preference provisioning, owner denial, forbidden direct writes, stable IDs, validation failures, concurrency revision conflicts, database-controlled assignment, recurrence inheritance, and exact backup/restore coverage. Those assertions were not executed against PostgreSQL in this turn because the local Docker engine denied access. Before the migration is applied to any database, run the existing synthetic acceptance harness from an authorized Windows development shell:
-
-```powershell
-py -3 -B scripts/test-auth-recovery.py --report documentation/verification/task-priorities-phase-2-local.json
-```
-
-To diagnose only the priority-customized pinned-CLI round trip, without repeating the earlier recovery modes:
+The updated harness covers low-contrast save and coherent read, malformed hexadecimal rejection, concurrency conflicts, and an explicit restored-row assertion for low-contrast colors. It must be rerun against this revised migration before any application. An authorized Windows development shell can run only the changed schema mode:
 
 ```powershell
 py -3 -B scripts/test-auth-recovery.py --cli-schema-mode priority-customized --report documentation/verification/task-priorities-priority-customized-local.json
 ```
 
-The harness uses uniquely owned disposable resources and synthetic users. A passing generated JSON report should be reviewed and committed as evidence only after the owner runs it successfully. Do not overwrite the earlier Phase 1 evidence.
+The harness uses uniquely owned disposable resources and synthetic users. Review and commit a passing generated JSON report only after the owner runs it successfully. The earlier four-mode report at `5e187f8` remains retained as historical evidence.
 
 ## Manual preview checks
 

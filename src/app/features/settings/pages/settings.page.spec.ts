@@ -187,33 +187,70 @@ describe('SettingsPage', () => {
         ).map((node) => node.textContent?.trim())).toEqual(['Normal', 'High', 'Low']);
     });
 
-    it('offers curated icons through the PrimeNG selector and updates the live preview', async () => {
+    it('offers accessible visual icon buttons and updates selection and preview immediately', async () => {
         (fixture.nativeElement.querySelector('[aria-label="Edit High priority"]') as HTMLButtonElement).click();
         fixture.detectChanges();
         await fixture.whenStable();
-        const iconControl = document.body.querySelector('[aria-label="Priority icon"]') as HTMLElement;
-        iconControl.click();
+
+        const bolt = document.body.querySelector(
+            '.priority-icon-grid__option[aria-label="Bolt"]',
+        ) as HTMLButtonElement;
+        expect(bolt.type).toBe('button');
+        expect(bolt.getAttribute('aria-pressed')).toBe('false');
+        bolt.focus();
+        bolt.click();
         fixture.detectChanges();
         await fixture.whenStable();
-        const bolt = Array.from(document.body.querySelectorAll<HTMLElement>('[role="option"]'))
-            .find((option) => option.textContent?.trim() === 'Bolt');
-        expect(bolt).toBeTruthy();
-        bolt?.click();
-        fixture.detectChanges();
-        await fixture.whenStable();
+        expect(document.activeElement).toBe(bolt);
+        expect(bolt.getAttribute('aria-pressed')).toBe('true');
         expect(document.body.querySelector('.priority-editor__preview tabler-icon svg')).toBeTruthy();
+
+        const noIcon = document.body.querySelector(
+            '.priority-icon-grid__option[aria-label="No icon"]',
+        ) as HTMLButtonElement;
+        expect(noIcon.getAttribute('aria-pressed')).toBe('false');
+        noIcon.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        expect(noIcon.getAttribute('aria-pressed')).toBe('true');
+        expect(document.body.querySelector('.priority-editor__preview tabler-icon svg')).toBeNull();
     });
 
-    it('rejects duplicate names and insufficient contrast before saving', async () => {
+    it('keeps insufficient contrast advisory while allowing valid colors to save', async () => {
+        (fixture.nativeElement.querySelector('[aria-label="Edit High priority"]') as HTMLButtonElement).click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        const textColor = document.body.querySelector('[name="priorityTextColor"]') as HTMLInputElement;
+        textColor.value = '#777777';
+        textColor.dispatchEvent(new Event('input', { bubbles: true }));
+        const backgroundColor = document.body.querySelector(
+            '[name="priorityBackgroundColor"]',
+        ) as HTMLInputElement;
+        backgroundColor.value = '#777777';
+        backgroundColor.dispatchEvent(new Event('input', { bubbles: true }));
+        fixture.detectChanges();
+
+        const save = Array.from<HTMLButtonElement>(document.body.querySelectorAll('button'))
+            .find((button: HTMLButtonElement) => button.textContent?.trim() === 'Save') as HTMLButtonElement;
+        expect(save.disabled).toBe(false);
+        expect(document.body.querySelector('.priority-editor .settings-help')?.textContent).toContain(
+            'may be difficult to read',
+        );
+        save.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        expect(store.savePrioritySettings).toHaveBeenCalledOnce();
+        expect(store.savePrioritySettings.mock.calls[0][0].find((priority) => priority.id === 'high'))
+            .toMatchObject({ text_color: '#777777', background_color: '#777777' });
+    });
+
+    it('continues to reject duplicate priority names', async () => {
         (fixture.nativeElement.querySelector('[aria-label="Edit High priority"]') as HTMLButtonElement).click();
         fixture.detectChanges();
         await fixture.whenStable();
         const name = document.body.querySelector('[name="priorityName"]') as HTMLInputElement;
         name.value = 'Normal';
         name.dispatchEvent(new Event('input', { bubbles: true }));
-        const textColor = document.body.querySelector('[name="priorityTextColor"]') as HTMLInputElement;
-        textColor.value = '#777777';
-        textColor.dispatchEvent(new Event('input', { bubbles: true }));
         fixture.detectChanges();
 
         const save = Array.from<HTMLButtonElement>(document.body.querySelectorAll('button'))

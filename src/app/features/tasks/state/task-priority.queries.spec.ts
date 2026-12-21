@@ -70,6 +70,20 @@ describe('readTaskPriorities', () => {
         );
     });
 
+    it('accepts well-formed low-contrast colors while rejecting malformed hexadecimal colors', async () => {
+        const lowContrast = rows();
+        lowContrast[0].text_color = '#777777';
+        lowContrast[0].background_color = '#777777';
+        const result = await readTaskPriorities(clientResponse(lowContrast).client, 'owner');
+        expect(result[0]).toMatchObject({ text_color: '#777777', background_color: '#777777' });
+
+        const malformed = rows();
+        malformed[0].text_color = '#77GG77';
+        await expect(
+            readTaskPriorities(clientResponse(malformed).client, 'owner'),
+        ).rejects.toThrow('malformed or foreign-owner');
+    });
+
     it('reports the additive-migration boundary without hiding other database errors', async () => {
         const missing = clientResponse(null, { code: '42P01', message: 'missing relation' });
         await expect(readTaskPriorities(missing.client, 'owner')).rejects.toThrow(
@@ -117,6 +131,49 @@ describe('task-priority settings queries', () => {
             autoAssignDefaultPriority: false,
             revision: 9,
             customizationAvailable: true,
+        });
+    });
+
+    it('accepts a well-formed low-contrast catalog in coherent reads and save receipts', async () => {
+        const lowContrast = rows();
+        lowContrast[0].text_color = '#777777';
+        lowContrast[0].background_color = '#777777';
+        const readRpc = vi.fn().mockResolvedValue({
+            data: {
+                user_id: 'owner',
+                priorities: lowContrast,
+                auto_assign_default_priority: true,
+                revision: 4,
+            },
+            error: null,
+        });
+        const snapshot = await readTaskPrioritySettings(
+            { rpc: readRpc } as unknown as SupabaseClient,
+            'owner',
+        );
+        expect(snapshot.priorities[0]).toMatchObject({
+            text_color: '#777777',
+            background_color: '#777777',
+        });
+
+        const saveRpc = vi.fn().mockResolvedValue({
+            data: {
+                priorities: lowContrast,
+                auto_assign_default_priority: true,
+                revision: 5,
+            },
+            error: null,
+        });
+        const receipt = await saveTaskPrioritySettings(
+            { rpc: saveRpc } as unknown as SupabaseClient,
+            'owner',
+            lowContrast as never,
+            true,
+            4,
+        );
+        expect(receipt.priorities[0]).toMatchObject({
+            text_color: '#777777',
+            background_color: '#777777',
         });
     });
 

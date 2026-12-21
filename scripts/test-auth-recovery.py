@@ -570,14 +570,36 @@ def validate_priority_customization(stack, owner, other, ids):
         user='supabase_admin',
     ) == 't', 'customization rewrote an existing task assignment or series template'
 
+    low_contrast = [dict(row) for row in edited]
+    low_contrast[0]['text_color'] = '#777777'
+    low_contrast[0]['background_color'] = '#777777'
+    status, low_contrast_receipt = http(
+        stack.db, 'rest:3000', 'POST', '/rpc/save_task_priority_settings', headers=headers,
+        body={'p_priorities': low_contrast, 'p_auto_assign_default_priority': False,
+              'p_expected_revision': receipt['revision']},
+    )
+    low_contrast_row = next((
+        row for row in low_contrast_receipt['priorities'] if row['id'] == low_contrast[0]['id']
+    ), {}) if status == 200 else {}
+    assert status == 200 and low_contrast_receipt['revision'] == receipt['revision'] + 1 and \
+        low_contrast_row.get('text_color') == '#777777' and low_contrast_row.get('background_color') == '#777777', \
+        'valid low-contrast priority colors could not be saved'
+    status, low_contrast_snapshot = http(
+        stack.db, 'rest:3000', 'POST', '/rpc/read_task_priority_settings', headers=headers, body={},
+    )
+    assert status == 200 and low_contrast_snapshot['revision'] == low_contrast_receipt['revision'] and \
+        any(row['text_color'] == '#777777' and row['background_color'] == '#777777'
+            for row in low_contrast_snapshot['priorities']), \
+        'valid low-contrast priority colors could not be read from a coherent snapshot'
+    receipt = low_contrast_receipt
+
     bad_cases = []
     duplicate = [dict(row) for row in edited]
     duplicate[1]['name'] = duplicate[0]['name']
     bad_cases.append(('duplicate names', duplicate))
-    low_contrast = [dict(row) for row in edited]
-    low_contrast[0]['text_color'] = '#777777'
-    low_contrast[0]['background_color'] = '#777777'
-    bad_cases.append(('insufficient contrast', low_contrast))
+    malformed_color = [dict(row) for row in edited]
+    malformed_color[0]['text_color'] = '#77GG77'
+    bad_cases.append(('malformed hexadecimal color', malformed_color))
     missing = edited[:-1]
     bad_cases.append(('omitted owner identity', missing))
     foreign = [dict(row) for row in edited]
@@ -1295,6 +1317,16 @@ def run_cli_recovery_mode(schema_mode, names):
         del cli_result['dump']
         after = {table: table_hash(target, table) for table in tables}
         assert before == after, f'pinned CLI {schema_mode} restore changed persistent Auth/application rows'
+        low_contrast_restored = 'not-applicable'
+        if schema_mode == 'priority-customized':
+            low_contrast_count = sql(
+                target.db,
+                f"SELECT count(*) FROM public.task_priorities WHERE user_id='{owner['id']}' "
+                "AND text_color='#777777' AND background_color='#777777'",
+                user='supabase_admin',
+            )
+            assert low_contrast_count == '1', 'low-contrast priority colors were not restored'
+            low_contrast_restored = 'passed'
         assert_catalog_integrity(target, recurrence=recurrence)
         assert sql(target.db, 'SELECT count(*) FROM auth.sessions', user='supabase_admin') == '0'
         assert sql(target.db, 'SELECT count(*) FROM auth.refresh_tokens', user='supabase_admin') == '0'
@@ -1334,6 +1366,7 @@ def run_cli_recovery_mode(schema_mode, names):
             'public_registration_disabled': 'passed',
             'worker_execution_absent': 'passed',
             'operational_conversion_control_excluded_and_replacement_defaults_off': 'passed' if recurrence else 'not-applicable',
+            'low_contrast_colors_restored': low_contrast_restored,
         }
     finally:
         for stack in (target, source):
@@ -1514,7 +1547,7 @@ def run_acceptance():
         report['pinned_cli_schema_mode_roundtrips'] = cli_results
         report['auth_table_inventory_from_synthetic_gotrue'] = cli_results[-1]['auth_table_inventory']
         report['completed'] += [
-            'pinned Supabase CLI v2.120.0 exports and transactionally restores all three supported schema modes through Windows PowerShell 5.1',
+            'pinned Supabase CLI v2.120.0 exports and transactionally restores all four supported schema modes through Windows PowerShell 5.1',
             'CLI Auth COPY coverage is allowlisted to users and identities; all other discovered Auth tables are excluded',
             'CLI dump hashes are rechecked before restore and complete COPY/footer framing is validated',
         ]

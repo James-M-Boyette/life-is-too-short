@@ -196,24 +196,36 @@
             </label>
         </div>
         @if (!contrastValid()) {
-            <p class="field-error" role="status">
-                Choose colors with at least 4.5:1 contrast for WCAG AA text.
+            <p class="settings-help" role="status">
+                These colors have less than 4.5:1 contrast and may be difficult to read.
             </p>
         }
 
-        <label>
-            <span>Icon</span>
-            <p-select
-                [options]="iconOptions"
-                optionLabel="label"
-                optionValue="id"
-                [filter]="false"
-                [ngModel]="draftIcon()"
-                (ngModelChange)="draftIcon.set($event)"
-                name="priorityIcon"
-                ariaLabel="Priority icon">
-            </p-select>
-        </label>
+        <fieldset class="priority-editor__icon-picker">
+            <legend>Icon</legend>
+            <div class="priority-icon-grid" role="group" aria-label="Priority icon">
+                @for (option of iconOptions; track option.id ?? 'none') {
+                    <button
+                        pButton
+                        class="priority-icon-grid__option"
+                        type="button"
+                        [text]="true"
+                        [rounded]="true"
+                        [attr.aria-label]="option.label"
+                        [attr.aria-pressed]="draftIcon() === option.id"
+                        (click)="draftIcon.set(option.id)">
+                        @if (option.icon; as icon) {
+                            <tabler-icon [icon]="icon" [size]="20" aria-hidden="true" />
+                        } @else {
+                            <span aria-hidden="true">None</span>
+                        }
+                        @if (draftIcon() === option.id) {
+                            <tabler-icon [icon]="checkIcon" [size]="14" aria-hidden="true" />
+                        }
+                    </button>
+                }
+            </div>
+        </fieldset>
 
         <fieldset class="priority-editor__default">
             <legend>Default priority</legend>

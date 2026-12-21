@@ -99,7 +99,7 @@ describe('sortTasksByPriority', () => {
 });
 
 describe('priority appearance validation', () => {
-    it('accepts AA contrast, rejects insufficient contrast and supports the curated icon set', () => {
+    it('calculates WCAG AA contrast without treating low contrast as invalid color syntax', () => {
         expect(hasWcagAaContrast('#ffffff', '#176c84')).toBe(true);
         expect(hasWcagAaContrast('#777777', '#ffffff')).toBe(false);
         expect(hasWcagAaContrast('white', '#ffffff')).toBe(false);

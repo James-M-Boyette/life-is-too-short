@@ -7,11 +7,10 @@ import {
     moveItemInArray,
 } from '@angular/cdk/drag-drop';
 import { FormsModule } from '@angular/forms';
-import { IconGripVertical, TablerIconComponent } from '@tabler/icons-angular';
+import { IconCheck, IconGripVertical, TablerIconComponent } from '@tabler/icons-angular';
 import { ButtonModule } from 'primeng/button';
 import { DialogModule } from 'primeng/dialog';
 import { InputTextModule } from 'primeng/inputtext';
-import { SelectModule } from 'primeng/select';
 import { TooltipModule } from 'primeng/tooltip';
 
 import type { TaskPriority } from '@/features/tasks/models/task-priority.model';
@@ -35,7 +34,6 @@ import {
         ButtonModule,
         DialogModule,
         InputTextModule,
-        SelectModule,
         TooltipModule,
     ],
     templateUrl: './settings.page.html',
@@ -43,6 +41,7 @@ import {
 })
 export class SettingsPage {
     protected readonly store = inject(TasksStore);
+    protected readonly checkIcon = IconCheck;
     protected readonly gripIcon = IconGripVertical;
     protected readonly iconOptions = [...TASK_PRIORITY_ICON_OPTIONS];
     protected readonly orderedPriorities = computed(() =>
@@ -80,7 +79,7 @@ export class SettingsPage {
         hasWcagAaContrast(this.draftTextColor(), this.draftBackgroundColor()),
     );
     protected readonly canSave = computed(
-        () => this.nameValid() && this.contrastValid() && !this.store.prioritySettingsSaving(),
+        () => this.nameValid() && !this.store.prioritySettingsSaving(),
     );
 
     protected openEditor(priority: TaskPriority): void {

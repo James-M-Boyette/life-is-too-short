@@ -1,10 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 import type { TaskPriority } from '@/features/tasks/models/task-priority.model';
-import {
-    hasWcagAaContrast,
-    TASK_PRIORITY_ICON_OPTIONS,
-} from '@/features/tasks/utils/task-priority.util';
+import { TASK_PRIORITY_ICON_OPTIONS } from '@/features/tasks/utils/task-priority.util';
 
 interface PriorityRow extends Record<string, unknown> {
     readonly id?: unknown;
@@ -73,7 +70,6 @@ function validatePriority(row: PriorityRow, ownerId: string): TaskPriority {
         !/^#[0-9a-f]{6}$/i.test(row.text_color) ||
         typeof row.background_color !== 'string' ||
         !/^#[0-9a-f]{6}$/i.test(row.background_color) ||
-        !hasWcagAaContrast(row.text_color, row.background_color) ||
         (row.icon_identifier !== null &&
             (typeof row.icon_identifier !== 'string' ||
                 !TASK_PRIORITY_ICON_OPTIONS.some((option) => option.id === row.icon_identifier))) ||
