@@ -1,0 +1,53 @@
+# Task Priorities — Phase 2 customization verification
+
+**Status:** Implementation is ready for independent review on `codex/task-priority-customization`. The additive migration has not been applied to hosted Supabase.
+
+## Scope and implementation
+
+Phase 2 adds an owner-scoped Settings page for the existing priority definitions, with name/color/icon customization, live preview, AA contrast validation, default selection, drag and button-based reordering, and a durable automatic-assignment preference. Catalog IDs remain stable. The `save_task_priority_settings` RPC updates the complete active catalog and preference atomically under an owner preference-row lock and optimistic revision check. Direct catalog writes remain unavailable to API clients. Ordinary task creation omits `priority_id` from the client payload; the database applies its current default only while the owner preference is enabled. Recurring inserts continue to take their template priority, including NULL. Existing task assignments, templates, and overrides are not rewritten by settings changes.
+
+Persisted task priority badges now open a contextual ordered picker. Saving still uses the existing task priority mutation path, so a materialized occurrence remains occurrence-local. Projected occurrences and series-level priority editing remain unsupported.
+
+The isolated preview uses the actual Settings and task-list components with a synthetic TasksStore override. It exposes no Supabase persistence and uses a loopback-only placeholder environment. Start it with `pnpm start:ui-preview`, then open [http://127.0.0.1:4201/__ui-preview/task-priorities](http://127.0.0.1:4201/__ui-preview/task-priorities). The preview has Settings and Task card views; edits are held in page-local synthetic signals.
+
+## Verification matrix
+
+| Check | Status | Evidence |
+| --- | --- | --- |
+| Focused Settings, priority query/util, task-row, store, and account-menu tests | **Passed** | 301 tests across 6 suites. |
+| Full Angular unit suite | **Passed** | 912 passed; 3 existing opt-in local integration tests skipped. |
+| Formatting | **Passed** | `pnpm format:check`. |
+| Production build | **Passed** | `ng build --configuration production`; existing component-style budget warnings remain below the error threshold and budgets were not changed. |
+| Synthetic UI preview build | **Passed** | `ng build --configuration ui-preview`. |
+| Local recurrence build | **Blocked** | `ng build --configuration local-recurrence` requires the intentionally generated, ignored `src/environments/environment.local-acceptance.generated.ts`; that file is absent in this checkout. No personal or hosted configuration was created. |
+| Production-mode regression checks | **Passed** | 5 deployment-mode checks. |
+| Windows backup validation/orchestration | **Passed** | `scripts/test-backup-validation.ps1`: 70 checks, including priority-customized coverage and operational preference-data exclusion behavior. |
+| Auth/DB recovery harness syntax | **Passed** | Python AST parse of `scripts/test-auth-recovery.py`. |
+| Isolated PostgreSQL/Auth acceptance of the new migration | **Blocked** | Docker client 29.8.2 is present, but `docker version` cannot connect: permission denied at `npipe:////./pipe/dockerDesktopLinuxEngine`. No container or database was touched. |
+| Hosted database, migration, or deployment actions | **Not run** | Explicitly outside assignment scope. |
+| Manual desktop/mobile visual acceptance | **Not run** | Owner can inspect the isolated preview URL above. No existing browser profile was opened. |
+
+The Windows backup suite also reports successful checks for the current synthetic migration inventory: 25 local migrations, 8 installed predecessor migrations, 14 pending recurrence migrations, 2 pending priority migrations, and the deferred Broadcast migration. This is synthetic parser/orchestration evidence, not a claim about hosted migration history.
+
+## Database acceptance still needed
+
+The repository now has harness coverage for both priority-installed and priority-customized modes, including preference provisioning, owner denial, forbidden direct writes, stable IDs, validation failures, concurrency revision conflicts, database-controlled assignment, recurrence inheritance, and exact backup/restore coverage. Those assertions were not executed against PostgreSQL in this turn because the local Docker engine denied access. Before the migration is applied to any database, run the existing synthetic acceptance harness from an authorized Windows development shell:
+
+```powershell
+py -3 -B scripts/test-auth-recovery.py --report documentation/verification/task-priorities-phase-2-local.json
+```
+
+The harness uses uniquely owned disposable resources and synthetic users. A passing generated JSON report should be reviewed and committed as evidence only after the owner runs it successfully. Do not overwrite the earlier Phase 1 evidence.
+
+## Manual preview checks
+
+1. Start the preview with `pnpm start:ui-preview` and open the loopback URL above.
+2. In Settings, inspect order/default labels, drag a row, use the up/down buttons, edit a name and colors, choose an icon, and toggle automatic assignment. Confirm the local preview notice remains visible and changes are not presented as database-persisted.
+3. Switch to Task card, open the assigned priority badge, choose a different priority, and clear it with No priority. Confirm the card updates while the rest of the task remains unchanged.
+4. Repeat at a narrow viewport; check dialog reachability, readable labels, touch targets, keyboard traversal, Escape, and focus restoration.
+
+## Files and release boundary
+
+The new migration is `supabase/migrations/20261220000000_customize_task_priorities.sql`. It is added to the separate priority-customization migration manifest and backup mode. Historical migrations are unchanged. The recurrence-installed and Phase 1 priority-installed modes remain distinct from `priority-customized`.
+
+The implementation has not been deployed or enabled in hosted Supabase. The local migration acceptance gap is the only verification blocker for database behavior; review and CI remain necessary. No hosted access was used.

@@ -9,6 +9,7 @@ Run: python scripts/test-auth-recovery.py --report documentation/verification/au
 """
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import hmac
 import json
@@ -32,6 +33,7 @@ OWNER_LABEL = 'auth-recovery'
 BASELINE = '20261008000000_baseline.sql'
 BROADCAST = '20261109060000_add_private_task_broadcast.sql'
 PRIORITY_MIGRATION = '20261217000000_add_task_priorities.sql'
+PRIORITY_CUSTOMIZATION_MIGRATION = '20261220000000_customize_task_priorities.sql'
 APP_TABLES = [
     'public.projects',
     'public.tasks',
@@ -47,6 +49,7 @@ APP_TABLES = [
 AUTH_TABLES = ['auth.users', 'auth.identities']
 OPERATIONAL_APP_TABLES = ['recurrence_private.conversion_controls']
 PRIORITY_APP_TABLES = APP_TABLES + ['public.task_priorities']
+PRIORITY_CUSTOMIZED_APP_TABLES = PRIORITY_APP_TABLES + ['public.task_priority_preferences']
 
 
 def run(args, *, data=None, check=True, timeout=60, env=None):
@@ -237,6 +240,8 @@ class Stack:
             migration_names = names
         elif schema_mode == 'priority-installed':
             migration_names = [*names, PRIORITY_MIGRATION]
+        elif schema_mode == 'priority-customized':
+            migration_names = [*names, PRIORITY_MIGRATION, PRIORITY_CUSTOMIZATION_MIGRATION]
         else:
             raise RuntimeError('unsupported synthetic recovery schema mode')
         self.apply_migration_files(migration_names[migration_names.index(BASELINE):])
@@ -275,9 +280,10 @@ def enable_local_conversion(stack):
     sql(stack.db, "INSERT INTO recurrence_private.conversion_controls(singleton,enabled) VALUES (true,true) ON CONFLICT(singleton) DO UPDATE SET enabled=true; GRANT EXECUTE ON FUNCTION public.convert_task_to_recurring(uuid,uuid,timestamptz,jsonb) TO authenticated; NOTIFY pgrst, 'reload schema';", user='supabase_admin')
 
 
-def enable_local_priority_lifecycle_rpcs(stack):
+def enable_local_priority_lifecycle_rpcs(stack, *, customization=False):
     # These temporary grants exist only in the disposable synthetic source.
-    sql(stack.db, "GRANT EXECUTE ON FUNCTION public.ensure_recurring_occurrence(uuid,uuid,bigint,uuid,bigint), public.complete_recurring_occurrence(uuid,uuid,bigint,bigint), public.pause_recurring_series(uuid,uuid,bigint), public.resume_completion_recurring_series(uuid,uuid,bigint,uuid,date,jsonb) TO authenticated; NOTIFY pgrst, 'reload schema';", user='supabase_admin')
+    settings_grant = ', public.save_task_priority_settings(jsonb,boolean,bigint)' if customization else ''
+    sql(stack.db, f"GRANT EXECUTE ON FUNCTION public.ensure_recurring_occurrence(uuid,uuid,bigint,uuid,bigint), public.complete_recurring_occurrence(uuid,uuid,bigint,bigint), public.pause_recurring_series(uuid,uuid,bigint), public.resume_completion_recurring_series(uuid,uuid,bigint,uuid,date,jsonb){settings_grant} TO authenticated; NOTIFY pgrst, 'reload schema';", user='supabase_admin')
 
 
 def assert_conversion_defaults_off(stack):
@@ -439,6 +445,183 @@ def validate_priority_api(stack, owner, other, ids):
                      f"/task_priorities?id=eq.{ids['priority_id']}",
                      headers={**headers, 'Prefer': 'return=representation'}, body={'name': 'Changed'})
     assert status in (401, 403), 'client could modify server-provisioned priority definitions'
+
+
+def validate_priority_customization(stack, owner, other, ids):
+    headers = app_headers(stack, owner['access'])
+    status, definitions = http(
+        stack.db, 'rest:3000', 'GET',
+        '/task_priorities?select=id,user_id,name,sort_order,text_color,background_color,icon_identifier,is_default,archived_at&order=sort_order',
+        headers=headers,
+    )
+    assert status == 200 and len(definitions) == 3, 'customization migration lost the existing owner priority definitions'
+    original_ids = {row['id'] for row in definitions}
+    status, preference = http(
+        stack.db, 'rest:3000', 'GET',
+        f"/task_priority_preferences?user_id=eq.{owner['id']}&select=user_id,auto_assign_default_priority,revision",
+        headers=headers,
+    )
+    assert status == 200 and len(preference) == 1 and preference[0]['auto_assign_default_priority'] is True, \
+        'existing owner was not provisioned with the enabled-by-default preference'
+    status, hidden_preference = http(
+        stack.db, 'rest:3000', 'GET',
+        f"/task_priority_preferences?user_id=eq.{other['id']}&select=user_id,auto_assign_default_priority",
+        headers=headers,
+    )
+    assert status == 200 and hidden_preference == [], \
+        'owner RLS exposed another user’s priority preference'
+    revision = preference[0]['revision']
+    old_default_id = next(row['id'] for row in definitions if row['is_default'])
+    new_default_id = next(row['id'] for row in definitions if not row['is_default'])
+    task_state_before = sql(
+        stack.db,
+        f"SELECT coalesce(string_agg(id::text||':'||coalesce(priority_id::text,'null')||':'||priority_overridden::text,',' ORDER BY id),'') FROM public.tasks WHERE user_id='{owner['id']}'",
+        user='supabase_admin',
+    )
+    edited = []
+    for index, row in enumerate(reversed(definitions)):
+        item = {key: row[key] for key in (
+            'id', 'name', 'sort_order', 'text_color', 'background_color', 'icon_identifier', 'is_default')}
+        item['sort_order'] = index
+        if item['id'] == new_default_id:
+            item['name'] = 'Urgent'
+            item['text_color'] = '#FFFFFF'
+            item['background_color'] = '#9C2525'
+            item['icon_identifier'] = 'bolt'
+            item['is_default'] = True
+        else:
+            item['is_default'] = False
+        edited.append(item)
+    status, receipt = http(
+        stack.db, 'rest:3000', 'POST', '/rpc/save_task_priority_settings', headers=headers,
+        body={'p_priorities': edited, 'p_auto_assign_default_priority': False,
+              'p_expected_revision': revision},
+    )
+    assert status == 200 and receipt['revision'] == revision + 1 and \
+        receipt['auto_assign_default_priority'] is False, 'owner priority customization did not commit atomically'
+    assert {row['id'] for row in receipt['priorities']} == original_ids and \
+        next(row for row in receipt['priorities'] if row['is_default'])['name'] == 'Urgent', \
+        'customization changed a stable identity or did not transfer the default'
+    assert sql(
+        stack.db,
+        f"SELECT coalesce(string_agg(id::text||':'||coalesce(priority_id::text,'null')||':'||priority_overridden::text,',' ORDER BY id),'') FROM public.tasks WHERE user_id='{owner['id']}'",
+        user='supabase_admin',
+    ) == task_state_before and sql(
+        stack.db,
+        f"SELECT template_priority_id='{ids['priority_id']}' FROM public.recurring_series WHERE id='{ids['series_id']}'",
+        user='supabase_admin',
+    ) == 't', 'customization rewrote an existing task assignment or series template'
+
+    bad_cases = []
+    duplicate = [dict(row) for row in edited]
+    duplicate[1]['name'] = duplicate[0]['name']
+    bad_cases.append(('duplicate names', duplicate))
+    low_contrast = [dict(row) for row in edited]
+    low_contrast[0]['text_color'] = '#777777'
+    low_contrast[0]['background_color'] = '#777777'
+    bad_cases.append(('insufficient contrast', low_contrast))
+    missing = edited[:-1]
+    bad_cases.append(('omitted owner identity', missing))
+    foreign = [dict(row) for row in edited]
+    foreign[0]['id'] = str(uuid.uuid4())
+    bad_cases.append(('foreign identity', foreign))
+    for label, invalid in bad_cases:
+        status, _ = http(
+            stack.db, 'rest:3000', 'POST', '/rpc/save_task_priority_settings', headers=headers,
+            body={'p_priorities': invalid, 'p_auto_assign_default_priority': False,
+                  'p_expected_revision': receipt['revision']},
+        )
+        assert status >= 400, f'priority settings RPC accepted {label}'
+
+    status, _ = http(
+        stack.db, 'rest:3000', 'PATCH', f"/task_priority_preferences?user_id=eq.{owner['id']}",
+        headers={**headers, 'Prefer': 'return=representation'}, body={'auto_assign_default_priority': True},
+    )
+    assert status in (401, 403), 'owner could directly bypass the priority-preference RPC'
+    anon_key = jwt(stack.jwt_secret.encode(), {'role': 'anon', 'iat': int(time.time()), 'exp': int(time.time()) + 600})
+    status, anonymous_preferences = http(
+        stack.db, 'rest:3000', 'GET', '/task_priority_preferences?select=user_id',
+        headers={'apikey': anon_key},
+    )
+    assert status in (401, 403) or (status == 200 and anonymous_preferences == []), \
+        'anonymous client could read priority preferences'
+
+    changed = [dict(row) for row in receipt['priorities']]
+    status, disabled_task = http(
+        stack.db, 'rest:3000', 'POST', '/tasks?select=id,priority_id',
+        headers={**headers, 'Prefer': 'return=representation'},
+        body={'user_id': owner['id'], 'title': 'Preference-disabled synthetic task',
+              'planned_date': None, 'is_done': False, 'status': 'todo', 'priority_id': old_default_id},
+    )
+    assert status == 201 and disabled_task[0]['priority_id'] is None, \
+        'database accepted a stale client default while automatic assignment was disabled'
+
+    concurrent_payloads = []
+    for suffix in ('A', 'B'):
+        candidate = [dict(row) for row in changed]
+        default = next(row for row in candidate if row['is_default'])
+        default['name'] = f'Urgent {suffix}'
+        concurrent_payloads.append(candidate)
+    def save_candidate(candidate):
+        return http(
+            stack.db, 'rest:3000', 'POST', '/rpc/save_task_priority_settings', headers=headers,
+            body={'p_priorities': candidate, 'p_auto_assign_default_priority': True,
+                  'p_expected_revision': receipt['revision']},
+        )[0]
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        concurrent_statuses = list(executor.map(save_candidate, concurrent_payloads))
+    assert concurrent_statuses.count(200) == 1 and sum(status >= 400 for status in concurrent_statuses) == 1, \
+        'concurrent settings saves did not serialize through the preference revision lock'
+
+    status, current = http(
+        stack.db, 'rest:3000', 'GET',
+        f"/task_priority_preferences?user_id=eq.{owner['id']}&select=revision,auto_assign_default_priority",
+        headers=headers,
+    )
+    assert status == 200 and current[0]['auto_assign_default_priority'] is True, \
+        'automatic priority assignment could not be re-enabled after a concurrent update'
+    status, current_definitions = http(
+        stack.db, 'rest:3000', 'GET',
+        f"/task_priorities?user_id=eq.{owner['id']}&select=id,name,sort_order,text_color,background_color,icon_identifier,is_default,archived_at&order=sort_order",
+        headers=headers,
+    )
+    assert status == 200
+    enabled_payload = [{key: row[key] for key in (
+        'id', 'name', 'sort_order', 'text_color', 'background_color', 'icon_identifier', 'is_default')}
+        for row in current_definitions]
+    status, enabled_receipt = http(
+        stack.db, 'rest:3000', 'POST', '/rpc/save_task_priority_settings', headers=headers,
+        body={'p_priorities': enabled_payload, 'p_auto_assign_default_priority': True,
+              'p_expected_revision': current[0]['revision']},
+    )
+    assert status == 200, 'automatic assignment could not be durably enabled'
+    active_default = next(row['id'] for row in enabled_receipt['priorities'] if row['is_default'])
+    status, enabled_task = http(
+        stack.db, 'rest:3000', 'POST', '/tasks?select=id,priority_id',
+        headers={**headers, 'Prefer': 'return=representation'},
+        body={'user_id': owner['id'], 'title': 'Preference-enabled synthetic task',
+              'planned_date': None, 'is_done': False, 'status': 'todo', 'priority_id': old_default_id},
+    )
+    assert status == 201 and enabled_task[0]['priority_id'] == active_default, \
+        'database did not assign the customized default after re-enabling automatic assignment'
+
+    service_key = jwt(stack.jwt_secret.encode(), {'role': 'service_role', 'iat': int(time.time()), 'exp': int(time.time()) + 600})
+    status, future = http(stack.db, 'auth:9999', 'POST', '/admin/users',
+                          headers={'Authorization': f'Bearer {service_key}', 'Content-Type': 'application/json'},
+                          body={'email': f'custom-future-{stack.tag}@example.invalid',
+                                'password': secrets.token_urlsafe(24), 'email_confirm': True})
+    assert status == 200 and future.get('id'), 'customization mode could not create a future Auth user'
+    future_pref = sql(stack.db,
+                      f"SELECT auto_assign_default_priority::text FROM public.task_priority_preferences WHERE user_id='{future['id']}'",
+                      user='supabase_admin')
+    future_count = sql(stack.db,
+                       f"SELECT count(*) FROM public.task_priorities WHERE user_id='{future['id']}'",
+                       user='supabase_admin')
+    assert future_pref == 'true' and future_count == '3', \
+        'future owner was not provisioned with priorities and the default-on preference'
+    status, _ = http(stack.db, 'auth:9999', 'DELETE', f"/admin/users/{future['id']}",
+                     headers={'Authorization': f'Bearer {service_key}', 'Content-Type': 'application/json'})
+    assert status == 200, 'synthetic future provisioning fixture could not be removed after verification'
 
 
 def validate_completion_priority_inheritance(stack, owner, priority_id):
@@ -670,7 +853,7 @@ def export_with_pinned_supabase_cli(stack, schema_mode):
     auth_tables = sql(stack.db, "SELECT tablename FROM pg_tables WHERE schemaname='auth' ORDER BY tablename",
                       user='supabase_admin').splitlines()
     excluded_auth_tables = [f'auth.{name}' for name in auth_tables if name not in ('users', 'identities')]
-    installed = schema_mode in ('recurrence-installed', 'priority-installed')
+    installed = schema_mode in ('recurrence-installed', 'priority-installed', 'priority-customized')
     excluded_operational_tables = OPERATIONAL_APP_TABLES if installed else []
     excluded_tables = excluded_auth_tables + excluded_operational_tables
     schemas = ('auth,public,project_hierarchy_private' if schema_mode == 'pre-recurrence'
@@ -683,6 +866,7 @@ def export_with_pinned_supabase_cli(stack, schema_mode):
         version_path = temp_path / 'cli-version.txt'
         seed_tables = (['public.projects', 'public.tasks', 'project_hierarchy_private.account_guards']
                        if schema_mode == 'pre-recurrence' else
+                       PRIORITY_CUSTOMIZED_APP_TABLES if schema_mode == 'priority-customized' else
                        PRIORITY_APP_TABLES if schema_mode == 'priority-installed' else APP_TABLES)
         seed_lines = ['-- PostgreSQL database dump']
         for table in seed_tables:
@@ -744,6 +928,7 @@ foreach ($table in $excludedTables) { $cliArguments += @('--exclude', $table) }
         observed = [f'{schema}.{table}' for schema, table in headers]
         expected_app = (['public.projects', 'public.tasks', 'project_hierarchy_private.account_guards']
                         if schema_mode == 'pre-recurrence' else
+                        PRIORITY_CUSTOMIZED_APP_TABLES if schema_mode == 'priority-customized' else
                         PRIORITY_APP_TABLES if schema_mode == 'priority-installed' else APP_TABLES)
         expected_tables = set(['auth.users', 'auth.identities', *expected_app])
         if set(observed) != expected_tables or len(observed) != len(expected_tables):
@@ -765,8 +950,9 @@ foreach ($table in $excludedTables) { $cliArguments += @('--exclude', $table) }
 
 
 def run_cli_recovery_mode(schema_mode, names):
-    recurrence = schema_mode in ('recurrence-installed', 'priority-installed')
-    priorities = schema_mode == 'priority-installed'
+    recurrence = schema_mode in ('recurrence-installed', 'priority-installed', 'priority-customized')
+    priorities = schema_mode in ('priority-installed', 'priority-customized')
+    customized = schema_mode == 'priority-customized'
     source = target = None
     try:
         source = Stack(f'cli-{schema_mode}-source')
@@ -783,7 +969,9 @@ def run_cli_recovery_mode(schema_mode, names):
             enable_local_conversion(source)
             historical = create_owned_records(source, owner, other)
             source.apply_migration_files([PRIORITY_MIGRATION])
-            enable_local_priority_lifecycle_rpcs(source)
+            if customized:
+                source.apply_migration_files([PRIORITY_CUSTOMIZATION_MIGRATION])
+            enable_local_priority_lifecycle_rpcs(source, customization=customized)
             assert sql(source.db,
                        f"SELECT priority_id IS NULL AND priority_overridden=false FROM public.tasks WHERE id='{historical['task_id']}'",
                        user='supabase_admin') == 't', 'priority migration assigned or overrode a pre-existing task'
@@ -827,6 +1015,8 @@ def run_cli_recovery_mode(schema_mode, names):
             validate_owner_api(source, owner, other, ids)
             if priorities:
                 validate_priority_api(source, owner, other, ids)
+            if customized:
+                validate_priority_customization(source, owner, other, ids)
                 validate_completion_priority_inheritance(source, owner, ids['priority_id'])
                 validate_fixed_worker_priority_inheritance(source, owner, ids['priority_id'])
         else:
@@ -837,7 +1027,7 @@ def run_cli_recovery_mode(schema_mode, names):
         assert int(sql(source.db, 'SELECT count(*) FROM auth.sessions', user='supabase_admin')) >= 2
         assert int(sql(source.db, 'SELECT count(*) FROM auth.refresh_tokens', user='supabase_admin')) >= 2
         assert_catalog_integrity(source, recurrence=recurrence)
-        app_tables = (PRIORITY_APP_TABLES if priorities else APP_TABLES) if recurrence else [
+        app_tables = (PRIORITY_CUSTOMIZED_APP_TABLES if customized else PRIORITY_APP_TABLES if priorities else APP_TABLES) if recurrence else [
             'public.projects', 'public.tasks', 'project_hierarchy_private.account_guards']
         tables = AUTH_TABLES + app_tables
         before = {table: table_hash(source, table) for table in tables}
@@ -1069,7 +1259,7 @@ def run_acceptance():
         report['source_access_token_rejected_by_replacement'] = True
         report['source_refresh_token_rejected_by_replacement'] = True
         cli_results = [run_cli_recovery_mode(mode, names)
-                       for mode in ('pre-recurrence', 'recurrence-installed', 'priority-installed')]
+                       for mode in ('pre-recurrence', 'recurrence-installed', 'priority-installed', 'priority-customized')]
         report['pinned_cli_schema_mode_roundtrips'] = cli_results
         report['auth_table_inventory_from_synthetic_gotrue'] = cli_results[-1]['auth_table_inventory']
         report['completed'] += [

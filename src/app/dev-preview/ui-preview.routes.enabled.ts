@@ -8,4 +8,11 @@ export const uiPreviewRoutes: Routes = [
                 (module) => module.RecurringTasksPreviewComponent,
             ),
     },
+    {
+        path: '__ui-preview/task-priorities',
+        loadComponent: () =>
+            import('@/dev-preview/task-priorities/task-priorities-preview.component').then(
+                (module) => module.TaskPrioritiesPreviewComponent,
+            ),
+    },
 ];

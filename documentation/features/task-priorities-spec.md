@@ -1,25 +1,33 @@
-# Task priorities — Phase 1 MVP
+# Task priorities — Product specification
 
-**Status:** Implemented on `codex/task-priorities` for independent review; not merged or enabled in production.
+**Status:** Phase 1 is merged and in private use. Phase 2 customization is implemented on `codex/task-priority-customization` and awaits independent review; no Phase 2 migration has been applied to hosted Supabase.
 
-## Product contract
+## Shared product contract
 
-- Each owner has server-provisioned High, Normal, and Low definitions. Normal is the default for newly inserted ordinary tasks.
-- Existing tasks and recurring series stay unassigned. `priority_id = NULL` means No priority and is distinct from an explicit Normal assignment.
-- Users can assign, change, or clear one task's priority through the existing More actions menu. The compact task-row indicator shows an assigned priority.
-- Priority sorting is opt-in and applies only inside each current task list/date group. Smaller `sort_order` comes first; unassigned tasks use the active Normal rank, and existing order is stable among ties.
-- Priority remains independent of planned date, due date, completion, and manual ordering. The initial sort preference is page-local and is not persisted.
-- Conversion copies the source task's priority, including NULL, to the series template. Newly generated task rows inherit the template. An explicit change to a linked occurrence records an occurrence-local override and does not update the series template or other occurrences.
-- The existing recurrence evaluator reads template priority as projection metadata. Projection is not converted to a persisted task until exact-slot materialization succeeds.
+- Each owner has stable priority UUIDs, names, relative order, text/background colors, optional curated Tabler icon, one active default, and an automatic-assignment preference.
+- `priority_id = NULL` means No priority and remains distinct from an explicitly assigned default.
+- Priority remains independent of planned dates, due dates, completion, and manual ordering. Optional priority sorting applies only inside existing list/date groups and preserves stable order for equal priorities.
+- Conversion copies the source task priority, including NULL, into the series template. Generated, materialized, resumed, and projected occurrences inherit the series template. An occurrence-local change does not rewrite the series or other occurrences.
+- Customization and automatic-assignment changes never rewrite task assignments, series templates, or occurrence overrides.
 
-## Data and access
+## Phase 1 — priority use
 
-The additive migration `20261217000000_add_task_priorities.sql` creates an owner-scoped catalog with same-owner composite foreign keys, immutable client-visible definitions, authenticated owner SELECT under RLS, and server-side seeding for current and future Auth users. Authenticated clients retain the existing task table write path for `priority_id`; the database validates ownership and controls `priority_overridden`. No priority catalog write grants or privileged client RPCs are introduced.
+The additive `20261217000000_add_task_priorities.sql` migration provisions High, Normal, and Low for existing and future Auth users. Normal is initially the default for newly inserted ordinary tasks. Existing tasks and series remain unassigned. Same-owner references are enforced by composite foreign keys, and clients can read their own catalog under RLS but cannot write catalog definitions.
 
-An ordinary INSERT with no priority receives the active Normal definition. A recurring INSERT uses its owned series template instead, including NULL. Existing rows are not backfilled with a priority. The conversion trigger copies the linked source task value to the newly associated series. A linked-task priority change sets `priority_overridden` according to the actual value change. The migration is additive and is not applied to hosted Supabase by this assignment.
+Owners can assign, change, or clear an individual persisted task priority through its existing task menu. Assigned priorities appear as compact indicators. Projected occurrences show inherited metadata without being cast into persisted tasks or gaining mutation capabilities.
 
-## Explicit non-goals
+## Phase 2 — customization and direct selection
 
-No priority creation, editing, archiving, deletion, onboarding, generalized styles, filters, custom fields, persistent sort preference, or series-wide priority edit is included. Series template changes and historical occurrence changes remain governed by existing recurrence lifecycle operations.
+The proposed additive `20261220000000_customize_task_priorities.sql` migration adds a durable owner preference, enabled by default, and a revision-checked `save_task_priority_settings` RPC. The RPC updates only existing owner-defined priorities. It validates the complete catalog, stable IDs, unique names/order, curated icon, colors and at least 4.5:1 WCAG AA contrast, exactly one active default, and the current preference revision. Direct catalog/preference writes remain closed. A per-user preference row lock serializes concurrent saves.
 
-See [Phase 1 verification](../verification/task-priorities-phase-1.md), [backup coverage](../operations/backup-and-recovery.md), and [production deployment runbook](../operations/recurring-tasks-production-deployment.md).
+Settings exposes ordered definitions, drag and accessible button reordering, appearance editing, icon selection, a live preview, default designation, and **Automatically assign default priority**. When disabled, ordinary task inserts are unassigned; when enabled, the database selects the current default. The client does not send a cached default ID as authority. Recurring inserts continue inheriting the template, including NULL, regardless of this ordinary-task preference.
+
+An assigned persisted-task badge opens a contextual priority picker with the configured catalog, selected checkmark, and No priority clearing option. Materialized occurrence edits remain occurrence-local. Projected occurrences and series templates do not gain priority editing.
+
+The `priority-customized` backup schema mode represents the 24-migration state (8 predecessors + 14 recurrence + the Phase 1 priority migration + this customization migration) and includes `public.task_priorities` and `public.task_priority_preferences`. It remains separate from the historical 22-file recurrence acceptance manifest and the established 23-migration `priority-installed` mode.
+
+## Non-goals
+
+No priority creation, deletion, archiving, onboarding, generalized personalization, persistent priority-sort preference, series-wide priority edit, recurring ordering, or priority editing for projections is included.
+
+See [Phase 1 verification](../verification/task-priorities-phase-1.md), [Phase 2 verification](../verification/task-priorities-phase-2.md), [backup coverage](../operations/backup-and-recovery.md), and [production deployment runbook](../operations/recurring-tasks-production-deployment.md).

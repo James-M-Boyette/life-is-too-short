@@ -18,8 +18,6 @@ import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 
 import {
-    IconBookmark,
-    IconBolt,
     IconCalendar,
     IconCalendarClock,
     IconCheck,
@@ -28,13 +26,11 @@ import {
     IconDots,
     IconFlag,
     IconFolder,
-    IconHeart,
     IconInbox,
     IconMenu2,
     IconPencil,
     IconPlayerPause,
     IconRepeat,
-    IconStar,
     IconTrash,
     IconX,
     type TablerIcon,
@@ -73,10 +69,12 @@ import type {
     RecurringTaskActionRequest,
 } from '@/features/tasks/models/recurring-task-action.model';
 import { isExpiredReplaceOccurrence } from '@/features/tasks/recurrence/recurrence-lifecycle.util';
+import { taskPriorityIcon } from '@/features/tasks/utils/task-priority.util';
 import { CalendarClockService } from '@/shared/services/calendar-clock.service';
 import { parseLocalDate } from '@/shared/utils/date.util';
 
 import { TaskContentEditorComponent } from '../task-content-editor/task-content-editor.component';
+import { TaskPriorityBadgeComponent } from '../task-priority-badge/task-priority-badge.component';
 
 interface TaskRowMenuItem extends MenuItem {
     readonly priorityBackgroundColor?: string;
@@ -101,6 +99,7 @@ interface TaskRowMenuItem extends MenuItem {
         CdkDrag,
         TaskDescriptionComponent,
         TaskContentEditorComponent,
+        TaskPriorityBadgeComponent,
     ],
     selector: 'app-task-row',
     templateUrl: './task-row.component.html',
@@ -203,6 +202,16 @@ export class TaskRowComponent {
             ? this.recurringMenuItems()
             : this.ordinaryMenuItems()),
     ]);
+
+    protected onPrioritySelected(priorityId: string | null): void {
+        this.priorityChange.emit({ taskId: this.task().id, priorityId });
+        if (priorityId === null) {
+            setTimeout(
+                () => this.moreActionsButton()?.nativeElement.focus({ preventScroll: true }),
+                0,
+            );
+        }
+    }
 
     private ordinaryMenuItems(): MenuItem[] {
         return [
@@ -382,7 +391,7 @@ export class TaskRowComponent {
                 displayLabel: priority.name,
                 priorityBackgroundColor: priority.background_color,
                 priorityTextColor: priority.text_color,
-                priorityIcon: this.priorityIcon(priority.icon_identifier),
+                priorityIcon: taskPriorityIcon(priority.icon_identifier),
                 selected: current === priority.id,
                 disabled,
                 command: () => this.setPriority(priority.id),
@@ -404,23 +413,6 @@ export class TaskRowComponent {
                 items: options,
             },
         ];
-    }
-
-    private priorityIcon(identifier: string | null): TablerIcon | null {
-        switch (identifier) {
-            case 'bookmark':
-                return IconBookmark;
-            case 'bolt':
-                return IconBolt;
-            case 'flag':
-                return IconFlag;
-            case 'heart':
-                return IconHeart;
-            case 'star':
-                return IconStar;
-            default:
-                return null;
-        }
     }
 
     private setPriority(priorityId: string | null): void {

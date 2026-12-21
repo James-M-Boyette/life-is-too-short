@@ -311,6 +311,11 @@ export class AppShellComponent {
         );
     }
 
+    protected openSettings(): void {
+        this.closeNavigation();
+        void this.router.navigateByUrl('/settings');
+    }
+
     protected navigationShown(): void {
         this.navigationDrawer()
             ?.container?.querySelector<HTMLElement>('[aria-label="Close navigation"]')

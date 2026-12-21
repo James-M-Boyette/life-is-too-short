@@ -1,0 +1,35 @@
+<button
+    #trigger
+    type="button"
+    class="priority-indicator"
+    [attr.aria-label]="'Change priority for ' + taskTitle() + ': ' + priority().name"
+    aria-haspopup="dialog"
+    [attr.aria-expanded]="!!priorityPopover()?.overlayVisible"
+    [disabled]="disabled()"
+    [style.color]="priority().text_color"
+    [style.backgroundColor]="priority().background_color"
+    (click)="toggle($event)">
+    @if (icon(); as selectedIcon) {
+        <tabler-icon
+            [icon]="selectedIcon"
+            [size]="14"
+            [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+    }
+    <span>{{ priority().name }}</span>
+</button>
+
+<p-popover
+    #popoverRef
+    appendTo="body"
+    [ariaLabel]="'Priority for ' + taskTitle()"
+    (onShow)="focusCurrentChoice()"
+    (onHide)="afterHide()">
+    <div class="task-priority-popover" pFocusTrap (keydown.escape)="dismiss($event)">
+        <h2>Change priority</h2>
+        <app-task-priority-picker
+            [priorities]="priorities()"
+            [selectedPriorityId]="priority().id"
+            [pending]="disabled()"
+            (prioritySelected)="choose($event)" />
+    </div>
+</p-popover>

@@ -27,6 +27,11 @@ export const routes: Routes = [
                     import('@/features/tasks/pages/tasks.page').then((m) => m.TasksPage),
             },
             {
+                path: 'settings',
+                loadComponent: () =>
+                    import('@/features/settings/pages/settings.page').then((m) => m.SettingsPage),
+            },
+            {
                 path: 'tasks/inbox',
                 data: {
                     view: 'inbox',

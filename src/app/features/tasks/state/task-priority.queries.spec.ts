@@ -1,6 +1,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 
-import { readTaskPriorities } from './task-priority.queries';
+import {
+    readTaskPriorities,
+    readTaskPriorityPreference,
+    saveTaskPrioritySettings,
+} from './task-priority.queries';
 
 function rows(ownerId = 'owner') {
     return [
@@ -27,6 +31,7 @@ function clientResponse(data: unknown, error: unknown = null) {
         eq: vi.fn(() => query),
         order: vi.fn(() => query),
         abortSignal: vi.fn(() => query),
+        maybeSingle: vi.fn(() => Promise.resolve({ data, error })),
         then: (resolve: (value: unknown) => unknown) => Promise.resolve(resolve({ data, error })),
     };
     const client = { from: vi.fn(() => ({ select: vi.fn(() => query) })) };
@@ -52,7 +57,7 @@ describe('readTaskPriorities', () => {
             'malformed or foreign-owner',
         );
 
-        const incomplete = clientResponse(rows().slice(0, 2));
+        const incomplete = clientResponse([]);
         await expect(readTaskPriorities(incomplete.client, 'owner')).rejects.toThrow(
             'catalog is incomplete',
         );
@@ -74,5 +79,70 @@ describe('readTaskPriorities', () => {
         await expect(readTaskPriorities(denied.client, 'owner')).rejects.toThrow(
             'Unable to read task priorities: permission denied',
         );
+    });
+
+    it('accepts owner-defined names and a selected default without relying on seed labels', async () => {
+        const customizable = rows();
+        customizable[0].name = 'Urgent';
+        customizable[0].is_default = true;
+        customizable[1].name = 'Everyday';
+        customizable[1].is_default = false;
+        const result = await readTaskPriorities(clientResponse(customizable).client, 'owner');
+        expect(result.find((priority) => priority.is_default)?.name).toBe('Urgent');
+    });
+});
+
+describe('task-priority settings queries', () => {
+    it('uses the legacy default-on behavior only when the preference table is absent', async () => {
+        const missing = clientResponse(null, { code: '42P01', message: 'missing relation' });
+        const legacy = await readTaskPriorityPreference(missing.client, 'owner');
+        expect(legacy).toEqual({
+            autoAssignDefaultPriority: true,
+            revision: null,
+            customizationAvailable: false,
+        });
+    });
+
+    it('rejects foreign preference rows and saves through the revision-checked RPC', async () => {
+        const foreignClient = {
+            from: () => ({
+                select: () => ({
+                    eq: () => ({ maybeSingle: async () => ({ data: {
+                        user_id: 'other', auto_assign_default_priority: true, revision: 3,
+                    }, error: null }) }),
+                }),
+            }),
+        } as unknown as SupabaseClient;
+        await expect(readTaskPriorityPreference(foreignClient, 'owner')).rejects.toThrow(
+            'incomplete or foreign-owned',
+        );
+
+        const configured = rows();
+        configured[0].name = 'Urgent';
+        configured[0].is_default = true;
+        configured[1].name = 'Everyday';
+        configured[1].is_default = false;
+        const expected = {
+            priorities: configured,
+            auto_assign_default_priority: false,
+            revision: 4,
+        };
+        const rpc = vi.fn().mockResolvedValue({ data: expected, error: null });
+        const client = { rpc } as unknown as SupabaseClient;
+        const receipt = await saveTaskPrioritySettings(
+            client,
+            'owner',
+            configured as never,
+            false,
+            3,
+        );
+        expect(rpc).toHaveBeenCalledExactlyOnceWith('save_task_priority_settings', {
+            p_priorities: configured,
+            p_auto_assign_default_priority: false,
+            p_expected_revision: 3,
+        });
+        expect(receipt.priorities.find((priority) => priority.is_default)?.name).toBe('Urgent');
+        expect(receipt.autoAssignDefaultPriority).toBe(false);
+        expect(receipt.revision).toBe(4);
     });
 });

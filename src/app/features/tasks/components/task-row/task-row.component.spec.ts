@@ -641,10 +641,17 @@ describe('TaskRowComponent More actions', () => {
             ...fixture.componentInstance.task(),
             priority_id: 'priority-high',
         });
-        const changed = vi.fn();
+        const changed = vi.fn(({ priorityId }: { priorityId: string | null }) => {
+            fixture.componentRef.setInput('task', {
+                ...fixture.componentInstance.task(),
+                priority_id: priorityId,
+            });
+        });
         fixture.componentInstance.priorityChange.subscribe(changed);
         fixture.detectChanges();
-        expect(fixture.nativeElement.querySelector('[aria-label="Priority: High"]')).toBeTruthy();
+        expect(
+            fixture.nativeElement.querySelector('[aria-label="Change priority for Read a book: High"]'),
+        ).toBeTruthy();
         trigger.click();
         fixture.detectChanges();
         await fixture.whenStable();
@@ -685,6 +692,56 @@ describe('TaskRowComponent More actions', () => {
         fixture.detectChanges();
         expect(changed).toHaveBeenCalledExactlyOnceWith({ taskId: 'menu-task', priorityId: 'priority-normal' });
         expect(document.activeElement).toBe(trigger);
+    });
+
+    it('opens the contextual picker from an assigned badge and immediately emits a clear action', async () => {
+        const { fixture } = await setup();
+        fixture.componentRef.setInput('priorities', [
+            {
+                id: 'priority-high', user_id: 'user-1', name: 'Urgent', sort_order: 5,
+                text_color: '#FFFFFF', background_color: '#AD3029', icon_identifier: 'flag',
+                is_default: true, archived_at: null, created_at: '', updated_at: '',
+            },
+        ]);
+        fixture.componentRef.setInput('task', {
+            ...fixture.componentInstance.task(),
+            priority_id: 'priority-high',
+            recurring_series_id: 'series-1',
+        });
+        const changed = vi.fn(({ priorityId }: { priorityId: string | null }) => {
+            fixture.componentRef.setInput('task', {
+                ...fixture.componentInstance.task(),
+                priority_id: priorityId,
+            });
+        });
+        fixture.componentInstance.priorityChange.subscribe(changed);
+        fixture.detectChanges();
+
+        const badge = fixture.nativeElement.querySelector(
+            '[aria-label="Change priority for Read a book: Urgent"]',
+        ) as HTMLButtonElement;
+        badge.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+
+        expect(document.querySelector('[role="dialog"][aria-label="Priority for Read a book"]'))
+            .toBeTruthy();
+        const choices = Array.from(document.querySelectorAll<HTMLElement>('.priority-option'));
+        expect(choices.map((choice) => choice.textContent?.trim())).toEqual([
+            'Urgent',
+            'No priority',
+        ]);
+        expect(choices[0].getAttribute('aria-pressed')).toBe('true');
+        choices[1].click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        fixture.detectChanges();
+
+        expect(changed).toHaveBeenCalledExactlyOnceWith({
+            taskId: 'menu-task',
+            priorityId: null,
+        });
+        expect(fixture.nativeElement.querySelector('[aria-label^="Change priority for"]')).toBeNull();
     });
 
     it('opens the Priority submenu from the keyboard and restores focus on Escape', async () => {

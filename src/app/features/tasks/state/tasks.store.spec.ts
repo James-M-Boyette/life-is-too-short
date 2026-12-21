@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TasksStore } from './tasks.store';
 import { AuthStore } from '@/shared/supabase/auth.store';
 import type { Task } from '@/features/tasks/models/tasks.model';
+import type { TaskPriority } from '@/features/tasks/models/task-priority.model';
+import type { TaskPriorityDefinitionUpdate } from './task-priority.queries';
 import { SUPABASE_CLIENT } from '@/shared/supabase/supabase.client';
 import { TASK_SYNC_CONFIG } from './task-sync.config';
 import { addLocalDays, getLocalDateString } from '@/shared/utils/date.util';
@@ -179,6 +181,79 @@ describe('TasksStore', () => {
         expect(from).toHaveBeenCalledWith('tasks');
         expect(update).toHaveBeenNthCalledWith(1, { priority_id: priority.id });
         expect(update).toHaveBeenNthCalledWith(2, { priority_id: null });
+    });
+
+    it.each([true, false])(
+        'leaves new ordinary task priority assignment to Postgres when automatic assignment is %s',
+        async (autoAssign) => {
+            await authenticateForCreation();
+            const priority = {
+                id: 'default-priority', user_id: 'user-1', name: 'Focus', sort_order: 20,
+                text_color: '#FFFFFF', background_color: '#176C84', icon_identifier: null,
+                is_default: true, archived_at: null, created_at: '2026-12-17T00:00:00Z',
+                updated_at: '2026-12-17T00:00:00Z',
+            } as const;
+            store.priorities.set([priority]);
+            store.prioritiesAvailable.set(true);
+            store.autoAssignDefaultPriority.set(autoAssign);
+            const insert = vi.fn((payload: Record<string, unknown>) => ({
+                select: () => ({ single: async () => ({
+                    data: createTask({
+                        ...payload as Partial<Task>,
+                        priority_id: autoAssign ? priority.id : null,
+                    }),
+                    error: null,
+                }) }),
+            }));
+            from.mockReturnValueOnce({ insert });
+
+            const creation = store.addTask({ title: 'Preference-controlled task', description: null, projectId: null });
+            expect(store.tasks()[0].priority_id ?? null).toBe(autoAssign ? priority.id : null);
+            await creation;
+
+            expect(insert).toHaveBeenCalledOnce();
+            expect(insert.mock.calls[0][0]).not.toHaveProperty('priority_id');
+            expect(store.tasks()[0].priority_id ?? null).toBe(autoAssign ? priority.id : null);
+        },
+    );
+
+    it('publishes only a validated settings receipt and protects it from a logout race', async () => {
+        await authenticateForCreation();
+        const priority: TaskPriority = {
+            id: 'priority-custom', user_id: 'user-1', name: 'Focus', sort_order: 0,
+            text_color: '#FFFFFF', background_color: '#176C84', icon_identifier: 'star',
+            is_default: true, archived_at: null, created_at: '2026-12-20T00:00:00Z',
+            updated_at: '2026-12-20T00:00:00Z',
+        };
+        store.priorities.set([priority]);
+        store.prioritiesAvailable.set(true);
+        store.prioritySettingsRevision.set(1);
+        const update: TaskPriorityDefinitionUpdate = {
+            id: priority.id, name: priority.name, sort_order: priority.sort_order,
+            text_color: priority.text_color, background_color: priority.background_color,
+            icon_identifier: priority.icon_identifier, is_default: priority.is_default,
+        };
+        const pending = deferred<{ data: unknown; error: null }>();
+        rpc.mockReturnValueOnce(pending.promise);
+
+        const save = store.savePrioritySettings([update], false);
+        expect(store.prioritySettingsSaving()).toBe(true);
+        userId.set(null);
+        TestBed.tick();
+        pending.resolve({
+            data: {
+                priorities: [{ ...priority, updated_at: '2026-12-21T00:00:00Z' }],
+                auto_assign_default_priority: false,
+                revision: 2,
+            },
+            error: null,
+        });
+        await save;
+
+        expect(store.priorities()).toEqual([]);
+        expect(store.autoAssignDefaultPriority()).toBe(true);
+        expect(store.prioritySettingsRevision()).toBeNull();
+        expect(store.prioritySettingsSaving()).toBe(false);
     });
 
     it('preserves the explicitly selected PostgreSQL Changes contract for pre-cutover development', async () => {
