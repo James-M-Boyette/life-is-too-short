@@ -17,6 +17,7 @@ import {
     IconChevronUp,
     IconLogout,
     IconPalette,
+    IconSettings,
     IconUser,
     TablerIconComponent,
 } from '@tabler/icons-angular';
@@ -45,6 +46,7 @@ export class AccountControlsComponent {
     readonly error = input<string | null>(null);
 
     readonly signOut = output<void>();
+    readonly settingsRequested = output<void>();
 
     private readonly trigger = viewChild.required<ElementRef<HTMLButtonElement>>('trigger');
     private readonly popover = viewChild<Popover>('accountPopover');
@@ -63,6 +65,7 @@ export class AccountControlsComponent {
         user: IconUser,
         chevronDown: IconChevronDown,
         palette: IconPalette,
+        settings: IconSettings,
         chevronUp: IconChevronUp,
         logout: IconLogout,
     };
@@ -123,6 +126,11 @@ export class AccountControlsComponent {
     }
     protected requestSignOut(): void {
         if (!this.pending()) this.signOut.emit();
+    }
+
+    protected requestSettings(): void {
+        this.dismiss(false);
+        this.settingsRequested.emit();
     }
 
     dismiss(restoreFocus = true): void {

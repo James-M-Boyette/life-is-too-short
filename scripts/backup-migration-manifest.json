@@ -122,6 +122,12 @@
       "sha256": "d261a987ec49f21e25f9992ffe3aacf65f537a8407a6e6011a26f877b2ca8076"
     }
   ],
+  "taskPriorityCustomizationMigrationFiles": [
+    {
+      "name": "20261220000000_customize_task_priorities.sql",
+      "sha256": "2042a0f45cc340f68413a8da1e3bc93de2a3a1ca755e5678596553638b717bf8"
+    }
+  ],
   "excludedMigrationFiles": [
     {
       "name": "20261109060000_add_private_task_broadcast.sql",

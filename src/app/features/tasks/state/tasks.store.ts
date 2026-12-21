@@ -8,7 +8,11 @@ import type { TaskPlanningPlacement } from '@/features/tasks/models/task-schedul
 import type { TaskDateField } from '@/features/tasks/models/task-schedule.model';
 import type { Task } from '@/features/tasks/models/tasks.model';
 import type { TaskPriority } from '@/features/tasks/models/task-priority.model';
-import { readTaskPriorities } from './task-priority.queries';
+import {
+    readTaskPrioritySettings,
+    saveTaskPrioritySettings as persistTaskPrioritySettings,
+    type TaskPriorityDefinitionUpdate,
+} from './task-priority.queries';
 import type {
     RecurringSeriesDraftBaseline,
     RecurringTaskRecovery,
@@ -136,6 +140,10 @@ export class TasksStore {
     readonly prioritiesAvailable = signal(false);
     readonly prioritiesLoading = signal(false);
     readonly prioritiesError = signal<string | null>(null);
+    readonly autoAssignDefaultPriority = signal(true);
+    readonly prioritySettingsRevision = signal<number | null>(null);
+    readonly prioritySettingsSaving = signal(false);
+    readonly prioritySettingsError = signal<string | null>(null);
     private readonly recurrenceServerSnapshotState = signal<RecurrenceAwareWorkingSet | null>(null);
     /** Immutable server response; `tasks` may additionally contain newer local optimistic overlays. */
     readonly recurrenceServerSnapshot = this.recurrenceServerSnapshotState.asReadonly();
@@ -355,6 +363,10 @@ export class TasksStore {
             this.prioritiesAvailable.set(false);
             this.prioritiesLoading.set(!!userId);
             this.prioritiesError.set(null);
+            this.autoAssignDefaultPriority.set(true);
+            this.prioritySettingsRevision.set(null);
+            this.prioritySettingsSaving.set(false);
+            this.prioritySettingsError.set(null);
             this.recurrenceServerSnapshotState.set(null);
             this.recurrenceProjectionReferenceInstantState.set(null);
             this.recurrenceProjectionStatusState.set(
@@ -442,11 +454,18 @@ export class TasksStore {
         this.prioritiesAbort = controller;
         this.prioritiesLoading.set(true);
         try {
-            const items = await readTaskPriorities(this.supabase, ownerId, controller.signal);
+            const settings = await readTaskPrioritySettings(
+                this.supabase,
+                ownerId,
+                controller.signal,
+            );
             if (!this.isCurrentSession(ownerId, generation)) return;
-            this.priorities.set([...items]);
+            this.priorities.set([...settings.priorities]);
             this.prioritiesAvailable.set(true);
+            this.autoAssignDefaultPriority.set(settings.autoAssignDefaultPriority);
+            this.prioritySettingsRevision.set(settings.revision);
             this.prioritiesError.set(null);
+            this.prioritySettingsError.set(null);
         } catch (error: unknown) {
             if (!this.isCurrentSession(ownerId, generation) || controller.signal.aborted) return;
             // An uninstalled additive schema is a supported task-only state.
@@ -458,6 +477,7 @@ export class TasksStore {
             }
             this.priorities.set([]);
             this.prioritiesAvailable.set(false);
+            this.prioritySettingsRevision.set(null);
         } finally {
             if (this.isCurrentSession(ownerId, generation)) this.prioritiesLoading.set(false);
         }
@@ -470,6 +490,56 @@ export class TasksStore {
         this.prioritiesError.set(null);
         this.prioritiesLoading.set(true);
         await this.loadTaskPriorities(ownerId, generation);
+    }
+
+    async savePrioritySettings(
+        priorities: readonly TaskPriorityDefinitionUpdate[],
+        autoAssignDefaultPriority: boolean,
+        expectedRevision = this.prioritySettingsRevision(),
+    ): Promise<void> {
+        const ownerId = this.auth.userId();
+        const generation = this.sessionGeneration;
+        const currentRevision = this.prioritySettingsRevision();
+        if (!ownerId || !this.prioritiesAvailable() || expectedRevision === null) {
+            throw new Error(
+                'Priority customization is unavailable until its database migration is installed.',
+            );
+        }
+        if (expectedRevision !== currentRevision) {
+            const message =
+                'Priority settings changed while you were editing. Reload the latest settings before saving again.';
+            if (this.isCurrentSession(ownerId, generation)) this.prioritySettingsError.set(message);
+            throw new Error(message);
+        }
+        if (this.prioritySettingsSaving()) {
+            throw new Error('Task-priority settings are already being saved.');
+        }
+
+        this.prioritySettingsSaving.set(true);
+        this.prioritySettingsError.set(null);
+        try {
+            const receipt = await persistTaskPrioritySettings(
+                this.supabase,
+                ownerId,
+                priorities,
+                autoAssignDefaultPriority,
+                expectedRevision,
+            );
+            if (!this.isCurrentSession(ownerId, generation)) return;
+            this.priorities.set([...receipt.priorities]);
+            this.autoAssignDefaultPriority.set(receipt.autoAssignDefaultPriority);
+            this.prioritySettingsRevision.set(receipt.revision);
+        } catch (error: unknown) {
+            if (!this.isCurrentSession(ownerId, generation)) return;
+            this.prioritySettingsError.set(
+                error instanceof Error
+                    ? error.message
+                    : 'Task-priority settings could not be saved.',
+            );
+            throw error;
+        } finally {
+            if (this.isCurrentSession(ownerId, generation)) this.prioritySettingsSaving.set(false);
+        }
     }
 
     private startInvalidationSync(userId: string): () => void {
@@ -947,8 +1017,9 @@ export class TasksStore {
         const projectPosition = getFirstTaskPosition(projectTasks, 'project_position');
 
         const plannedDate = input.plannedDate ?? null;
-        const defaultPriorityId =
-            this.priorities().find((priority) => priority.is_default)?.id ?? null;
+        const defaultPriorityId = this.autoAssignDefaultPriority()
+            ? (this.priorities().find((priority) => priority.is_default)?.id ?? null)
+            : null;
 
         const destinationTask = {
             planned_date: plannedDate,

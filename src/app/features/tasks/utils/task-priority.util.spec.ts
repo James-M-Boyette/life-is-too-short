@@ -1,6 +1,11 @@
 import type { TaskPriority } from '@/features/tasks/models/task-priority.model';
 import type { Task } from '@/features/tasks/models/tasks.model';
-import { sortTasksByPriority } from './task-priority.util';
+import {
+    hasWcagAaContrast,
+    sortTasksByPriority,
+    TASK_PRIORITY_ICON_OPTIONS,
+    taskPriorityIcon,
+} from './task-priority.util';
 
 function task(id: string, priorityId: string | null): Task {
     return {
@@ -90,5 +95,16 @@ describe('sortTasksByPriority', () => {
         expect(sortTasksByPriority(tasks, [])).toEqual(tasks);
         expect(sortTasksByPriority(tasks, [])).not.toBe(tasks);
         expect(tasks.map(({ id }) => id)).toEqual(['one', 'two']);
+    });
+});
+
+describe('priority appearance validation', () => {
+    it('calculates WCAG AA contrast without treating low contrast as invalid color syntax', () => {
+        expect(hasWcagAaContrast('#ffffff', '#176c84')).toBe(true);
+        expect(hasWcagAaContrast('#777777', '#ffffff')).toBe(false);
+        expect(hasWcagAaContrast('white', '#ffffff')).toBe(false);
+        expect(TASK_PRIORITY_ICON_OPTIONS[0]).toMatchObject({ id: null, label: 'No icon' });
+        expect(taskPriorityIcon('flag')).toBeTruthy();
+        expect(taskPriorityIcon('unapproved-icon')).toBeNull();
     });
 });

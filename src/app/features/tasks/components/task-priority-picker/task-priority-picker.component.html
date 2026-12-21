@@ -1,0 +1,47 @@
+<section class="priority-picker" role="group" aria-label="Choose task priority">
+    @for (priority of activePriorities(); track priority.id) {
+        <button
+            #priorityOption
+            type="button"
+            class="priority-option"
+            [class.selected]="selectedPriorityId() === priority.id"
+            [attr.aria-pressed]="selectedPriorityId() === priority.id"
+            [disabled]="pending()"
+            (click)="select(priority.id)">
+            <span
+                class="priority-option__swatch"
+                aria-hidden="true"
+                [style.color]="priority.text_color"
+                [style.backgroundColor]="priority.background_color">
+                @if (iconFor(priority); as icon) {
+                    <tabler-icon
+                        [icon]="icon"
+                        [size]="16"
+                        [svgAttributes]="{ 'aria-hidden': 'true', focusable: 'false' }" />
+                } @else {
+                    <span class="priority-option__dot"></span>
+                }
+            </span>
+            <span>{{ priority.name }}</span>
+            @if (selectedPriorityId() === priority.id) {
+                <i class="pi pi-check" aria-hidden="true"></i>
+            }
+        </button>
+    }
+    <div class="priority-picker__separator" role="separator"></div>
+    <button
+        type="button"
+        class="priority-option"
+        [class.selected]="selectedPriorityId() === null"
+        [attr.aria-pressed]="selectedPriorityId() === null"
+        [disabled]="pending()"
+        (click)="select(null)">
+        <span class="priority-option__swatch priority-option__swatch--none" aria-hidden="true">
+            <i class="pi pi-minus"></i>
+        </span>
+        <span>No priority</span>
+        @if (selectedPriorityId() === null) {
+            <i class="pi pi-check" aria-hidden="true"></i>
+        }
+    </button>
+</section>

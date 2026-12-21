@@ -44,6 +44,16 @@ describe('AccountControlsComponent', () => {
         trigger().click(); await settle();
         expect(trigger().getAttribute('aria-expanded')).toBe('false');
     });
+    it('requests the Settings page and closes the account popover', async () => {
+        const requested = vi.fn();
+        fixture.componentInstance.settingsRequested.subscribe(requested);
+        trigger().click(); await settle();
+        (Array.from(panel().querySelectorAll('button'))
+            .find((button) => button.textContent?.includes('Settings')) as HTMLButtonElement).click();
+        await settle();
+        expect(requested).toHaveBeenCalledOnce();
+        expect(trigger().getAttribute('aria-expanded')).toBe('false');
+    });
     it('dismisses on an outside click and does not steal focus from another control', async () => {
         trigger().click(); await settle();
         const outside = document.createElement('button'); document.body.append(outside);

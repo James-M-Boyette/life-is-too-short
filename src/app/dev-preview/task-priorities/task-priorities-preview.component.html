@@ -1,0 +1,42 @@
+<main class="priority-preview">
+    <header class="priority-preview__header">
+        <div>
+            <p class="priority-preview__eyebrow">Local UI preview</p>
+            <h1>Task priority customization</h1>
+            <p>Synthetic task and priority definitions only. Changes remain in this page.</p>
+        </div>
+        <nav aria-label="Priority preview pages">
+            <button
+                type="button"
+                [attr.aria-current]="showingSettings() ? 'page' : null"
+                (click)="showingSettings.set(true)"
+                >Settings</button
+            >
+            <button
+                type="button"
+                [attr.aria-current]="!showingSettings() ? 'page' : null"
+                (click)="showingSettings.set(false)"
+                >Task card</button
+            >
+        </nav>
+    </header>
+
+    <section class="priority-preview__notice" aria-label="Preview safety">
+        <strong>Isolated preview.</strong> This route uses synthetic data and mocked persistence; it
+        does not call Supabase.
+    </section>
+
+    @if (showingSettings()) {
+        <app-settings-page />
+    } @else {
+        <section
+            class="priority-preview__task-card"
+            aria-labelledby="priority-preview-task-heading">
+            <h2 id="priority-preview-task-heading">Assigned task priority</h2>
+            <app-task-list
+                [tasks]="tasks()"
+                [priorities]="store.priorities()"
+                (priorityChange)="setPriority($event)" />
+        </section>
+    }
+</main>

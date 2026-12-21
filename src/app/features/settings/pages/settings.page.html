@@ -1,0 +1,286 @@
+<main class="settings-page">
+    <header class="settings-header">
+        <h1>Settings</h1>
+        <p>Manage task priorities and how new tasks use the default.</p>
+    </header>
+
+    <section class="settings-card" aria-labelledby="task-priorities-heading">
+        <header class="settings-card__header">
+            <div>
+                <h2 id="task-priorities-heading">Task priorities</h2>
+                <p>Change the appearance and order of your existing priorities.</p>
+            </div>
+        </header>
+
+        @if (store.prioritiesLoading()) {
+            <p role="status">Loading task priorities…</p>
+        } @else if (!store.prioritiesAvailable()) {
+            <div class="settings-message" role="alert">
+                <p>Task priorities are unavailable. Check the connection and try again.</p>
+                <button
+                    pButton
+                    type="button"
+                    [text]="true"
+                    label="Retry"
+                    (click)="retry()"></button>
+            </div>
+        } @else {
+            @if (store.prioritySettingsRevision() === null) {
+                <p class="settings-message" role="status">
+                    Priority customization is not available on this database version yet.
+                </p>
+            }
+            <ol
+                class="priority-list"
+                cdkDropList
+                [cdkDropListData]="[...orderedPriorities()]"
+                [cdkDropListDisabled]="
+                    store.prioritySettingsSaving() || store.prioritySettingsRevision() === null
+                "
+                (cdkDropListDropped)="movePriority($event)">
+                @for (priority of orderedPriorities(); track priority.id; let index = $index) {
+                    <li
+                        class="priority-list__item"
+                        cdkDrag
+                        [cdkDragDisabled]="store.prioritySettingsSaving()">
+                        <button
+                            type="button"
+                            class="priority-list__handle"
+                            cdkDragHandle
+                            [disabled]="
+                                store.prioritySettingsSaving() ||
+                                store.prioritySettingsRevision() === null
+                            "
+                            [attr.aria-label]="'Drag to reorder ' + priority.name"
+                            pTooltip="Drag to reorder"
+                            tooltipPosition="top">
+                            <tabler-icon [icon]="gripIcon" [size]="16" aria-hidden="true" />
+                        </button>
+                        <span
+                            class="priority-list__preview"
+                            role="img"
+                            [attr.aria-label]="priority.name + ' appearance'"
+                            [style.color]="priority.text_color"
+                            [style.backgroundColor]="priority.background_color">
+                            @if (iconFor(priority); as icon) {
+                                <tabler-icon [icon]="icon" [size]="16" aria-hidden="true" />
+                            }
+                            <span>{{ priority.name }}</span>
+                        </span>
+                        @if (priority.is_default) {
+                            <span class="default-label">Default</span>
+                        }
+                        <div class="priority-list__actions">
+                            <button
+                                pButton
+                                type="button"
+                                [text]="true"
+                                [rounded]="true"
+                                [disabled]="
+                                    index === 0 ||
+                                    store.prioritySettingsSaving() ||
+                                    store.prioritySettingsRevision() === null
+                                "
+                                [attr.aria-label]="'Move ' + priority.name + ' up'"
+                                icon="pi pi-angle-up"
+                                (click)="moveByButton(priority.id, -1)"></button>
+                            <button
+                                pButton
+                                type="button"
+                                [text]="true"
+                                [rounded]="true"
+                                [disabled]="
+                                    index === orderedPriorities().length - 1 ||
+                                    store.prioritySettingsSaving() ||
+                                    store.prioritySettingsRevision() === null
+                                "
+                                [attr.aria-label]="'Move ' + priority.name + ' down'"
+                                icon="pi pi-angle-down"
+                                (click)="moveByButton(priority.id, 1)"></button>
+                            <button
+                                pButton
+                                type="button"
+                                [text]="true"
+                                label="Edit"
+                                [disabled]="
+                                    store.prioritySettingsSaving() ||
+                                    store.prioritySettingsRevision() === null
+                                "
+                                [attr.aria-label]="'Edit ' + priority.name + ' priority'"
+                                (click)="openEditor(priority)"></button>
+                        </div>
+                    </li>
+                }
+            </ol>
+
+            @if (store.prioritySettingsRevision() !== null) {
+                <label class="automatic-assignment">
+                    <input
+                        type="checkbox"
+                        [checked]="store.autoAssignDefaultPriority()"
+                        [disabled]="store.prioritySettingsSaving()"
+                        (change)="setAutomaticAssignment($event)" />
+                    <span>Automatically assign default priority</span>
+                </label>
+                <p class="settings-help">
+                    When off, new ordinary tasks start with No priority. Existing tasks and
+                    recurring priorities stay unchanged.
+                </p>
+            }
+        }
+
+        @if (store.prioritySettingsSaving()) {
+            <p class="settings-progress" role="status">Saving priority settings…</p>
+        }
+        @if (store.prioritySettingsError(); as error) {
+            <p class="settings-error" role="alert">{{ error }}</p>
+            @if (!dialogVisible()) {
+                <button
+                    pButton
+                    type="button"
+                    [text]="true"
+                    label="Reload settings"
+                    [disabled]="store.prioritiesLoading() || store.prioritySettingsSaving()"
+                    (click)="reloadSettings()"></button>
+            }
+        }
+    </section>
+</main>
+
+<p-dialog
+    header="Edit priority"
+    [visible]="dialogVisible()"
+    (visibleChange)="!$event && closeEditor()"
+    [modal]="true"
+    [draggable]="false"
+    [resizable]="false"
+    [closable]="!store.prioritySettingsSaving()"
+    [closeOnEscape]="!store.prioritySettingsSaving()"
+    [style]="{ width: '32rem', maxWidth: 'calc(100vw - 2rem)' }"
+    appendTo="body">
+    <form class="priority-editor" (ngSubmit)="saveEditor()">
+        <label>
+            <span>Name</span>
+            <input
+                pInputText
+                type="text"
+                maxlength="50"
+                autocomplete="off"
+                [ngModel]="draftName()"
+                (ngModelChange)="draftName.set($event)"
+                name="priorityName"
+                aria-label="Priority name" />
+        </label>
+        @if (!nameValid()) {
+            <p class="field-error" role="status">Enter a unique name of 1 to 50 characters.</p>
+        }
+
+        <div class="priority-editor__colors">
+            <label>
+                <span>Text color</span>
+                <input
+                    type="color"
+                    [ngModel]="draftTextColor()"
+                    (ngModelChange)="draftTextColor.set($event)"
+                    name="priorityTextColor"
+                    aria-label="Priority text color" />
+            </label>
+            <label>
+                <span>Background color</span>
+                <input
+                    type="color"
+                    [ngModel]="draftBackgroundColor()"
+                    (ngModelChange)="draftBackgroundColor.set($event)"
+                    name="priorityBackgroundColor"
+                    aria-label="Priority background color" />
+            </label>
+        </div>
+        @if (!contrastValid()) {
+            <p class="settings-help" role="status">
+                These colors have less than 4.5:1 contrast and may be difficult to read.
+            </p>
+        }
+
+        <fieldset class="priority-editor__icon-picker">
+            <legend>Icon</legend>
+            <div class="priority-icon-grid" role="group" aria-label="Priority icon">
+                @for (option of iconOptions; track option.id ?? 'none') {
+                    <button
+                        pButton
+                        class="priority-icon-grid__option"
+                        type="button"
+                        [text]="true"
+                        [rounded]="true"
+                        [attr.aria-label]="option.label"
+                        [attr.aria-pressed]="draftIcon() === option.id"
+                        (click)="draftIcon.set(option.id)">
+                        @if (option.icon; as icon) {
+                            <tabler-icon [icon]="icon" [size]="20" aria-hidden="true" />
+                        } @else {
+                            <span aria-hidden="true">None</span>
+                        }
+                        @if (draftIcon() === option.id) {
+                            <tabler-icon [icon]="checkIcon" [size]="14" aria-hidden="true" />
+                        }
+                    </button>
+                }
+            </div>
+        </fieldset>
+
+        <fieldset class="priority-editor__default">
+            <legend>Default priority</legend>
+            <label>
+                <input
+                    type="radio"
+                    name="priorityDefault"
+                    [checked]="draftIsDefault()"
+                    (change)="draftIsDefault.set(true)" />
+                <span>Make this the default priority</span>
+            </label>
+            <p>Current default: {{ currentDefaultName() }}</p>
+        </fieldset>
+
+        <div
+            class="priority-editor__preview"
+            aria-live="polite"
+            aria-label="Priority appearance preview">
+            <span>Preview</span>
+            <span
+                class="priority-list__preview"
+                [style.color]="draftTextColor()"
+                [style.backgroundColor]="draftBackgroundColor()">
+                @if (draftIconView(); as icon) {
+                    <tabler-icon [icon]="icon" [size]="16" aria-hidden="true" />
+                }
+                <span>{{ draftName() || 'Priority name' }}</span>
+            </span>
+        </div>
+
+        @if (localValidationMessage(); as message) {
+            <p class="field-error" role="alert">{{ message }}</p>
+        }
+        @if (store.prioritySettingsError(); as error) {
+            <p class="settings-error" role="alert">{{ error }}</p>
+            <button
+                pButton
+                type="button"
+                [text]="true"
+                label="Reload settings"
+                [disabled]="store.prioritiesLoading() || store.prioritySettingsSaving()"
+                (click)="reloadSettings()"></button>
+        }
+        <footer class="priority-editor__actions">
+            <button
+                pButton
+                type="button"
+                [text]="true"
+                label="Cancel"
+                (click)="closeEditor()"></button>
+            <button
+                pButton
+                type="submit"
+                label="Save"
+                [disabled]="!canSave() || store.prioritySettingsRevision() === null"></button>
+        </footer>
+    </form>
+</p-dialog>
