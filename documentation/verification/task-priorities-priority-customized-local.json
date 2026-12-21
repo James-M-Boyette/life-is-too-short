@@ -56,7 +56,7 @@
       "recurrence_private.reconciliation_budgets",
       "recurrence_private.reconciliation_turns"
     ],
-    "dump_bytes": 25656,
+    "dump_bytes": 25668,
     "dump_sha256_rechecked_before_restore": true,
     "transactional_restore": "passed",
     "persistent_auth_and_application_row_images_match": true,
@@ -67,6 +67,7 @@
     "old_access_and_refresh_tokens_rejected": "passed",
     "public_registration_disabled": "passed",
     "worker_execution_absent": "passed",
-    "operational_conversion_control_excluded_and_replacement_defaults_off": "passed"
+    "operational_conversion_control_excluded_and_replacement_defaults_off": "passed",
+    "low_contrast_colors_restored": "passed"
   }
 }
