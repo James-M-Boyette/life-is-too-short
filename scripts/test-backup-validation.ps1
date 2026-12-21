@@ -37,6 +37,30 @@ function Assert-ManifestTamperingRejected([string]$Name, [string]$ManifestPath, 
     Write-Host "PASS: manifest verification rejects $Name"
 }
 
+function Get-ApprovedEntriesDigest($Entries) {
+    $canonical = ($Entries | ForEach-Object { "$($_.name):$($_.sha256)" }) -join "`n"
+    $hasher = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        return ([BitConverter]::ToString($hasher.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($canonical)))).Replace('-', '').ToLowerInvariant()
+    }
+    finally {
+        $hasher.Dispose()
+    }
+}
+
+function Set-HistoricalManifest($Manifest, [string]$Mode) {
+    $migrationManifest = Get-ApprovedMigrationManifest
+    $Manifest.source.availableApprovedMigrations = @($migrationManifest.approved | Select-Object -First 22)
+    $Manifest.source.migrationManifestSha256 = Get-ApprovedEntriesDigest $Manifest.source.availableApprovedMigrations
+    $historicalNames = @($Manifest.source.availableApprovedMigrations | ForEach-Object { $_.name })
+    $installedNames = if ($Mode -ceq 'pre-recurrence') { @($historicalNames[0..7]) } elseif ($Mode -ceq 'priority-installed') { @($historicalNames + $migrationManifest.priorityMigrations[0].name) } elseif ($Mode -ceq 'priority-customized') { @($historicalNames + $migrationManifest.priorityMigrations[0].name + $migrationManifest.priorityCustomizationMigrations[0].name) } else { $historicalNames }
+    $Manifest.source.targetMigrationBaseline.installedMigrationNames = $installedNames
+    $Manifest.source.targetMigrationBaseline.installedMigrationIds = @($installedNames | ForEach-Object { $_.Substring(0, 14) })
+    $Manifest.source.targetMigrationBaseline.pendingApprovedMigrationNames = @($historicalNames | Where-Object { $_ -notin $installedNames })
+    $Manifest.source.targetMigrationBaseline.pendingTaskPriorityMigrationNames = @($migrationManifest.priorityMigrations | Where-Object { $_.name -notin $installedNames } | ForEach-Object { $_.name })
+    $Manifest.source.targetMigrationBaseline.pendingTaskPriorityCustomizationMigrationNames = @($migrationManifest.priorityCustomizationMigrations | Where-Object { $_.name -notin $installedNames } | ForEach-Object { $_.name })
+}
+
 function Complete-TestDump([string]$Mode, [string]$Data = '') {
     $tables = @(
         'public.projects', 'public.tasks', 'project_hierarchy_private.account_guards'
@@ -478,6 +502,10 @@ try {
     $publishedManifest = Assert-Manifest $manifestPath $dumpPath $expectedRef 'recurrence-installed'
     Assert-That ($publishedManifest.source.targetMigrationBaseline.pendingApprovedMigrationNames.Count -eq 0) 'Recurring migration provenance is incomplete.'
     Assert-That ($publishedManifest.schemaCoverage.expectedMode -ceq 'recurrence-installed') 'Expected schema mode was not stored.'
+    $currentApprovedNames = @($publishedManifest.source.availableApprovedMigrations | ForEach-Object { $_.name })
+    Assert-That ($currentApprovedNames.Count -eq 23 -and $currentApprovedNames[-1] -ceq '20261221000000_fix_recurring_rpc_conflict_sqlstates.sql') 'New backup artifact did not retain the exact 23-file approved recurrence inventory.'
+    $script:checks += 1
+    Write-Host 'PASS: current backup artifact verifies the exact 23-file recurrence inventory'
     Assert-ManifestTamperingRejected 'incorrect COPY section count' $manifestPath $dumpPath { param($manifest) $manifest.schemaCoverage.copySectionCount = 9 }
     Assert-ManifestTamperingRejected 'omitted empty-table coverage declaration' $manifestPath $dumpPath { param($manifest) $manifest.schemaCoverage.emptyTablesIncluded = $false }
     Assert-ManifestTamperingRejected 'changed deferred-migration hash' $manifestPath $dumpPath { param($manifest) $manifest.source.excludedMigrations[0].sha256 = 'f' * 64 }
@@ -520,6 +548,31 @@ try {
     $customizedBackup = Get-ChildItem -LiteralPath $customizedOutputRoot -Directory | Select-Object -First 1
     $customizedManifest = Get-Content -LiteralPath (Join-Path $customizedBackup.FullName 'backup-manifest.json') -Raw | ConvertFrom-Json
     Assert-That ($customizedManifest.schemaCoverage.expectedMode -ceq 'priority-customized' -and $customizedManifest.schemaCoverage.observedTables -contains 'public.task_priorities' -and $customizedManifest.schemaCoverage.observedTables -contains 'public.task_priority_preferences' -and $customizedManifest.source.targetMigrationBaseline.installedMigrationNames.Count -eq 25) 'Priority-customized backup did not include the durable catalog, preference and exact migration mode.'
+    $historicalCases = @(
+        @{ mode = 'pre-recurrence'; directory = $preBackup.FullName; count = 8 },
+        @{ mode = 'recurrence-installed'; directory = $completed[0].FullName; count = 22 },
+        @{ mode = 'priority-installed'; directory = $priorityBackup.FullName; count = 23 },
+        @{ mode = 'priority-customized'; directory = $customizedBackup.FullName; count = 24 }
+    )
+    $historicalManifestPath = Join-Path $temporaryRoot 'historical-manifest.json'
+    foreach ($historicalCase in $historicalCases) {
+        $historicalManifest = Get-Content -LiteralPath (Join-Path $historicalCase.directory 'backup-manifest.json') -Raw | ConvertFrom-Json
+        Set-HistoricalManifest $historicalManifest $historicalCase.mode
+        [System.IO.File]::WriteAllText($historicalManifestPath, ($historicalManifest | ConvertTo-Json -Depth 16), [System.Text.UTF8Encoding]::new($false))
+        $historicalAccepted = Assert-Manifest $historicalManifestPath (Join-Path $historicalCase.directory 'application-data.sql') $expectedRef $historicalCase.mode
+        Assert-That ($historicalAccepted.source.availableApprovedMigrations.Count -eq 22 -and $historicalAccepted.source.targetMigrationBaseline.installedMigrationNames.Count -eq $historicalCase.count) "Previously accepted historical '$($historicalCase.mode)' migration boundary was not retained."
+        $script:checks += 1
+        Write-Host "PASS: historical $($historicalCase.count)-migration $($historicalCase.mode) artifact verifies with exact 22-file recurrence prefix"
+    }
+    $historicalTampered = Get-Content -LiteralPath $historicalManifestPath -Raw | ConvertFrom-Json
+    $historicalTampered.source.availableApprovedMigrations = @($historicalTampered.source.availableApprovedMigrations | Select-Object -Skip 1)
+    $historicalTampered.source.migrationManifestSha256 = Get-ApprovedEntriesDigest $historicalTampered.source.availableApprovedMigrations
+    [System.IO.File]::WriteAllText($historicalManifestPath, ($historicalTampered | ConvertTo-Json -Depth 16), [System.Text.UTF8Encoding]::new($false))
+    $historicalBoundaryRejected = $false
+    try { [void](Assert-Manifest $historicalManifestPath (Join-Path $customizedBackup.FullName 'application-data.sql') $expectedRef 'priority-customized') } catch { $historicalBoundaryRejected = $true }
+    Assert-That $historicalBoundaryRejected 'Historical artifact with a missing predecessor migration was accepted.'
+    $script:checks += 1
+    Write-Host 'PASS: historical verification rejects any altered 22-file migration prefix'
     $script:checks += 1
     Write-Host 'PASS: priority-customized backup coverage'
 

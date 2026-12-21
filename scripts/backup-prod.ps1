@@ -553,8 +553,18 @@ function Assert-Manifest([string]$ManifestPath, [string]$DumpPath, [string]$Expe
     $approvedEntries = @(Get-JsonProperty $source 'availableApprovedMigrations')
     $approvedNames = @($approvedEntries | ForEach-Object { [string](Get-JsonProperty $_ 'name') })
     $approvedHashes = @($approvedEntries | ForEach-Object { [string](Get-JsonProperty $_ 'sha256') })
-    if ($approvedEntries.Count -ne 23 -or ($approvedHashes | Where-Object { $_ -notmatch '^[a-f0-9]{64}$' }).Count -gt 0) {
-        throw 'The manifest does not contain all approved migration source hashes.'
+    $migrationManifest = Get-ApprovedMigrationManifest
+    $currentApprovedEntries = @($migrationManifest.approved)
+    $historicalApprovedEntries = @($currentApprovedEntries[0..21])
+    $isCurrentApprovedInventory = $approvedEntries.Count -eq $currentApprovedEntries.Count -and
+        (@($approvedNames) -join "`n") -ceq (@($currentApprovedEntries | ForEach-Object { $_.name }) -join "`n") -and
+        (@($approvedHashes) -join "`n") -ceq (@($currentApprovedEntries | ForEach-Object { $_.sha256 }) -join "`n")
+    $isHistoricalApprovedInventory = $approvedEntries.Count -eq $historicalApprovedEntries.Count -and
+        (@($approvedNames) -join "`n") -ceq (@($historicalApprovedEntries | ForEach-Object { $_.name }) -join "`n") -and
+        (@($approvedHashes) -join "`n") -ceq (@($historicalApprovedEntries | ForEach-Object { $_.sha256 }) -join "`n")
+    if ((!$isCurrentApprovedInventory -and !$isHistoricalApprovedInventory) -or
+        ($approvedHashes | Where-Object { $_ -notmatch '^[a-f0-9]{64}$' }).Count -gt 0) {
+        throw 'The manifest approved migration inventory is neither the current reviewed set nor its exact 22-file historical prefix.'
     }
     $approvedCanonical = ($approvedEntries | ForEach-Object { "$($_.name):$($_.sha256)" }) -join "`n"
     $approvedHasher = [System.Security.Cryptography.SHA256]::Create()
@@ -567,7 +577,6 @@ function Assert-Manifest([string]$ManifestPath, [string]$DumpPath, [string]$Expe
     if ($approvedManifestHash -cne [string](Get-JsonProperty $source 'migrationManifestSha256')) {
         throw 'The approved migration source hashes do not match their manifest digest.'
     }
-    $migrationManifest = Get-ApprovedMigrationManifest
     $priorityEntries = @(Get-JsonProperty $source 'availableTaskPriorityMigrations')
     if ($priorityEntries.Count -ne 1 -or
         (Get-JsonProperty $priorityEntries[0] 'name') -cne [string]$migrationManifest.priorityMigrations[0].name -or
@@ -603,8 +612,8 @@ function Assert-Manifest([string]$ManifestPath, [string]$DumpPath, [string]$Expe
     $actualInstalledIds = @((Get-JsonProperty $baseline 'installedMigrationIds'))
     $expectedInstalledIds = @($approvedBaselineNames | ForEach-Object { $_.Substring(0, 14) })
     $excludedNames = @((Get-JsonProperty $baseline 'excludedMigrationNames'))
-    $requiredInstalledCount = if ($ExpectedMode -ceq 'pre-recurrence') { 8 } elseif ($ExpectedMode -ceq 'priority-installed') { 24 } elseif ($ExpectedMode -ceq 'priority-customized') { 25 } else { 23 }
-    $requiredPendingCount = if ($ExpectedMode -ceq 'priority-installed' -or $ExpectedMode -ceq 'priority-customized') { 0 } else { 23 - $requiredInstalledCount }
+    $requiredInstalledCount = if ($ExpectedMode -ceq 'pre-recurrence') { 8 } elseif ($ExpectedMode -ceq 'priority-installed') { $approvedNames.Count + 1 } elseif ($ExpectedMode -ceq 'priority-customized') { $approvedNames.Count + 2 } else { $approvedNames.Count }
+    $requiredPendingCount = if ($ExpectedMode -ceq 'priority-installed' -or $ExpectedMode -ceq 'priority-customized') { 0 } else { $approvedNames.Count - $requiredInstalledCount }
     if ($actualInstalledNames.Count -ne $requiredInstalledCount -or $actualPendingNames.Count -ne $requiredPendingCount -or
         (@($actualInstalledNames | Sort-Object) -join ',') -cne (@($approvedBaselineNames | Sort-Object) -join ',') -or
         (@($actualPendingNames | Sort-Object) -join ',') -cne (@($pendingBaselineNames | Sort-Object) -join ',') -or

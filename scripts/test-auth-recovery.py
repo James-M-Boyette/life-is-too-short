@@ -293,15 +293,50 @@ class Stack:
     def apply_migration_files(self, migration_names):
         for name in migration_names:
             path = ROOT / 'supabase/migrations' / name
+            before_memberships = None
+            before_converter_create = None
+            if name == RECURRING_RPC_CONFLICT_MIGRATION:
+                principal = sql(self.db, "SELECT rolsuper::text FROM pg_roles WHERE rolname='postgres'", user='supabase_admin')
+                assert principal == 'false', 'local postgres migration principal must be non-superuser for compatibility acceptance'
+                before_memberships = sql(
+                    self.db,
+                    "SELECT coalesce(json_agg(json_build_array(role.rolname,grantor_role.rolname,membership.admin_option,membership.inherit_option,membership.set_option) ORDER BY role.rolname,grantor_role.rolname)::text,'[]') "
+                    "FROM pg_auth_members membership JOIN pg_roles role ON role.oid=membership.roleid "
+                    "JOIN pg_roles member_role ON member_role.oid=membership.member "
+                    "JOIN pg_roles grantor_role ON grantor_role.oid=membership.grantor WHERE member_role.rolname='postgres'",
+                    user='supabase_admin',
+                )
+                before_converter_create = sql(
+                    self.db, "SELECT has_schema_privilege('recurrence_converter','public','CREATE')::text",
+                    user='supabase_admin',
+                )
             result = run(
                 ['docker', 'exec', '-i', self.db, 'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1',
-                 '-U', 'supabase_admin' if name == RECURRING_RPC_CONFLICT_MIGRATION else 'postgres', '-d', 'postgres'],
+                 '-U', 'postgres', '-d', 'postgres'],
                 data=path.read_bytes(), check=False, timeout=60,
             )
             if result.returncode:
                 lines = (result.stderr or result.stdout or b'').decode('utf-8', errors='replace').strip().splitlines()
                 detail = [line[:300] for line in lines if line.startswith(('ERROR:', 'DETAIL:', 'HINT:'))]
-                raise RuntimeError(f'approved application migration failed ({name}, exit {result.returncode}): {" | ".join(detail) if detail else "no diagnostic"}')
+                membership_context = f'; postgres memberships before migration: {before_memberships}' if before_memberships is not None else ''
+                raise RuntimeError(f'approved application migration failed ({name}, exit {result.returncode}): {" | ".join(detail) if detail else "no diagnostic"}{membership_context}')
+            if name == RECURRING_RPC_CONFLICT_MIGRATION:
+                after_memberships = sql(
+                    self.db,
+                    "SELECT coalesce(json_agg(json_build_array(role.rolname,grantor_role.rolname,membership.admin_option,membership.inherit_option,membership.set_option) ORDER BY role.rolname,grantor_role.rolname)::text,'[]') "
+                    "FROM pg_auth_members membership JOIN pg_roles role ON role.oid=membership.roleid "
+                    "JOIN pg_roles member_role ON member_role.oid=membership.member "
+                    "JOIN pg_roles grantor_role ON grantor_role.oid=membership.grantor WHERE member_role.rolname='postgres'",
+                    user='supabase_admin',
+                )
+                after_converter_create = sql(
+                    self.db, "SELECT has_schema_privilege('recurrence_converter','public','CREATE')::text",
+                    user='supabase_admin',
+                )
+                assert before_memberships == after_memberships, \
+                    f'migration did not preserve postgres role membership state (before={before_memberships}; after={after_memberships})'
+                assert before_converter_create == after_converter_create, \
+                    'migration did not preserve converter schema CREATE privilege'
 
     def cleanup(self):
         for container in reversed(self.containers):

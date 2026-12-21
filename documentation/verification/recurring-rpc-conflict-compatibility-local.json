@@ -70,7 +70,7 @@
     "recurring_stale_revision_acceptance": {
       "http_status": 409,
       "sqlstate": "PT409",
-      "elapsed_seconds": 0.167
+      "elapsed_seconds": 0.181
     }
   }
 }

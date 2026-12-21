@@ -91,7 +91,7 @@
     },
     {
       "name": "20261221000000_fix_recurring_rpc_conflict_sqlstates.sql",
-      "sha256": "358c467c8db6bb6d31148e6edcda9dfd56fd526a02d57424e64e1f70acc98cab"
+      "sha256": "3c32f10d82b06b618c3e8e348a8c1463465838e9a8ce3e82611df6020b38a6e0"
     }
   ],
   "preRecurrenceMigrationNames": [

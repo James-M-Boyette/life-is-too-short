@@ -56,7 +56,7 @@
       "recurrence_private.reconciliation_budgets",
       "recurrence_private.reconciliation_turns"
     ],
-    "dump_bytes": 25665,
+    "dump_bytes": 25653,
     "dump_sha256_rechecked_before_restore": true,
     "transactional_restore": "passed",
     "persistent_auth_and_application_row_images_match": true,
@@ -72,7 +72,7 @@
     "recurring_stale_revision_acceptance": {
       "http_status": 409,
       "sqlstate": "PT409",
-      "elapsed_seconds": 0.188
+      "elapsed_seconds": 0.186
     }
   }
 }
