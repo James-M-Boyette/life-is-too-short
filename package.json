@@ -19,6 +19,8 @@
         "testNoWatch": "ng test --watch=false",
         "test:deployment-mode": "node --test scripts/resolve-production-mode.test.mjs",
         "backup:prod": "powershell -NoProfile -File ./scripts/backup-prod.ps1",
+        "backup:full": "pwsh -NoProfile -File ./scripts/backup-full.ps1",
+        "backup:verify-full": "pwsh -NoProfile -File ./scripts/backup-full.ps1 -VerifyDirectory",
         "git:add": "git add .",
         "git:commit": "git diff --cached --quiet || git commit -m\"Routine build of app\"",
         "git:commit_prod": "git diff --cached --quiet || git commit -m\"Routine build of app for prod\"",

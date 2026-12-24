@@ -46,6 +46,28 @@ The export includes app data and selected project-hierarchy coordination rows. I
 
 The existing external `Invoke-WithLitsSupabaseCredentials` DPAPI helper can continue to wrap the `pnpm run backup:prod ...` process as before. This task did not open, decrypt, change or copy that helper or any production credential. DPAPI protection of a credential is not encryption of the SQL dump. The manifest's SHA-256 detects accidental change; it does not provide confidentiality or authenticate storage against an attacker who can replace both files.
 
+## One-command full backup
+
+For the owner-operated combined application and Auth recovery point, use PowerShell 7 from the repository root. Activate the already installed Node 24 through the existing Windows version manager first; the command fails closed if Node 24 or the pinned package tools are not active:
+
+```powershell
+pnpm backup:full
+```
+
+The command automatically dot-sources the external helper at `%LOCALAPPDATA%\LifeIsTooShort\lits-supabase-dpapi.ps1` and uses its established `Invoke-WithLitsSupabaseCredentials { ... }` contract. It does not copy or inspect credentials. It checks Node 24, pnpm 9.15.9, Supabase CLI 2.120.0, Docker availability and the local project link before export. The existing Windows PowerShell 5.1 `backup-prod.ps1` performs the one explicit interactive confirmation and validates the application artifact. The wrapper then reuses that confirmed target for the combined export and checks the link again.
+
+The target migration IDs must exactly match one known mode; partial, unknown, unexpected and Broadcast-installed inventories fail closed. For the expected current `priority-customized` baseline this is 25 installed approved migrations. The app dump must contain exactly 12 durable application COPY sections. The combined dump must contain those same 12 plus `auth.users` and `auth.identities`, exactly 14 sections. The Auth and operational exclusions are centralized in [`scripts/backup-contract.ps1`](../../scripts/backup-contract.ps1), including `auth.mfa_recovery_codes`, `auth.oauth_authorizations`, and `recurrence_private.conversion_controls`. Broadcast remains excluded.
+
+Both artifacts are created in a unique timestamped directory protected to the current Windows account and SYSTEM. The combined dump is checked for exact table coverage, COPY terminators, the completion marker, file size and SHA-256. A complete full manifest is written only after those checks and offline verification of the app-only manifest. Failed work remains under `.partial-full-*` and is explicitly not a backup.
+
+Verify an existing completed full backup without hosted access or credentials:
+
+```powershell
+pnpm backup:verify-full -- 'D:\path\to\full-backup-YYYYMMDD-HHMMSS-<id>'
+```
+
+This validates both dumps' hashes, sizes and expected COPY sections, plus the embedded app backup's historical-compatible manifest. It does not restore data or prove recovery fidelity. Keep the artifacts private because the combined file includes Auth credential material. See the [automation verification report](../verification/full-backup-automation.md). No hosted export was run for this change.
+
 ## Protect and retain backups
 
 The dump contains private task descriptions, project names, account UUID references and recurrence history. Do not commit it, attach it to an issue/PR, or send it to an unapproved service. Windows BitLocker protects only the local device while its volume is locked; it does not protect a file copied to an unencrypted drive or provide off-device recovery.
@@ -82,7 +104,9 @@ Supabase documents that Auth users, hashed passwords, and other Auth tables can 
 
 The synthetic acceptance demonstrated retaining two synthetic user UUIDs, email identities and password authentication by restoring selected persistent Auth rows into a matching local GoTrue schema alongside app data. It used actual local GoTrue and PostgREST services; it was not an Auth export from a hosted project, an Angular AuthStore recovery, or a full Supabase disaster-recovery rehearsal. No production Auth data or backup contents were accessed. The production app-data script still omits Auth and was not changed by this assignment.
 
-### Free-plan manual SQL recovery export
+### Historical manual SQL export procedure (superseded)
+
+> **Do not run the manual code blocks in this historical section.** The supported owner workflow is now `pnpm backup:full` above. The embedded PowerShell validator examples are retained only as review evidence; the command loads the shared implementation from `scripts/backup-contract.ps1` and no longer requires copying/loading a function from Markdown.
 
 Supabase's current [Free plan backup FAQ](https://supabase.com/kb/faqs/platform/free-plan-backups) says Free projects have no automatic database backups and supports manual CLI exports. Its [database backup guide](https://supabase.com/docs/guides/platform/backups) places automatic daily backups on Pro/Team/Enterprise and PITR on paid plans. A Pro upgrade is not needed for the manual workflow below.
 
