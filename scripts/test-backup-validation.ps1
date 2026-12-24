@@ -249,7 +249,7 @@ New-Item -ItemType Directory -Path $testScripts, $testMigrations, $testLinkDirec
 Set-Content -LiteralPath (Join-Path $testRepository '.backup-validation-root') -Value $expectedRootMarker -Encoding ASCII
 
 try {
-    foreach ($file in @('backup-prod.ps1', 'backup-migration-manifest.json', 'recurring-tasks-local-acceptance.mjs')) {
+    foreach ($file in @('backup-prod.ps1', 'backup-contract.ps1', 'backup-migration-manifest.json', 'recurring-tasks-local-acceptance.mjs')) {
         Copy-Item -LiteralPath (Join-Path $repositoryRoot "scripts\$file") -Destination $testScripts
     }
     foreach ($file in @('package.json', 'pnpm-lock.yaml')) {
@@ -575,6 +575,14 @@ try {
     Write-Host 'PASS: historical verification rejects any altered 22-file migration prefix'
     $script:checks += 1
     Write-Host 'PASS: priority-customized backup coverage'
+
+    Reset-FakeCli 'priority-customized'
+    Invoke-BackupTest 'auto' (Join-Path $temporaryRoot 'auto-detected-backups')
+    $autoBackup = Get-ChildItem -LiteralPath (Join-Path $temporaryRoot 'auto-detected-backups') -Directory -Filter 'app-data-*' | Select-Object -First 1
+    $autoManifest = Get-Content -LiteralPath (Join-Path $autoBackup.FullName 'backup-manifest.json') -Raw | ConvertFrom-Json
+    Assert-That ($autoManifest.source.targetMigrationBaseline.mode -ceq 'priority-customized') "Automatic mode did not persist the exact detected migration baseline (actual: $($autoManifest.source.targetMigrationBaseline.mode))."
+    $script:checks += 1
+    Write-Host 'PASS: export auto-detects and records the exact priority-customized baseline'
 
     Reset-FakeCli
     $script:fakeCliVersion = '9.9.9'

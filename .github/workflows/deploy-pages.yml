@@ -67,6 +67,10 @@ jobs:
               shell: powershell
               run: .\scripts\test-backup-validation.ps1
 
+            - name: Run PowerShell 7 full-backup synthetic tests
+              shell: pwsh
+              run: ./scripts/test-backup-full.ps1
+
     build:
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         needs: [verify, backup-validation]

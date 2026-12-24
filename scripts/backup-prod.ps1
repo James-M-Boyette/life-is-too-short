@@ -9,7 +9,7 @@ param(
     [Parameter(Mandatory = $true, ParameterSetName = 'Export')]
     [Parameter(Mandatory = $true, ParameterSetName = 'Validate')]
     [Parameter(Mandatory = $true, ParameterSetName = 'Verify')]
-    [ValidateSet('pre-recurrence', 'recurrence-installed', 'priority-installed', 'priority-customized')]
+    [ValidateSet('auto', 'pre-recurrence', 'recurrence-installed', 'priority-installed', 'priority-customized')]
     [string]$ExpectedSchemaMode,
 
     [Parameter(Mandatory = $true, ParameterSetName = 'Validate')]
@@ -25,36 +25,10 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $script:BackupRootPath = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $script:MigrationManifestPath = Join-Path $PSScriptRoot 'backup-migration-manifest.json'
+. (Join-Path $PSScriptRoot 'backup-contract.ps1')
 
 function Get-ExpectedTables([string]$Mode) {
-    $base = @(
-        'public.projects',
-        'public.tasks',
-        'project_hierarchy_private.account_guards'
-    )
-    $recurrence = @(
-        'public.recurring_series',
-        'public.recurring_rule_versions',
-        'recurrence_private.action_receipts',
-        'recurrence_private.completion_restart_origins',
-        'recurrence_private.generation_progress',
-        'recurrence_private.reconciliation_budgets',
-        'recurrence_private.reconciliation_turns'
-    )
-
-    if ($Mode -ceq 'pre-recurrence') {
-        return $base
-    }
-
-    if ($Mode -ceq 'priority-installed') {
-        return @($base + $recurrence + 'public.task_priorities')
-    }
-
-    if ($Mode -ceq 'priority-customized') {
-        return @($base + $recurrence + 'public.task_priorities' + 'public.task_priority_preferences')
-    }
-
-    return @($base + $recurrence)
+    return Get-ExpectedApplicationTables $Mode
 }
 
 function Get-CanonicalFileSha256([string]$Path) {
@@ -148,6 +122,8 @@ function Get-SourceProvenance($MigrationManifest) {
         'package.json',
         'pnpm-lock.yaml',
         'scripts/backup-prod.ps1',
+        'scripts/backup-contract.ps1',
+        'scripts/backup-full.ps1',
         'scripts/backup-migration-manifest.json',
         'scripts/recurring-tasks-local-acceptance.mjs',
         'supabase/migrations'
@@ -235,7 +211,7 @@ function Get-MigrationBaseline([string]$Output, $MigrationManifest, [string]$Mod
         }
 
         $cells = @($cells | ForEach-Object { $_.Trim() })
-        if (($cells | Where-Object { $_ -notmatch '^-+$' }).Count -eq 0) {
+        if (@($cells | Where-Object { $_ -notmatch '^-+$' }).Count -eq 0) {
             if ($hasDivider -or $rows.Count -gt 0) {
                 throw "Supabase migration list has an unexpected table divider at line $lineNumber."
             }
@@ -291,6 +267,21 @@ function Get-MigrationBaseline([string]$Output, $MigrationManifest, [string]$Mod
     }
 
     $remoteIds = @($remoteIds | Sort-Object)
+    if ($Mode -ceq 'auto') {
+        $candidateModes = @('pre-recurrence', 'recurrence-installed', 'priority-installed', 'priority-customized')
+        $matchingModes = @($candidateModes | Where-Object {
+            $candidateNames = if ($_ -ceq 'pre-recurrence') { @($MigrationManifest.pre) }
+            elseif ($_ -ceq 'recurrence-installed') { @($MigrationManifest.pre + $MigrationManifest.recurrence) }
+            elseif ($_ -ceq 'priority-installed') { @($MigrationManifest.pre + $MigrationManifest.recurrence + @($MigrationManifest.priorityMigrations | ForEach-Object { $_.name })) }
+            else { @($MigrationManifest.pre + $MigrationManifest.recurrence + @($MigrationManifest.priorityMigrations | ForEach-Object { $_.name }) + @($MigrationManifest.priorityCustomizationMigrations | ForEach-Object { $_.name })) }
+            $candidateIds = @($candidateNames | ForEach-Object { $_.Substring(0, 14) } | Sort-Object -Unique)
+            (@($candidateIds -join ',') -ceq (@($remoteIds -join ',')))
+        })
+        if ($matchingModes.Count -ne 1) {
+            throw 'The target migration inventory is not exactly one approved schema mode; export was stopped.'
+        }
+        $Mode = $matchingModes[0]
+    }
     $expectedNames = if ($Mode -ceq 'pre-recurrence') { @($MigrationManifest.pre) } elseif ($Mode -ceq 'priority-installed') { @($MigrationManifest.pre + $MigrationManifest.recurrence + @($MigrationManifest.priorityMigrations | ForEach-Object { $_.name })) } elseif ($Mode -ceq 'priority-customized') { @($MigrationManifest.pre + $MigrationManifest.recurrence + @($MigrationManifest.priorityMigrations | ForEach-Object { $_.name }) + @($MigrationManifest.priorityCustomizationMigrations | ForEach-Object { $_.name })) } else { @($MigrationManifest.pre + $MigrationManifest.recurrence) }
     $expectedRemote = @($expectedNames | ForEach-Object { $_.Substring(0, 14) } | Sort-Object -Unique)
     if (($remoteIds -join ',') -cne ($expectedRemote -join ',')) {
@@ -314,117 +305,11 @@ function Get-MigrationBaseline([string]$Output, $MigrationManifest, [string]$Mod
 }
 
 function Get-DataDumpCoverage([string]$Path, [string]$ExpectedMode) {
-    $required = @(Get-ExpectedTables $ExpectedMode)
-    $found = [System.Collections.Generic.List[string]]::new()
-    $completed = $false
-    $inCopy = $false
-    $copyCount = 0
-    $dumpHeaderSeen = $false
-    $supabasePreambleSeen = $false
-    $reader = [System.IO.StreamReader]::new($Path)
-    $headerPattern = '^COPY\s+(?:"(?<schemaQuoted>[A-Za-z0-9_]+)"|(?<schemaPlain>[A-Za-z0-9_]+))\.(?:"(?<tableQuoted>[A-Za-z0-9_]+)"|(?<tablePlain>[A-Za-z0-9_]+))\s*\(\s*.+\s*\)\s+FROM\s+stdin;$'
-    $footer = '-- PostgreSQL database dump complete'
-
-    try {
-        while (($line = $reader.ReadLine()) -ne $null) {
-            if (!$dumpHeaderSeen) {
-                if ([string]::IsNullOrWhiteSpace($line)) {
-                    continue
-                }
-                if (!$supabasePreambleSeen) {
-                    if ($line -ceq '-- PostgreSQL database dump') {
-                        $dumpHeaderSeen = $true
-                        continue
-                    }
-                    if ($line -ceq 'SET session_replication_role = replica;') {
-                        $supabasePreambleSeen = $true
-                        continue
-                    }
-                    throw 'Unsupported dump format: expected the pg_dump header or the supported Supabase replication-role preamble.'
-                }
-                if ($line -ceq '--') {
-                    continue
-                }
-                if ($line -ceq '-- PostgreSQL database dump') {
-                    $dumpHeaderSeen = $true
-                    continue
-                }
-                throw 'Unsupported Supabase dump preamble before the PostgreSQL header.'
-            }
-
-            if ($inCopy) {
-                if ($line -ceq '\.') {
-                    $inCopy = $false
-                }
-                continue
-            }
-
-            if ($completed) {
-                if ($line -ceq $footer) {
-                    throw 'The dump contains more than one PostgreSQL completion marker.'
-                }
-                if ([string]::IsNullOrWhiteSpace($line) -or $line -ceq 'RESET ALL;' -or $line -cmatch '^\s*--' -or $line -cmatch '^\\unrestrict\s+\S+$') {
-                    continue
-                }
-                throw 'Unexpected content follows the PostgreSQL completion marker.'
-            }
-
-            if ($line -match '^\s*COPY\b') {
-                if ($line -cnotmatch $headerPattern) {
-                    throw 'An unsupported COPY header was found; expected plain pg_dump COPY ... FROM stdin format.'
-                }
-
-                $schema = if ($Matches.schemaQuoted) { $Matches.schemaQuoted } else { $Matches.schemaPlain }
-                $table = if ($Matches.tableQuoted) { $Matches.tableQuoted } else { $Matches.tablePlain }
-                $tableName = "$schema.$table"
-                if ($tableName -notin $required) {
-                    throw "The dump contains an unexpected or unsupported table section: $tableName."
-                }
-                if ($tableName -in $found) {
-                    throw "The dump contains a duplicate COPY section for $tableName."
-                }
-
-                $found.Add($tableName)
-                $copyCount += 1
-                $inCopy = $true
-                continue
-            }
-
-            if ($line -ceq $footer) {
-                if ($completed) {
-                    throw 'The dump contains more than one PostgreSQL completion marker.'
-                }
-                $missingBeforeFooter = @($required | Where-Object { $_ -notin $found })
-                if ($missingBeforeFooter.Count -gt 0) {
-                    throw 'The PostgreSQL completion marker occurs before all expected COPY sections.'
-                }
-                $completed = $true
-            }
-        }
-    }
-    finally {
-        $reader.Dispose()
-    }
-
-    if (!$dumpHeaderSeen) {
-        throw 'Unsupported dump format: the PostgreSQL pg_dump header is missing.'
-    }
-    if ($inCopy) {
-        throw 'The dump ends inside an unterminated COPY data section.'
-    }
-    if (!$completed) {
-        throw 'The PostgreSQL completion marker is missing.'
-    }
-
-    $missing = @($required | Where-Object { $_ -notin $found })
-    if ($missing.Count -gt 0 -or $copyCount -ne $required.Count) {
-        throw "The dump does not contain exactly one section for every expected '$ExpectedMode' table."
-    }
-
+    $coverage = Get-PlainCopyDumpCoverage $Path @(Get-ExpectedTables $ExpectedMode) 'Application dump'
     return [pscustomobject]@{
         expectedMode = $ExpectedMode
-        observedTables = @($found | Sort-Object)
-        copySectionCount = $copyCount
+        observedTables = @($coverage.observedTables)
+        copySectionCount = $coverage.copySectionCount
         emptyTablesIncluded = $true
         completionMarkerAfterAllExpectedData = $true
         validation = 'plain PostgreSQL COPY framing passed; this is not a restore-fidelity test'
@@ -563,7 +448,7 @@ function Assert-Manifest([string]$ManifestPath, [string]$DumpPath, [string]$Expe
         (@($approvedNames) -join "`n") -ceq (@($historicalApprovedEntries | ForEach-Object { $_.name }) -join "`n") -and
         (@($approvedHashes) -join "`n") -ceq (@($historicalApprovedEntries | ForEach-Object { $_.sha256 }) -join "`n")
     if ((!$isCurrentApprovedInventory -and !$isHistoricalApprovedInventory) -or
-        ($approvedHashes | Where-Object { $_ -notmatch '^[a-f0-9]{64}$' }).Count -gt 0) {
+        @($approvedHashes | Where-Object { $_ -notmatch '^[a-f0-9]{64}$' }).Count -gt 0) {
         throw 'The manifest approved migration inventory is neither the current reviewed set nor its exact 22-file historical prefix.'
     }
     $approvedCanonical = ($approvedEntries | ForEach-Object { "$($_.name):$($_.sha256)" }) -join "`n"
@@ -690,6 +575,7 @@ function Invoke-BackupExport([string]$ProjectRef, [string]$Mode, [string]$Output
     Assert-LinkedProjectRef $ProjectRef
     $modeArgs = @('exec', 'supabase', 'migration', 'list', '--linked', '--workdir', $repositoryRoot)
     $baselineBefore = Get-MigrationBaseline (Invoke-BackupCli $modeArgs) $migrationManifest $Mode
+    $Mode = $baselineBefore.mode
     $timestamp = [DateTimeOffset]::UtcNow.ToString('yyyyMMdd-HHmmss')
     $uniqueId = [guid]::NewGuid().ToString('N')
     $partialDirectory = Join-Path $OutputRoot ".partial-$timestamp-$uniqueId"
@@ -710,8 +596,8 @@ function Invoke-BackupExport([string]$ProjectRef, [string]$Mode, [string]$Output
             '--schema', $selectedSchemas,
             '--use-copy', '--file', $dumpPath, '--workdir', $repositoryRoot
         )
-        if ($Mode -ceq 'recurrence-installed' -or $Mode -ceq 'priority-installed' -or $Mode -ceq 'priority-customized') {
-            $dumpArgs += @('--exclude', 'recurrence_private.conversion_controls')
+        foreach ($excludedTable in @(Get-OperationalBackupExclusions $Mode)) {
+            $dumpArgs += @('--exclude', $excludedTable)
         }
         [void](Invoke-BackupCli $dumpArgs)
         Assert-LinkedProjectRef $ProjectRef
@@ -801,6 +687,9 @@ function Invoke-BackupExport([string]$ProjectRef, [string]$Mode, [string]$Output
 }
 
 function Invoke-BackupTool {
+    if ($PSCmdlet.ParameterSetName -ne 'Export' -and $ExpectedSchemaMode -ceq 'auto') {
+        throw 'Automatic schema detection is available only for export; offline validation requires a named schema mode.'
+    }
     switch ($PSCmdlet.ParameterSetName) {
         'Validate' {
             if (!(Test-Path -LiteralPath $ValidateDumpPath -PathType Leaf)) {
