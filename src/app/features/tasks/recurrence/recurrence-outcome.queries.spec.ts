@@ -99,10 +99,18 @@ describe('applyRecurringOutcome', () => {
             applyRecurringOutcome(disconnected.client, 'complete', request, seriesId),
         ).rejects.toMatchObject({ outcomeUncertain: true });
 
-        const rejected = clientFor(null, { message: 'stale revision', code: '40001' });
+        const rejected = clientFor(null, { message: 'stale revision', code: 'PT409' });
         await expect(
             applyRecurringOutcome(rejected.client, 'complete', request, seriesId),
         ).rejects.toMatchObject({ outcomeUncertain: false });
+
+        const serialization = clientFor(null, {
+            message: 'could not serialize access due to concurrent update',
+            code: '40001',
+        });
+        await expect(
+            applyRecurringOutcome(serialization.client, 'complete', request, seriesId),
+        ).rejects.toMatchObject({ code: '40001', outcomeUncertain: false });
     });
 
     it('wraps rejected transports in the typed outcome error', async () => {

@@ -165,7 +165,8 @@ describe('reviseRecurringRule', () => {
     });
 
     it.each([
-        ['stale revision', '40001', 'Series changed; refresh before retrying'],
+        ['stale revision', 'PT409', 'Series changed; refresh before retrying'],
+        ['database serialization failure', '40001', 'could not serialize access'],
         ['invalid rule', '22023', 'First occurrence must match an eligible rule slot'],
         ['blocked boundary', '55000', 'RECURRENCE_BOUNDARY_BLOCKED: repair required'],
         ['catch-up requirement', '55000', 'RECURRENCE_CATCH_UP_REQUIRED: reconcile first'],

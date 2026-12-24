@@ -261,7 +261,7 @@ def run(lab,node,mode='final'):
 
     sid,tid=paused();snapshot=tasks(sid)
     error(command(sid),'42501',other);fixture(f'GRANT EXECUTE ON FUNCTION {RPC} TO anon');error(command(sid),'42501',anon);fixture(f'REVOKE EXECUTE ON FUNCTION {RPC} FROM anon')
-    for kwargs,code in [({'head':None,'date':None},'22023'),({'date':'2040-02-29'},'22023'),({'head':None,'date':'2040-02-29'},'40001'),({'rule':definition(weekdays=[1])},'22023'),({'rule':definition(mode='fixed')},'22023'),({'rule':definition(owner_id=B)},'22023')]:
+    for kwargs,code in [({'head':None,'date':None},'22023'),({'date':'2040-02-29'},'22023'),({'head':None,'date':'2040-02-29'},'PT409'),({'rule':definition(weekdays=[1])},'22023'),({'rule':definition(mode='fixed')},'22023'),({'rule':definition(owner_id=B)},'22023')]:
         error(command(sid,**kwargs),code)
     assert tasks(sid)==snapshot
     result=resume(sid);error(command(sid),'23514');user.execute(state('end',sid));error(command(sid),'23514')
@@ -359,14 +359,14 @@ def run(lab,node,mode='final'):
                 with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
                     pending=pool.submit(two.execute,competing if first=='resume' else starting);lab.blocked(two,one);one.execute('COMMIT')
                     try:pending.result(timeout=10);success=True
-                    except b.s.h.SqlError as failure:assert failure.state=='40001'
+                    except b.s.h.SqlError as failure:assert failure.state in ('PT409','40001')
                     else:assert first=='other' and operation in ['pause','reschedule']
                 two.execute('COMMIT' if success else 'ROLLBACK');one.close();two.close()
                 assert len(rules(sid))<=2 and admin.scalar(f"SELECT count(*) FROM recurrence_private.completion_restart_origins WHERE series_id='{sid}'")=='0'
                 if operation in ['complete','skip'] and first=='other':
                     assert series(sid)['advancing_task_id'] is None and len(rules(sid))==1 and not child(tid)
                     # Reusing the losing A intent must still not become B.
-                    error(starting,'40001');resume(sid,date='2040-02-29',rule=definition())
+                    error(starting,'PT409');resume(sid,date='2040-02-29',rule=definition())
                 if operation=='reschedule' and first=='other':assert task(tid)['planned_date']=='2040-03-03'
     passed('A versus Resume/Pause/End/Complete/Skip/Restore/Reschedule in both observed orders and all isolation levels: stale retained-head requests never manufacture restart roots')
 
@@ -383,7 +383,7 @@ def run(lab,node,mode='final'):
                 with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
                     pending=pool.submit(two.execute,competing if first=='resume' else starting);lab.blocked(two,one);one.execute('COMMIT')
                     try:pending.result(timeout=10);success=True
-                    except b.s.h.SqlError as failure:assert failure.state=='40001'
+                    except b.s.h.SqlError as failure:assert failure.state in ('PT409','40001')
                     else:assert first=='other' and operation in ['pause','reschedule']
                 two.execute('COMMIT' if success else 'ROLLBACK');one.close();two.close()
                 roots=int(admin.scalar(f"SELECT count(*) FROM recurrence_private.completion_restart_origins WHERE series_id='{sid}'"));assert roots<=1 and not child(tid)
@@ -397,7 +397,7 @@ def run(lab,node,mode='final'):
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
             pending=pool.submit(two.execute,second if first=='resume' else sql);lab.blocked(two,one);one.execute('COMMIT')
             try:pending.result(timeout=10)
-            except b.s.h.SqlError as failure:assert failure.state=='40001'
+            except b.s.h.SqlError as failure:assert failure.state in ('PT409','40001')
             else:raise AssertionError('Distinct stale restart request succeeded')
         one.close();two.close();assert admin.scalar(f"SELECT count(*) FROM recurrence_private.completion_restart_origins WHERE series_id='{sid}'")=='1'
     sid,tid=paused(True);sql=command(sid,date='2040-02-29');one=lab.connect(role='authenticated',owner=A);two=lab.connect(role='authenticated',owner=A);one.execute('BEGIN');first=json.loads(one.scalar(sql))
@@ -409,7 +409,7 @@ def run(lab,node,mode='final'):
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
         pending=pool.submit(two.execute,editing);lab.blocked(two,one);one.execute('COMMIT')
         try:pending.result(timeout=10)
-        except b.s.h.SqlError as failure:assert failure.state=='40001'
+        except b.s.h.SqlError as failure:assert failure.state in ('PT409','40001')
         else:raise AssertionError('Stale edit succeeded')
     one.close();two.close();user.execute(edit(sid))
     worker=lab.connect();worker.execute('SET ROLE recurrence_test_job');worker.execute('SELECT recurrence_private.run_reconciliation_batch(100,32)');worker.close()
@@ -434,7 +434,7 @@ def run(lab,node,mode='final'):
                 pending=pool.submit(two.execute,deleting if first=='resume' else starting);lab.blocked(two,one);one.execute('COMMIT')
                 try:pending.result(timeout=10)
                 except b.s.h.SqlError as failure:
-                    assert failure.state=='40001' or (first=='resume' and isolation!='READ COMMITTED' and failure.state=='23503'),(isolation,first,failure.state,str(failure))
+                    assert failure.state in ('PT409','40001') or (first=='resume' and isolation!='READ COMMITTED' and failure.state=='23503'),(isolation,first,failure.state,str(failure))
                     two.execute('ROLLBACK')
                     if first=='resume':
                         # RESTRICT can reject deletion of a new root unseen by

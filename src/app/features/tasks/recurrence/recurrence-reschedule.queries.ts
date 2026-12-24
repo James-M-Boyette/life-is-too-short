@@ -129,7 +129,15 @@ export async function rescheduleRecurringOccurrence(
                     request.date,
                 );
             }
-            const definitiveCodes = new Set(['22023', '23503', '23514', '40001', '42501', '55000']);
+            const definitiveCodes = new Set([
+                '22023',
+                '23503',
+                '23514',
+                '40001',
+                '42501',
+                '55000',
+                'PT409',
+            ]);
             throw new RecurringRescheduleRpcError(
                 `Unable to reschedule recurring occurrence: ${error.message}`,
                 code,

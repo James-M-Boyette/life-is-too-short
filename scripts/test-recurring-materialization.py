@@ -203,7 +203,7 @@ def run(lab):
 
     active_sid, active_rid, _ = series_fixture()
     active_revision = row('public.recurring_series', active_sid)['generation_revision']
-    error(f"SELECT public.ensure_recurring_occurrence('{active_sid}','{active_rid}',2,'{ident()}',{active_revision - 1})", '40001')
+    error(f"SELECT public.ensure_recurring_occurrence('{active_sid}','{active_rid}',2,'{ident()}',{active_revision - 1})", 'PT409')
     horizon_result = call(active_sid, active_rid, 89, revision=active_revision)
     assert row('public.tasks', horizon_result['task_id'])['original_scheduled_date'] == admin.scalar(f"SELECT ('{today}'::date+89)::text")
     horizon_revision = row('public.recurring_series', active_sid)['generation_revision']

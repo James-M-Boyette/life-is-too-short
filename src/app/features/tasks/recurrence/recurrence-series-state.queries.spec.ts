@@ -111,16 +111,18 @@ describe('applyRecurringSeriesState', () => {
         } satisfies Partial<RecurringSeriesStateRpcError>);
     });
 
-    it('keeps transport failures uncertain and classifies known SQL rejections as definitive', async () => {
+    it('keeps transport failures uncertain and classifies SQLSTATE conflicts as definitive', async () => {
         const transport = clientFor(null, { code: '08006', message: 'connection lost' });
         await expect(applyRecurringSeriesState(transport.client, request)).rejects.toMatchObject({
             outcomeUncertain: true,
         });
 
-        const rejected = clientFor(null, { code: '23514', message: 'Ended series cannot pause' });
-        await expect(applyRecurringSeriesState(rejected.client, request)).rejects.toMatchObject({
-            outcomeUncertain: false,
-            code: '23514',
-        });
+        for (const code of ['23514', 'PT409', '40001']) {
+            const rejected = clientFor(null, { code, message: 'Series changed; refresh before retrying' });
+            await expect(applyRecurringSeriesState(rejected.client, request)).rejects.toMatchObject({
+                outcomeUncertain: false,
+                code,
+            });
+        }
     });
 });

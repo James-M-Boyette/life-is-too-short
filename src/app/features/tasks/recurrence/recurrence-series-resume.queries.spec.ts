@@ -266,4 +266,14 @@ describe('recurring series Resume RPC adapters', () => {
             code: '23514',
         });
     });
+
+    it.each(['PT409', '40001'])('classifies %s stale revision responses as definitive', async (code) => {
+        const { client } = clientFor(null, { code, message: 'Series changed; refresh before retrying' });
+
+        await expect(resumeRecurringSeries(client, fixedRequest)).rejects.toMatchObject({
+            name: 'RecurringSeriesResumeRpcError',
+            code,
+            outcomeUncertain: false,
+        });
+    });
 });

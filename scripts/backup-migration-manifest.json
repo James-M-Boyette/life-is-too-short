@@ -88,6 +88,10 @@
     {
       "name": "20261216000000_add_recurring_conversion_emergency_stop.sql",
       "sha256": "b9129226068148f2c6895456adeb380c13730b87fd59a26db9f9c23c3f8e1529"
+    },
+    {
+      "name": "20261221000000_fix_recurring_rpc_conflict_sqlstates.sql",
+      "sha256": "3c32f10d82b06b618c3e8e348a8c1463465838e9a8ce3e82611df6020b38a6e0"
     }
   ],
   "preRecurrenceMigrationNames": [
@@ -114,7 +118,8 @@
     "20261207000000_add_completion_recurring_series_resume.sql",
     "20261207010000_add_recurring_working_set_read.sql",
     "20261208000000_add_exact_recurring_occurrence_materialization.sql",
-    "20261216000000_add_recurring_conversion_emergency_stop.sql"
+    "20261216000000_add_recurring_conversion_emergency_stop.sql",
+    "20261221000000_fix_recurring_rpc_conflict_sqlstates.sql"
   ],
   "taskPriorityMigrationFiles": [
     {

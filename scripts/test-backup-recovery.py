@@ -78,7 +78,7 @@ def selected_migrations():
         raise RuntimeError('Approved migration manifest is unavailable')
     names = re.findall(r"'([^']+\.sql)'", match.group(1))
     files = {path.name for path in (ROOT / 'supabase/migrations').glob('*.sql')}
-    if names != sorted(names) or len(names) != 22 or BROADCAST in names or any(name not in files for name in names):
+    if names != sorted(names) or len(names) != 23 or BROADCAST in names or any(name not in files for name in names):
         raise RuntimeError('Approved migration manifest changed; review before test')
     return names
 
@@ -455,7 +455,7 @@ SELECT NOT has_table_privilege('anon','public.recurring_series','SELECT')
         result['synthetic_series_states'] = {'active': 4, 'paused_headless': 1, 'ended': 1}
         result['completion_timestamps'] = {'historical_non_null_preserved': True, 'legacy_null_preserved': True}
         result['auth_service_continuity'] = 'not tested; auth.users is only a synthetic foreign-key fixture'
-        result['schema_objects_reconstructed_from'] = 'exact 22-migration chain applied independently to a fresh disposable PostgreSQL 17 target container'
+        result['schema_objects_reconstructed_from'] = 'exact 23-migration recurrence chain applied independently to a fresh disposable PostgreSQL 17 target container'
     finally:
         lab.stop()
         target_lab.stop()

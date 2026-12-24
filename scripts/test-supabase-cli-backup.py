@@ -67,7 +67,7 @@ def main():
 
         approved_manifest = json.loads((ROOT / 'scripts/backup-migration-manifest.json').read_text(encoding='utf-8'))
         entries = approved_manifest.get('approvedMigrationFiles', [])
-        if approved_manifest.get('manifestVersion') != 1 or len(entries) != 22:
+        if approved_manifest.get('manifestVersion') != 1 or len(entries) != 23:
             raise RuntimeError('Exact approved migration source set is not present')
         migrations = []
         for entry in entries:
