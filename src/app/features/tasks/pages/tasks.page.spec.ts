@@ -402,6 +402,70 @@ describe('TasksPage', () => {
         expect(fixture.debugElement.queryAll(By.directive(CdkDrag))).toHaveLength(0);
     });
 
+    it('keeps Today and Upcoming projections visible with ended management metadata present', () => {
+        const projection = projectedFixture();
+        setProjectionState(projection);
+        const endedSeries = {
+            id: 'ended-management-series',
+            user_id: 'user-1',
+            state: 'ended' as const,
+            mode: 'fixed' as const,
+            template_title: 'Ended task',
+            template_description: null,
+            template_project_id: null,
+            current_rule_id: 'ended-management-rule',
+            generation_revision: 1,
+            last_generated_rule_id: null,
+            last_generated_index: null,
+            reconciled_through: null,
+            advancing_task_id: null,
+            next_work_at: null,
+            created_at: '',
+            updated_at: '',
+        };
+        const endedRule = {
+            ...recurrenceServerSnapshot()!.rules[0],
+            id: endedSeries.current_rule_id,
+            series_id: endedSeries.id,
+        };
+        const pausedSeries = { ...endedSeries, id: 'paused-management-series', state: 'paused' as const,
+            template_title: 'Paused task', current_rule_id: 'paused-management-rule' };
+        const pausedRule = { ...endedRule, id: pausedSeries.current_rule_id, series_id: pausedSeries.id };
+        recurrenceServerSnapshot.update((snapshot) => ({
+            ...snapshot!,
+            rules: [...snapshot!.rules, endedRule, pausedRule],
+            managementPage: {
+                ...snapshot!.managementPage,
+                series: [endedSeries, pausedSeries],
+                currentRuleVersions: [endedRule, pausedRule],
+            },
+        }));
+
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('.today-board__column app-projected-occurrence-row'))
+            .toBeTruthy();
+        expect(recurrenceServerSnapshot()!.managementPage.series[0]).toMatchObject({
+            id: endedSeries.id,
+            state: 'ended',
+        });
+
+        fixture.componentRef.setInput('view', 'upcoming');
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('.upcoming-board__column app-projected-occurrence-row'))
+            .toBeTruthy();
+        expect(recurrenceServerSnapshot()!.managementPage.currentRuleVersions[0].series_id)
+            .toBe(endedSeries.id);
+
+        fixture.componentRef.setInput('view', 'recurring');
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('app-recurring-series-management')?.textContent)
+            .toContain('Paused task');
+        expect(recurrenceServerSnapshot()!.managementPage.series.map((series) => series.state)).toEqual([
+            'ended',
+            'paused',
+        ]);
+    });
+
     it('keeps Due projections in the unplanned obligation group and groups Upcoming slots by date', () => {
         const dueToday = { ...projectedFixture(), dateField: 'due_date' as const };
         setProjectionState(dueToday);
