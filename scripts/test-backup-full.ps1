@@ -18,6 +18,27 @@ New-Item -ItemType Directory -Path $temporaryRoot -ErrorAction Stop | Out-Null
 try {
     $aclTestPath = Join-Path $temporaryRoot 'protected-directory'
     New-Item -ItemType Directory -Path $aclTestPath | Out-Null
+    $currentTestSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+    $systemTestSid = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+    $everyoneSid = [System.Security.Principal.SecurityIdentifier]::new('S-1-1-0')
+    $fullControl = [System.Security.AccessControl.FileSystemRights]::FullControl
+    $allow = [System.Security.AccessControl.AccessControlType]::Allow
+    $validAllowRules = @(
+        [System.Security.AccessControl.FileSystemAccessRule]::new($currentTestSid, $fullControl, $allow),
+        [System.Security.AccessControl.FileSystemAccessRule]::new($systemTestSid, $fullControl, $allow)
+    )
+    Assert-BackupAllowEntries $validAllowRules @($currentTestSid.Value, $systemTestSid.Value)
+    $inheritanceFlags = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+    $inheritableRules = @(
+        [System.Security.AccessControl.FileSystemAccessRule]::new($currentTestSid, $fullControl, $inheritanceFlags, [System.Security.AccessControl.PropagationFlags]::None, $allow),
+        [System.Security.AccessControl.FileSystemAccessRule]::new($systemTestSid, $fullControl, $inheritanceFlags, [System.Security.AccessControl.PropagationFlags]::None, $allow)
+    )
+    Assert-BackupInheritanceRules $inheritableRules $currentTestSid.Value
+    Assert-Throws { Assert-BackupInheritanceRules $validAllowRules $currentTestSid.Value } 'Non-inheritable ACL rules were accepted.'
+    $unexpectedAllowRule = [System.Security.AccessControl.FileSystemAccessRule]::new($everyoneSid, [System.Security.AccessControl.FileSystemRights]::Read, $allow)
+    Assert-Throws { Assert-BackupAllowEntries @($validAllowRules + $unexpectedAllowRule) @($currentTestSid.Value, $systemTestSid.Value) } 'Unexpected partial read access was accepted.'
+    $partialCurrentRule = [System.Security.AccessControl.FileSystemAccessRule]::new($currentTestSid, [System.Security.AccessControl.FileSystemRights]::Read, $allow)
+    Assert-Throws { Assert-BackupAllowEntries @($partialCurrentRule, [System.Security.AccessControl.FileSystemAccessRule]::new($systemTestSid, $fullControl, $allow)) @($currentTestSid.Value, $systemTestSid.Value) } 'Partial read access for an expected identity was accepted.'
     try {
         Protect-BackupDirectory $aclTestPath
         $protectedAcl = Get-Acl -LiteralPath $aclTestPath
@@ -69,7 +90,17 @@ try {
     Assert-Throws { Get-PlainCopyDumpCoverage $interruptedPath @('auth.users') 'Synthetic interrupted dump' } 'Unterminated COPY was accepted.'
 
     $missingHelper = Join-Path $temporaryRoot 'missing-helper.ps1'
-    Assert-Throws { Import-ExternalCredentialHelper $missingHelper } 'Missing external credential helper was accepted.'
+    Assert-Throws { Invoke-WithExternalCredentialHelper $missingHelper { 'never-run' } } 'Missing external credential helper was accepted.'
+    $syntheticHelper = Join-Path $temporaryRoot 'synthetic-credential-helper.ps1'
+    @'
+function Invoke-WithLitsSupabaseCredentials([scriptblock]$Operation) {
+    $result = & $Operation
+    return "wrapped:$result"
+}
+'@ | Set-Content -LiteralPath $syntheticHelper -Encoding utf8
+    $helperResult = Invoke-WithExternalCredentialHelper $syntheticHelper { 'synthetic-operation' }
+    Assert-True ($helperResult -ceq 'wrapped:synthetic-operation') 'Temporary helper function was not visible when invoked in the dot-source scope.'
+    Assert-True (!(Get-Command Invoke-WithLitsSupabaseCredentials -CommandType Function -ErrorAction SilentlyContinue)) 'Temporary helper function leaked into the caller/global scope.'
     $linkPath = Join-Path $temporaryRoot 'project-ref'
     Set-Content -LiteralPath $linkPath -Value 'abcdefghijklmnopqrst' -NoNewline
     Assert-Throws { Get-VerifiedLinkedRef $linkPath 'zzzzzzzzzzzzzzzzzzzz' } 'Incorrect linked target was accepted.'
@@ -78,6 +109,26 @@ try {
     Assert-Throws { Assert-DockerAvailable 'lits-docker-command-not-installed' } 'Missing Docker command did not fail before export.'
     Invoke-SilentNative 'cmd.exe' @('/c', 'echo synthetic-native-success') 10
     Assert-Throws { Invoke-SilentNative 'cmd.exe' @('/c', 'exit', '7') 10 } 'Nonzero native command was accepted.'
+    $pnpmShimPath = Join-Path $temporaryRoot 'pnpm.ps1'
+    @'
+[Console]::Out.WriteLine(($args | ConvertTo-Json -Compress))
+'@ | Set-Content -LiteralPath $pnpmShimPath -Encoding utf8
+    $forwardedArguments = @('argument with spaces', 'semi;colon', 'quoted"argument', 'pipe|argument')
+    $savedPath = $env:PATH
+    try {
+        $env:PATH = "$temporaryRoot;$savedPath"
+        $resolvedShim = Get-Command pnpm -ErrorAction Stop
+        Assert-True ($resolvedShim.Source -ceq $pnpmShimPath) 'PowerShell command resolution did not select the synthetic pnpm shim.'
+        $forwardedOutput = Get-NativeStdout 'pnpm' $forwardedArguments 10 | ConvertFrom-Json
+        Assert-True ((@($forwardedOutput) -join "`n") -ceq ($forwardedArguments -join "`n")) 'PowerShell pnpm shim arguments were not forwarded losslessly.'
+        Invoke-SilentNative 'pnpm' $forwardedArguments 10
+    }
+    finally { $env:PATH = $savedPath }
+    @'
+[Console]::Out.WriteLine('synthetic diagnostic')
+$global:LASTEXITCODE = 9
+'@ | Set-Content -LiteralPath $pnpmShimPath -Encoding utf8
+    Assert-Throws { Invoke-SilentNative $pnpmShimPath @('safe') 10 } 'Nonzero PowerShell shim exit code was accepted.'
 
     $approved = @()
     1..23 | ForEach-Object { $approved += [pscustomobject]@{ name = ('{0:D14}_pre.sql' -f $_); sha256 = ('a' * 64) } }
@@ -129,6 +180,7 @@ try {
     $BackupRoot = Join-Path $temporaryRoot 'orchestrated-full-runs'
     $script:simulateCombinedFailure = $false
     function Protect-BackupDirectory([string]$Path) { }
+    function Assert-ProtectedBackupTree([string]$RootPath) { }
     function Assert-DockerAvailable([string]$Command = 'docker') { }
     function Get-NativeStdout([string]$FilePath, [string[]]$Arguments, [int]$TimeoutSeconds = 30) {
         if ($FilePath -ceq 'node') { return 'v24.12.0' }
@@ -137,7 +189,7 @@ try {
         throw 'Unexpected synthetic version command.'
     }
     function Get-VerifiedLinkedRef([string]$LinkPath, [string]$ExpectedRef = '') { return 'abcdefghijklmnopqrst' }
-    function Import-ExternalCredentialHelper([string]$HelperPath) { }
+    function Invoke-WithExternalCredentialHelper([string]$HelperPath, [scriptblock]$Operation) { & $Operation }
     function Invoke-WithLitsSupabaseCredentials([scriptblock]$Operation) {
         try { & $Operation } catch { $script:syntheticInnerFailure = $_.Exception.Message; throw }
     }

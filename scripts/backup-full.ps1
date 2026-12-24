@@ -13,6 +13,49 @@ $script:RepositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 
 function Write-Stage([string]$Text) { Write-Host "[backup] $Text" }
 
+function New-NativeProcessStartInfo([string]$FilePath, [string[]]$Arguments) {
+    $command = Get-Command -Name $FilePath -ErrorAction Stop | Select-Object -First 1
+    if (!$command.Source) { throw "Required native command '$FilePath' did not resolve to a file." }
+    $start = [System.Diagnostics.ProcessStartInfo]::new()
+    $start.WorkingDirectory = $script:RepositoryRoot
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+
+    $extension = [System.IO.Path]::GetExtension([string]$command.Source).ToLowerInvariant()
+    if ($extension -in @('.ps1', '.cmd', '.bat')) {
+        $payloadJson = ConvertTo-Json -InputObject ([ordered]@{ commandPath = [string]$command.Source; arguments = @($Arguments) }) -Compress -Depth 4
+        $payloadBase64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($payloadJson))
+        $shimRunner = @"
+`$ErrorActionPreference = 'Continue'
+`$PSNativeCommandUseErrorActionPreference = `$false
+`$payload = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('$payloadBase64')) | ConvertFrom-Json
+`$global:LASTEXITCODE = 0
+`$processOutput = @()
+`$processExitCode = 1
+try {
+    `$shimArguments = @(`$payload.arguments)
+    `$processOutput = @(& `$payload.commandPath @shimArguments 2>`$null)
+    if (`$null -eq `$global:LASTEXITCODE) { `$processExitCode = 0 } else { `$processExitCode = [int]`$global:LASTEXITCODE }
+}
+catch { `$processExitCode = 1 }
+foreach (`$line in `$processOutput) { [Console]::Out.WriteLine([string]`$line) }
+exit `$processExitCode
+"@
+        $encodedRunner = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($shimRunner))
+        $start.FileName = (Get-Process -Id $PID -ErrorAction Stop).Path
+        [void]$start.ArgumentList.Add('-NoProfile')
+        [void]$start.ArgumentList.Add('-EncodedCommand')
+        [void]$start.ArgumentList.Add($encodedRunner)
+        return $start
+    }
+
+    $start.FileName = [string]$command.Source
+    foreach ($argument in $Arguments) { [void]$start.ArgumentList.Add([string]$argument) }
+    return $start
+}
+
 function Protect-BackupDirectory([string]$Path) {
     $directory = Get-Item -LiteralPath $Path -ErrorAction Stop
     $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
@@ -26,25 +69,57 @@ function Protect-BackupDirectory([string]$Path) {
         $rule = [System.Security.AccessControl.FileSystemAccessRule]::new($sid, [System.Security.AccessControl.FileSystemRights]::FullControl, $inheritance, $propagation, $allow)
         [void]$acl.AddAccessRule($rule)
     }
+    Assert-BackupInheritanceRules @($acl.Access | Where-Object { $_.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow }) $currentSid.Value
     Set-Acl -LiteralPath $directory.FullName -AclObject $acl -ErrorAction Stop
-    $verifiedAcl = Get-Acl -LiteralPath $directory.FullName -ErrorAction Stop
-    $grantedSids = @($verifiedAcl.Access | Where-Object { $_.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and ($_.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::FullControl) -eq [System.Security.AccessControl.FileSystemRights]::FullControl } | ForEach-Object { $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value })
-    if (!$verifiedAcl.AreAccessRulesProtected -or $currentSid.Value -notin $grantedSids -or 'S-1-5-18' -notin $grantedSids) {
-        throw 'The destination filesystem did not retain the owner/SYSTEM-only protected directory ACL; export stopped.'
+    Assert-ProtectedBackupAcl $directory.FullName $true
+}
+
+function Assert-ProtectedBackupAcl([string]$Path, [bool]$RootAcl = $false) {
+    $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+    if ($RootAcl -and !$acl.AreAccessRulesProtected) { throw 'The destination filesystem did not retain the protected root ACL; export stopped.' }
+    $currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $expectedSids = @($currentSid, 'S-1-5-18')
+    Assert-BackupAllowEntries @($acl.Access | Where-Object { $_.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow }) $expectedSids
+}
+
+function Assert-BackupAllowEntries([object[]]$AllowRules, [string[]]$ExpectedSids) {
+    $grantedSids = [System.Collections.Generic.List[string]]::new()
+    foreach ($rule in $AllowRules) {
+        try { $sid = $rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value }
+        catch { throw 'A destination ACL entry could not be verified; export stopped.' }
+        if ($sid -notin $ExpectedSids -or $rule.FileSystemRights -ne [System.Security.AccessControl.FileSystemRights]::FullControl) {
+            throw 'The destination ACL contains an unexpected or partial allow entry; export stopped.'
+        }
+        if ($sid -notin $grantedSids) { $grantedSids.Add($sid) }
+    }
+    if (@($ExpectedSids | Where-Object { $_ -notin $grantedSids }).Count -gt 0) {
+        throw 'The destination ACL does not grant FullControl to the current account and SYSTEM; export stopped.'
+    }
+}
+
+function Assert-BackupInheritanceRules([object[]]$AllowRules, [string]$CurrentSid) {
+    $expectedSids = @($CurrentSid, 'S-1-5-18')
+    $requiredFlags = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+    foreach ($expectedSid in $expectedSids) {
+        $matchingRules = @($AllowRules | Where-Object {
+            try { $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value -ceq $expectedSid } catch { $false }
+        })
+        if (!$matchingRules -or !(@($matchingRules | Where-Object { ($_.InheritanceFlags -band $requiredFlags) -eq $requiredFlags }).Count -gt 0)) {
+            throw 'The root ACL does not propagate owner/SYSTEM FullControl to files and child directories; export stopped.'
+        }
+    }
+}
+
+function Assert-ProtectedBackupTree([string]$RootPath) {
+    Assert-ProtectedBackupAcl $RootPath $true
+    foreach ($item in @(Get-ChildItem -LiteralPath $RootPath -Recurse -Force -ErrorAction Stop)) {
+        Assert-ProtectedBackupAcl $item.FullName $false
     }
 }
 
 function Invoke-SilentNative([string]$FilePath, [string[]]$Arguments, [int]$TimeoutSeconds = 1800) {
-    try { $command = Get-Command -Name $FilePath -ErrorAction Stop | Select-Object -First 1 }
-    catch { throw "Required backup command '$FilePath' is unavailable." }
-    $start = [System.Diagnostics.ProcessStartInfo]::new()
-    $start.FileName = $command.Source
-    $start.WorkingDirectory = $script:RepositoryRoot
-    $start.UseShellExecute = $false
-    $start.CreateNoWindow = $true
-    $start.RedirectStandardOutput = $true
-    $start.RedirectStandardError = $true
-    foreach ($argument in $Arguments) { [void]$start.ArgumentList.Add([string]$argument) }
+    try { $start = New-NativeProcessStartInfo $FilePath $Arguments }
+    catch { throw "Required backup command '$FilePath' is unavailable or cannot be launched safely." }
     $process = [System.Diagnostics.Process]::new()
     $process.StartInfo = $start
     try {
@@ -67,16 +142,8 @@ function Invoke-SilentNative([string]$FilePath, [string[]]$Arguments, [int]$Time
 }
 
 function Get-NativeStdout([string]$FilePath, [string[]]$Arguments, [int]$TimeoutSeconds = 30) {
-    try { $command = Get-Command -Name $FilePath -ErrorAction Stop | Select-Object -First 1 }
-    catch { throw "Required pinned tool '$FilePath' is unavailable." }
-    $start = [System.Diagnostics.ProcessStartInfo]::new()
-    $start.FileName = $command.Source
-    $start.WorkingDirectory = $script:RepositoryRoot
-    $start.UseShellExecute = $false
-    $start.CreateNoWindow = $true
-    $start.RedirectStandardOutput = $true
-    $start.RedirectStandardError = $true
-    foreach ($argument in $Arguments) { [void]$start.ArgumentList.Add([string]$argument) }
+    try { $start = New-NativeProcessStartInfo $FilePath $Arguments }
+    catch { throw "Required pinned tool '$FilePath' is unavailable or cannot be launched safely." }
     $process = [System.Diagnostics.Process]::new()
     $process.StartInfo = $start
     try {
@@ -113,7 +180,7 @@ function Get-VerifiedLinkedRef([string]$LinkPath, [string]$ExpectedRef = '') {
     return $linkedRef
 }
 
-function Import-ExternalCredentialHelper([string]$HelperPath) {
+function Invoke-WithExternalCredentialHelper([string]$HelperPath, [scriptblock]$Operation) {
     if (!(Test-Path -LiteralPath $HelperPath -PathType Leaf)) {
         throw 'The external DPAPI credential helper is missing. Restore %LOCALAPPDATA%\LifeIsTooShort\lits-supabase-dpapi.ps1; no export was started.'
     }
@@ -121,6 +188,7 @@ function Import-ExternalCredentialHelper([string]$HelperPath) {
     if (!(Get-Command Invoke-WithLitsSupabaseCredentials -CommandType Function -ErrorAction SilentlyContinue)) {
         throw 'The external DPAPI helper did not provide Invoke-WithLitsSupabaseCredentials; no export was started.'
     }
+    Invoke-WithLitsSupabaseCredentials $Operation
 }
 
 function Assert-FullBackup([string]$Directory, [bool]$AllowPartial = $false) {
@@ -182,7 +250,6 @@ function Invoke-FullBackup {
     $linkPath = Join-Path $script:RepositoryRoot 'supabase\.temp\project-ref'
     $linkedRef = Get-VerifiedLinkedRef $linkPath
     $helperPath = Join-Path $env:LOCALAPPDATA 'LifeIsTooShort\lits-supabase-dpapi.ps1'
-    Import-ExternalCredentialHelper $helperPath
 
     $timestamp = [DateTimeOffset]::UtcNow.ToString('yyyyMMdd-HHmmss')
     $id = [guid]::NewGuid().ToString('N')
@@ -196,7 +263,7 @@ function Invoke-FullBackup {
     try {
         Write-Stage 'Exporting application data. Verify the Dashboard project and confirm once at the prompt.'
         $appCommand = Join-Path $script:RepositoryRoot 'scripts\backup-prod.ps1'
-        Invoke-WithLitsSupabaseCredentials {
+        Invoke-WithExternalCredentialHelper $helperPath {
             & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $appCommand -ExpectedProjectRef $linkedRef -ExpectedSchemaMode auto -BackupRoot $partial
             if ($LASTEXITCODE -ne 0) { throw 'Application export command failed.' }
 
@@ -231,6 +298,7 @@ function Invoke-FullBackup {
                 combinedDump = [ordered]@{ file = 'auth-and-app-data.sql'; bytes = [long]$file.Length; sha256 = Get-LocalSha256 $combinedPath; copyTables = @($coverage.observedTables); copySectionCount = $coverage.copySectionCount; completionMarker = $true }
             }
             $manifest | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $partial 'full-backup-manifest.json') -Encoding UTF8
+            Assert-ProtectedBackupTree $partial
             [void](Assert-FullBackup $partial $true)
         }
         Move-Item -LiteralPath $partial -Destination $completed -ErrorAction Stop
