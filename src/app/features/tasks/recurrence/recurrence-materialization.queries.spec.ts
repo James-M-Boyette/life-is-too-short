@@ -136,15 +136,14 @@ describe('ensureRecurringOccurrence', () => {
     });
 
     it('classifies recognized server rejections as definitive and transport errors as uncertain', async () => {
-        await expect(
-            ensureRecurringOccurrence(
-                client(null, { code: '55000', message: 'repair required' }),
-                request,
-            ),
-        ).rejects.toMatchObject({
-            code: '55000',
-            outcomeUncertain: false,
-        } satisfies Partial<RecurringMaterializationRpcError>);
+        for (const code of ['55000', 'PT409', '40001']) {
+            await expect(
+                ensureRecurringOccurrence(client(null, { code, message: 'server rejected request' }), request),
+            ).rejects.toMatchObject({
+                code,
+                outcomeUncertain: false,
+            } satisfies Partial<RecurringMaterializationRpcError>);
+        }
         await expect(
             ensureRecurringOccurrence(client(null, { message: 'connection reset' }), request),
         ).rejects.toMatchObject({ code: null, outcomeUncertain: true });

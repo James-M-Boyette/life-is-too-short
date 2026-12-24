@@ -107,7 +107,7 @@ def run(lab,node):
     sid,rid,tid=convert(); expected=revision(sid); request=ident()
     transition('end',sid,request=request,version=expected)
     error(state_sql('pause',sid),'23514')
-    error(state_sql('end',sid,version=expected),'40001')
+    error(state_sql('end',sid,version=expected),'PT409')
     error(state_sql('pause',sid,request=request,version=expected),'22023')
     other_sid,_,_=convert()
     error(state_sql('end',other_sid,request=request,version=expected),'22023')
@@ -193,7 +193,7 @@ def run(lab,node):
                     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
                         pending=pool.submit(owner.execute,state_sql(operation,sid,version=expected)); lab.blocked(owner,job); job.execute('COMMIT')
                         try: pending.result(timeout=10)
-                        except p.r.o.c.s.h.SqlError as failure: assert failure.state=='40001'
+                        except p.r.o.c.s.h.SqlError as failure: assert failure.state in ('PT409','40001')
                         else: raise AssertionError('Stale state action survived worker revision')
                     owner.execute('ROLLBACK'); snapshot=tasks(sid); transition(operation,sid); assert tasks(sid)==snapshot and len(snapshot)==5
                 else:
@@ -216,7 +216,7 @@ def run(lab,node):
                     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
                         pending=pool.submit(two.execute,second_sql); lab.blocked(two,one); one.execute('COMMIT')
                         try: pending.result(timeout=10)
-                        except p.r.o.c.s.h.SqlError as failure: assert failure.state=='40001'
+                        except p.r.o.c.s.h.SqlError as failure: assert failure.state in ('PT409','40001')
                         else: raise AssertionError('Stale conflicting state/outcome action succeeded')
                     two.execute('ROLLBACK'); owner.close(); acting.close()
                     if first=='state': user.execute(outcome_sql(action,tid)); assert len(tasks(sid))==1
@@ -235,7 +235,7 @@ def run(lab,node):
                 if duplicate: assert json.loads(pending.result(timeout=10))['current_series_revision']==2
                 else:
                     try: pending.result(timeout=10)
-                    except p.r.o.c.s.h.SqlError as failure: assert failure.state=='40001'
+                    except p.r.o.c.s.h.SqlError as failure: assert failure.state in ('PT409','40001')
                     else: raise AssertionError('Distinct stale transition request succeeded')
             one.close(); two.close()
             assert admin.scalar(f"SELECT count(*) FROM recurrence_private.action_receipts WHERE user_id='{A}' AND request_id='{request}'")=='1'

@@ -101,7 +101,7 @@ def run(lab,node):
     assert row('public.recurring_rule_versions',old)==closed and tasks(sid)==before
     assert row('public.recurring_rule_versions',new['id'])['generation_until']==new['generation_from']
     error(command(sid,request=request,first='2040-01-12',version=1),'22023')
-    error(command(sid,version=1),'40001')
+    error(command(sid,version=1),'PT409')
     passed('Friday-to-Thursday editing, atomic cutover, lazy slot zero, canonical retry and later edits preserve old rules/tasks while returning fresh current pointers')
 
     cases=[('2040-01-05',definition(frequency='day',interval=3),'2040-01-08'),
@@ -200,14 +200,14 @@ def run(lab,node):
                     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
                         pending=pool.submit(two.execute,second_sql); lab.blocked(two,one); one.execute('COMMIT')
                         try: pending.result(timeout=10)
-                        except s.p.r.o.c.s.h.SqlError as failure: assert failure.state=='40001'
+                        except s.p.r.o.c.s.h.SqlError as failure: assert failure.state in ('PT409','40001')
                         else:
                             assert contender=='reschedule' and first=='other', 'Stale conflicting action unexpectedly succeeded'
                     if contender=='reschedule' and first=='other':
                         # A reschedule changes the task revision, not the series
                         # revision. READ COMMITTED may validly commit both.
                         try: two.execute('COMMIT')
-                        except s.p.r.o.c.s.h.SqlError as failure: assert failure.state=='40001'
+                        except s.p.r.o.c.s.h.SqlError as failure: assert failure.state in ('PT409','40001')
                     else: two.execute('ROLLBACK')
                 editor.close(); actor.close()
                 if contender=='worker': work(); assert len(tasks(sid))==5

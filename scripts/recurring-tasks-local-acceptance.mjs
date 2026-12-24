@@ -47,6 +47,7 @@ const migrations = [
     '20261207010000_add_recurring_working_set_read.sql',
     '20261208000000_add_exact_recurring_occurrence_materialization.sql',
     '20261216000000_add_recurring_conversion_emergency_stop.sql',
+    '20261221000000_fix_recurring_rpc_conflict_sqlstates.sql',
 ];
 
 function child(executable, args, options = {}) {

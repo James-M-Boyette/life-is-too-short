@@ -35,6 +35,7 @@ BASELINE = '20261008000000_baseline.sql'
 BROADCAST = '20261109060000_add_private_task_broadcast.sql'
 PRIORITY_MIGRATION = '20261217000000_add_task_priorities.sql'
 PRIORITY_CUSTOMIZATION_MIGRATION = '20261220000000_customize_task_priorities.sql'
+RECURRING_RPC_CONFLICT_MIGRATION = '20261221000000_fix_recurring_rpc_conflict_sqlstates.sql'
 APP_TABLES = [
     'public.projects',
     'public.tasks',
@@ -128,7 +129,7 @@ def manifest():
         raise RuntimeError('approved local migration manifest not found')
     names = re.findall(r"'([^']+\.sql)'", match.group(1))
     available = {path.name for path in (ROOT / 'supabase/migrations').glob('*.sql')}
-    if len(names) != 22 or names != sorted(names) or BROADCAST in names:
+    if len(names) != 23 or names != sorted(names) or BROADCAST in names:
         raise RuntimeError('approved migration manifest changed; acceptance stopped')
     if any(name not in available for name in names):
         raise RuntimeError('approved migration file is absent')
@@ -273,14 +274,18 @@ class Stack:
         return self
 
     def apply_application_migrations(self, names, *, schema_mode='recurrence-installed'):
+        if not names or names[-1] != RECURRING_RPC_CONFLICT_MIGRATION:
+            raise RuntimeError('approved recurring RPC compatibility migration is not the final migration')
+        previous_names = names[:-1]
         if schema_mode == 'pre-recurrence':
             migration_names = names[:8]
         elif schema_mode == 'recurrence-installed':
             migration_names = names
         elif schema_mode == 'priority-installed':
-            migration_names = [*names, PRIORITY_MIGRATION]
+            migration_names = [*previous_names, PRIORITY_MIGRATION, RECURRING_RPC_CONFLICT_MIGRATION]
         elif schema_mode == 'priority-customized':
-            migration_names = [*names, PRIORITY_MIGRATION, PRIORITY_CUSTOMIZATION_MIGRATION]
+            migration_names = [*previous_names, PRIORITY_MIGRATION, PRIORITY_CUSTOMIZATION_MIGRATION,
+                               RECURRING_RPC_CONFLICT_MIGRATION]
         else:
             raise RuntimeError('unsupported synthetic recovery schema mode')
         self.apply_migration_files(migration_names[migration_names.index(BASELINE):])
@@ -288,13 +293,50 @@ class Stack:
     def apply_migration_files(self, migration_names):
         for name in migration_names:
             path = ROOT / 'supabase/migrations' / name
+            before_memberships = None
+            before_converter_create = None
+            if name == RECURRING_RPC_CONFLICT_MIGRATION:
+                principal = sql(self.db, "SELECT rolsuper::text FROM pg_roles WHERE rolname='postgres'", user='supabase_admin')
+                assert principal == 'false', 'local postgres migration principal must be non-superuser for compatibility acceptance'
+                before_memberships = sql(
+                    self.db,
+                    "SELECT coalesce(json_agg(json_build_array(role.rolname,grantor_role.rolname,membership.admin_option,membership.inherit_option,membership.set_option) ORDER BY role.rolname,grantor_role.rolname)::text,'[]') "
+                    "FROM pg_auth_members membership JOIN pg_roles role ON role.oid=membership.roleid "
+                    "JOIN pg_roles member_role ON member_role.oid=membership.member "
+                    "JOIN pg_roles grantor_role ON grantor_role.oid=membership.grantor WHERE member_role.rolname='postgres'",
+                    user='supabase_admin',
+                )
+                before_converter_create = sql(
+                    self.db, "SELECT has_schema_privilege('recurrence_converter','public','CREATE')::text",
+                    user='supabase_admin',
+                )
             result = run(
                 ['docker', 'exec', '-i', self.db, 'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1',
                  '-U', 'postgres', '-d', 'postgres'],
                 data=path.read_bytes(), check=False, timeout=60,
             )
             if result.returncode:
-                raise RuntimeError(f'approved application migration failed ({name}, exit {result.returncode})')
+                lines = (result.stderr or result.stdout or b'').decode('utf-8', errors='replace').strip().splitlines()
+                detail = [line[:300] for line in lines if line.startswith(('ERROR:', 'DETAIL:', 'HINT:'))]
+                membership_context = f'; postgres memberships before migration: {before_memberships}' if before_memberships is not None else ''
+                raise RuntimeError(f'approved application migration failed ({name}, exit {result.returncode}): {" | ".join(detail) if detail else "no diagnostic"}{membership_context}')
+            if name == RECURRING_RPC_CONFLICT_MIGRATION:
+                after_memberships = sql(
+                    self.db,
+                    "SELECT coalesce(json_agg(json_build_array(role.rolname,grantor_role.rolname,membership.admin_option,membership.inherit_option,membership.set_option) ORDER BY role.rolname,grantor_role.rolname)::text,'[]') "
+                    "FROM pg_auth_members membership JOIN pg_roles role ON role.oid=membership.roleid "
+                    "JOIN pg_roles member_role ON member_role.oid=membership.member "
+                    "JOIN pg_roles grantor_role ON grantor_role.oid=membership.grantor WHERE member_role.rolname='postgres'",
+                    user='supabase_admin',
+                )
+                after_converter_create = sql(
+                    self.db, "SELECT has_schema_privilege('recurrence_converter','public','CREATE')::text",
+                    user='supabase_admin',
+                )
+                assert before_memberships == after_memberships, \
+                    f'migration did not preserve postgres role membership state (before={before_memberships}; after={after_memberships})'
+                assert before_converter_create == after_converter_create, \
+                    'migration did not preserve converter schema CREATE privilege'
 
     def cleanup(self):
         for container in reversed(self.containers):
@@ -323,6 +365,55 @@ def enable_local_priority_lifecycle_rpcs(stack, *, customization=False):
     # These temporary grants exist only in the disposable synthetic source.
     settings_grant = ', public.read_task_priority_settings(), public.save_task_priority_settings(jsonb,boolean,bigint)' if customization else ''
     sql(stack.db, f"GRANT EXECUTE ON FUNCTION public.ensure_recurring_occurrence(uuid,uuid,bigint,uuid,bigint), public.complete_recurring_occurrence(uuid,uuid,bigint,bigint), public.pause_recurring_series(uuid,uuid,bigint), public.resume_completion_recurring_series(uuid,uuid,bigint,uuid,date,jsonb){settings_grant} TO authenticated; NOTIFY pgrst, 'reload schema';", user='supabase_admin')
+
+
+def validate_recurring_stale_revision_conflict(stack, owner, series_id):
+    sql(
+        stack.db,
+        "GRANT EXECUTE ON FUNCTION public.pause_recurring_series(uuid,uuid,bigint) TO authenticated; "
+        "NOTIFY pgrst, 'reload schema';",
+        user='supabase_admin',
+    )
+    current_revision = int(sql(
+        stack.db,
+        f"SELECT generation_revision FROM public.recurring_series WHERE id='{series_id}'",
+        user='supabase_admin',
+    ))
+    started = time.monotonic()
+    status, response = http(
+        stack.db, 'rest:3000', 'POST', '/rpc/pause_recurring_series',
+        headers=app_headers(stack, owner['access']),
+        body={'p_series_id': series_id, 'p_request_id': str(uuid.uuid4()),
+              'p_expected_series_revision': current_revision + 1},
+    )
+    elapsed = time.monotonic() - started
+    code = response.get('code') if isinstance(response, dict) else 'unavailable'
+    assert status == 409 and code == 'PT409' and elapsed < 5.0, \
+        f'Recurring stale-revision RPC must return HTTP 409/PT409 promptly (HTTP {status}, SQLSTATE {code}, elapsed {elapsed:.3f}s)'
+    return {'http_status': status, 'sqlstate': code, 'elapsed_seconds': round(elapsed, 3)}
+
+
+def assert_recurring_conflict_definitions(stack):
+    signatures = [
+        'public.convert_task_to_recurring(uuid,uuid,timestamp with time zone,jsonb)',
+        'recurrence_private.apply_occurrence_outcome(text,uuid,uuid,bigint,bigint)',
+        'recurrence_private.reschedule_occurrence(uuid,uuid,bigint,bigint,text,date,boolean)',
+        'recurrence_private.apply_series_state(text,uuid,uuid,bigint)',
+        'recurrence_private.revise_fixed_rule(uuid,uuid,bigint,date,jsonb)',
+        'recurrence_private.revise_completion_rule(uuid,uuid,bigint,jsonb)',
+        'recurrence_private.resume_fixed_series(uuid,uuid,bigint,date,jsonb)',
+        'recurrence_private.resume_completion_series(uuid,uuid,bigint,uuid,date,jsonb)',
+        'recurrence_private.ensure_recurring_occurrence(uuid,uuid,bigint,uuid,bigint)',
+    ]
+    for signature in signatures:
+        result = sql(
+            stack.db,
+            f"SELECT pg_get_functiondef('{signature}'::regprocedure)",
+            user='supabase_admin',
+        )
+        assert re.search(r"ERRCODE\s*=\s*'PT409'", result, re.IGNORECASE) and not re.search(
+            r"ERRCODE\s*=\s*'40001'", result, re.IGNORECASE,
+        ), f'recurring stale-revision SQLSTATE contract is incorrect for {signature}'
 
 
 def assert_conversion_defaults_off(stack):
@@ -1238,12 +1329,14 @@ def run_cli_recovery_mode(schema_mode, names):
             owner = create_and_login(source, f'cli-owner-{source.tag}@example.invalid')
             other = create_and_login(source, f'cli-other-{source.tag}@example.invalid')
             create_pre_recurrence_records(source, owner, other)
-            source.apply_migration_files(names[8:])
+            source.apply_migration_files(names[8:-1])
             enable_local_conversion(source)
             historical = create_owned_records(source, owner, other)
             source.apply_migration_files([PRIORITY_MIGRATION])
             if customized:
                 source.apply_migration_files([PRIORITY_CUSTOMIZATION_MIGRATION])
+            source.apply_migration_files([RECURRING_RPC_CONFLICT_MIGRATION])
+            assert_recurring_conflict_definitions(source)
             enable_local_priority_lifecycle_rpcs(source, customization=customized)
             assert sql(source.db,
                        f"SELECT priority_id IS NULL AND priority_overridden=false FROM public.tasks WHERE id='{historical['task_id']}'",
@@ -1277,6 +1370,7 @@ def run_cli_recovery_mode(schema_mode, names):
         else:
             source.apply_application_migrations(names, schema_mode=schema_mode)
         if recurrence:
+            assert_recurring_conflict_definitions(source)
             enable_local_conversion(source)
         if not priorities:
             assert auth_settings(source)
@@ -1285,6 +1379,7 @@ def run_cli_recovery_mode(schema_mode, names):
         ids = create_owned_records(source, owner, other, priorities=priorities) if recurrence \
             else create_pre_recurrence_records(source, owner, other)
         if recurrence:
+            stale_conflict = validate_recurring_stale_revision_conflict(source, owner, ids['series_id'])
             validate_owner_api(source, owner, other, ids)
             if priorities:
                 validate_priority_api(source, owner, other, ids)
@@ -1309,6 +1404,8 @@ def run_cli_recovery_mode(schema_mode, names):
         target = Stack(f'cli-{schema_mode}-target')
         target.start()
         target.apply_application_migrations(names, schema_mode=schema_mode)
+        if recurrence:
+            assert_recurring_conflict_definitions(target)
         assert auth_settings(target)
         import_selected_rows(target, cli_result['dump'])
         if recurrence:
@@ -1367,6 +1464,7 @@ def run_cli_recovery_mode(schema_mode, names):
             'worker_execution_absent': 'passed',
             'operational_conversion_control_excluded_and_replacement_defaults_off': 'passed' if recurrence else 'not-applicable',
             'low_contrast_colors_restored': low_contrast_restored,
+            'recurring_stale_revision_acceptance': stale_conflict if recurrence else 'not-applicable',
         }
     finally:
         for stack in (target, source):
@@ -1464,11 +1562,15 @@ def run_acceptance():
         source = Stack('source')
         source.start()
         source.apply_application_migrations(names)
+        assert_recurring_conflict_definitions(source)
         enable_local_conversion(source)
         assert auth_settings(source)
         owner = create_and_login(source, f'owner-{source.tag}@example.invalid')
         other = create_and_login(source, f'other-{source.tag}@example.invalid')
         ids = create_owned_records(source, owner, other)
+        report['recurring_stale_revision_acceptance'] = validate_recurring_stale_revision_conflict(
+            source, owner, ids['series_id'],
+        )
         validate_owner_api(source, owner, other, ids)
         signup_denied(source, f'signup-blocked-{source.tag}@example.invalid')
         assert_catalog_integrity(source)
@@ -1476,6 +1578,7 @@ def run_acceptance():
             'two real GoTrue email/password accounts authenticate',
             'two distinct project owners create data through authenticated PostgREST',
             'one owner converts a task to fixed recurrence through the actual RPC adapter endpoint',
+            'stale recurrence revisions return prompt HTTP 409/PT409 through authenticated PostgREST',
             'source PostgREST RLS denies cross-owner visibility',
             'public signup is disabled while admin-created users can authenticate',
             'application foreign keys validate and no pg_cron job catalog is installed',

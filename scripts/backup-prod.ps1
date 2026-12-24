@@ -86,8 +86,8 @@ function Get-ApprovedMigrationManifest {
     $priorityMigrations = @($manifest.taskPriorityMigrationFiles)
     $priorityCustomizationMigrations = @($manifest.taskPriorityCustomizationMigrationFiles)
     $excluded = @($manifest.excludedMigrationFiles)
-    if ($pre.Count -ne 8 -or $recurrence.Count -ne 14 -or $approved.Count -ne 22 -or $priorityMigrations.Count -ne 1 -or $priorityCustomizationMigrations.Count -ne 1 -or $excluded.Count -ne 1) {
-        throw 'The explicit migration manifest does not match the reviewed 8 + 14 migration baseline.'
+    if ($pre.Count -ne 8 -or $recurrence.Count -ne 15 -or $approved.Count -ne 23 -or $priorityMigrations.Count -ne 1 -or $priorityCustomizationMigrations.Count -ne 1 -or $excluded.Count -ne 1) {
+        throw 'The explicit migration manifest does not match the reviewed 8 + 15 migration baseline.'
     }
     if ($excluded[0].name -cne '20261109060000_add_private_task_broadcast.sql') {
         throw 'The deferred Broadcast migration exclusion changed; review is required.'
@@ -553,8 +553,18 @@ function Assert-Manifest([string]$ManifestPath, [string]$DumpPath, [string]$Expe
     $approvedEntries = @(Get-JsonProperty $source 'availableApprovedMigrations')
     $approvedNames = @($approvedEntries | ForEach-Object { [string](Get-JsonProperty $_ 'name') })
     $approvedHashes = @($approvedEntries | ForEach-Object { [string](Get-JsonProperty $_ 'sha256') })
-    if ($approvedEntries.Count -ne 22 -or ($approvedHashes | Where-Object { $_ -notmatch '^[a-f0-9]{64}$' }).Count -gt 0) {
-        throw 'The manifest does not contain all approved migration source hashes.'
+    $migrationManifest = Get-ApprovedMigrationManifest
+    $currentApprovedEntries = @($migrationManifest.approved)
+    $historicalApprovedEntries = @($currentApprovedEntries[0..21])
+    $isCurrentApprovedInventory = $approvedEntries.Count -eq $currentApprovedEntries.Count -and
+        (@($approvedNames) -join "`n") -ceq (@($currentApprovedEntries | ForEach-Object { $_.name }) -join "`n") -and
+        (@($approvedHashes) -join "`n") -ceq (@($currentApprovedEntries | ForEach-Object { $_.sha256 }) -join "`n")
+    $isHistoricalApprovedInventory = $approvedEntries.Count -eq $historicalApprovedEntries.Count -and
+        (@($approvedNames) -join "`n") -ceq (@($historicalApprovedEntries | ForEach-Object { $_.name }) -join "`n") -and
+        (@($approvedHashes) -join "`n") -ceq (@($historicalApprovedEntries | ForEach-Object { $_.sha256 }) -join "`n")
+    if ((!$isCurrentApprovedInventory -and !$isHistoricalApprovedInventory) -or
+        ($approvedHashes | Where-Object { $_ -notmatch '^[a-f0-9]{64}$' }).Count -gt 0) {
+        throw 'The manifest approved migration inventory is neither the current reviewed set nor its exact 22-file historical prefix.'
     }
     $approvedCanonical = ($approvedEntries | ForEach-Object { "$($_.name):$($_.sha256)" }) -join "`n"
     $approvedHasher = [System.Security.Cryptography.SHA256]::Create()
@@ -567,7 +577,6 @@ function Assert-Manifest([string]$ManifestPath, [string]$DumpPath, [string]$Expe
     if ($approvedManifestHash -cne [string](Get-JsonProperty $source 'migrationManifestSha256')) {
         throw 'The approved migration source hashes do not match their manifest digest.'
     }
-    $migrationManifest = Get-ApprovedMigrationManifest
     $priorityEntries = @(Get-JsonProperty $source 'availableTaskPriorityMigrations')
     if ($priorityEntries.Count -ne 1 -or
         (Get-JsonProperty $priorityEntries[0] 'name') -cne [string]$migrationManifest.priorityMigrations[0].name -or
@@ -603,8 +612,8 @@ function Assert-Manifest([string]$ManifestPath, [string]$DumpPath, [string]$Expe
     $actualInstalledIds = @((Get-JsonProperty $baseline 'installedMigrationIds'))
     $expectedInstalledIds = @($approvedBaselineNames | ForEach-Object { $_.Substring(0, 14) })
     $excludedNames = @((Get-JsonProperty $baseline 'excludedMigrationNames'))
-    $requiredInstalledCount = if ($ExpectedMode -ceq 'pre-recurrence') { 8 } elseif ($ExpectedMode -ceq 'priority-installed') { 23 } elseif ($ExpectedMode -ceq 'priority-customized') { 24 } else { 22 }
-    $requiredPendingCount = if ($ExpectedMode -ceq 'priority-installed' -or $ExpectedMode -ceq 'priority-customized') { 0 } else { 22 - $requiredInstalledCount }
+    $requiredInstalledCount = if ($ExpectedMode -ceq 'pre-recurrence') { 8 } elseif ($ExpectedMode -ceq 'priority-installed') { $approvedNames.Count + 1 } elseif ($ExpectedMode -ceq 'priority-customized') { $approvedNames.Count + 2 } else { $approvedNames.Count }
+    $requiredPendingCount = if ($ExpectedMode -ceq 'priority-installed' -or $ExpectedMode -ceq 'priority-customized') { 0 } else { $approvedNames.Count - $requiredInstalledCount }
     if ($actualInstalledNames.Count -ne $requiredInstalledCount -or $actualPendingNames.Count -ne $requiredPendingCount -or
         (@($actualInstalledNames | Sort-Object) -join ',') -cne (@($approvedBaselineNames | Sort-Object) -join ',') -or
         (@($actualPendingNames | Sort-Object) -join ',') -cne (@($pendingBaselineNames | Sort-Object) -join ',') -or

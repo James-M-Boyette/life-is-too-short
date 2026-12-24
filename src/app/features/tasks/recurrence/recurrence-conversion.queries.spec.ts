@@ -199,6 +199,16 @@ describe('convertTaskToRecurring', () => {
         } satisfies Partial<RecurringTaskConversionRpcError>);
     });
 
+    it.each(['PT409', '40001'])('classifies %s stale/conflict failures as definitive', async (code) => {
+        const { client } = clientFor(null, { code, message: 'Task changed; refresh before converting' });
+
+        await expect(convertTaskToRecurring(client, request)).rejects.toMatchObject({
+            name: 'RecurringTaskConversionRpcError',
+            code,
+            outcomeUncertain: false,
+        } satisfies Partial<RecurringTaskConversionRpcError>);
+    });
+
     it('reports an intentional conversion stop without marking the request uncertain', async () => {
         const { client } = clientFor(null, {
             code: '55000',

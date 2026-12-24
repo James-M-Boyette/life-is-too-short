@@ -112,6 +112,16 @@ describe('rescheduleRecurringOccurrence', () => {
         } satisfies Partial<RecurringRescheduleKeepConfirmationRequiredError>);
     });
 
+    it.each(['PT409', '40001'])('does not retain a retry for definitive %s conflicts', async (code) => {
+        const { client } = clientFor(null, { code, message: 'Occurrence or series changed; refresh before retrying' });
+
+        await expect(rescheduleRecurringOccurrence(client, request, seriesId)).rejects.toMatchObject({
+            name: 'RecurringRescheduleRpcError',
+            code,
+            outcomeUncertain: false,
+        } satisfies Partial<RecurringRescheduleRpcError>);
+    });
+
     it.each([
         ['current series revision below the applied revision', { current_series_revision: 8 }],
         ['changed applied revision', { applied_revision: 10 }],

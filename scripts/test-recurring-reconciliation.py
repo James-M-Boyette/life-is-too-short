@@ -231,7 +231,7 @@ def run(lab,node):
     sid,rid,tid=series()
     for op in ['complete','skip','reschedule']: error(action(op,tid),'55000')
     old_version=version(tid); drain()
-    for op in ['complete','skip','reschedule']: error(action(op,tid,old_version),'40001')
+    for op in ['complete','skip','reschedule']: error(action(op,tid,old_version),'PT409')
     passed('expired unprotected late actions conflict before catch-up, and stale lifecycle revisions fail after Missed reconciliation')
 
     sid,rid,tid=series(owner=B); before=audit(sid); drain(); assert audit(sid)==before
@@ -324,7 +324,7 @@ def run(lab,node):
                     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
                         pending=pool.submit(two.execute,action(op,tid,v)); lab.blocked(two,one); one.execute('COMMIT')
                         try: pending.result(timeout=10)
-                        except r.o.c.s.h.SqlError as failure: assert failure.state=='40001'
+                        except r.o.c.s.h.SqlError as failure: assert failure.state in ('PT409','40001')
                         else: raise AssertionError('Stale action unexpectedly committed after reconciliation')
                     two.execute('ROLLBACK')
                     user.execute(action(op,tid))

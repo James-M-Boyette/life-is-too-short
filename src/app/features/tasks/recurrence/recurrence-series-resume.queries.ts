@@ -209,7 +209,10 @@ function completionParameters(request: CompletionRecurringSeriesResumeRequest) {
 }
 
 function definitiveCode(code: string | null): boolean {
-    return code !== null && ['22023', '23503', '23514', '40001', '42501', '55000'].includes(code);
+    return (
+        code !== null &&
+        ['22023', '23503', '23514', '40001', '42501', '55000', 'PT409'].includes(code)
+    );
 }
 
 async function callResumeRpc(
