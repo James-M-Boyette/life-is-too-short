@@ -248,7 +248,9 @@ function isConsistentSnapshot(snapshot: RecurrenceAwareWorkingSet): boolean {
         Array.isArray(snapshot.tasks) &&
         Array.isArray(snapshot.series) &&
         Array.isArray(snapshot.rules) &&
-        Array.isArray(snapshot.materializedSlots)
+        Array.isArray(snapshot.materializedSlots) &&
+        Array.isArray(snapshot.managementPage?.series) &&
+        Array.isArray(snapshot.managementPage?.currentRuleVersions)
     );
 }
 
@@ -283,24 +285,75 @@ function validateSnapshotRelationships(snapshot: RecurrenceAwareWorkingSet): Pro
         seriesById.set(series.id, series);
     }
 
-    const rulesById = new Map<string, RecurringRuleVersion>();
-    const rulesBySeriesId = new Map<string, RecurringRuleVersion[]>();
-    for (const rule of snapshot.rules) {
+    const managementSeriesById = new Map<string, RecurringSeries>();
+    for (const series of snapshot.managementPage.series) {
+        if (
+            !series ||
+            series.user_id !== snapshot.ownerId ||
+            !series.id ||
+            managementSeriesById.has(series.id)
+        ) {
+            return null;
+        }
+        const projectionSeries = seriesById.get(series.id);
+        if (projectionSeries && !sameSeriesSnapshot(projectionSeries, series)) return null;
+        managementSeriesById.set(series.id, series);
+    }
+
+    const managementRulesById = new Map<string, RecurringRuleVersion>();
+    for (const rule of snapshot.managementPage.currentRuleVersions) {
+        const series = rule ? managementSeriesById.get(rule.series_id) : undefined;
         if (
             !rule ||
             rule.user_id !== snapshot.ownerId ||
             !rule.id ||
-            rulesById.has(rule.id) ||
-            !seriesById.has(rule.series_id) ||
-            seriesById.get(rule.series_id)?.mode !== rule.mode
+            managementRulesById.has(rule.id) ||
+            !series ||
+            series.current_rule_id !== rule.id ||
+            series.mode !== rule.mode
         ) {
             return null;
         }
+        managementRulesById.set(rule.id, rule);
+    }
+    if (managementRulesById.size !== managementSeriesById.size) return null;
+    for (const series of managementSeriesById.values()) {
+        if (!managementRulesById.has(series.current_rule_id)) return null;
+    }
+
+    const rulesById = new Map<string, RecurringRuleVersion>();
+    const rulesBySeriesId = new Map<string, RecurringRuleVersion[]>();
+    const projectionRuleIds = new Set<string>();
+    for (const rule of snapshot.rules) {
+        if (!rule || !rule.id || projectionRuleIds.has(rule.id)) return null;
+        projectionRuleIds.add(rule.id);
+    }
+    for (const rule of [...snapshot.rules, ...snapshot.managementPage.currentRuleVersions]) {
+        if (!rule || rule.user_id !== snapshot.ownerId || !rule.id) return null;
+        const previous = rulesById.get(rule.id);
+        if (previous && !sameRuleSnapshot(previous, rule)) return null;
+
+        const projectionSeries = seriesById.get(rule.series_id);
+        const managementSeries = managementSeriesById.get(rule.series_id);
+        const isVerifiedManagementRule =
+            !!managementSeries &&
+            managementSeries.current_rule_id === rule.id &&
+            managementRulesById.has(rule.id);
+        if (
+            (!projectionSeries && !isVerifiedManagementRule) ||
+            (projectionSeries && projectionSeries.mode !== rule.mode) ||
+            (managementSeries && managementSeries.mode !== rule.mode)
+        ) {
+            return null;
+        }
+        if (previous) continue;
+
         rulesById.set(rule.id, rule);
         const rules = rulesBySeriesId.get(rule.series_id) ?? [];
         rules.push(rule);
         rulesBySeriesId.set(rule.series_id, rules);
     }
+
     for (const series of snapshot.series) {
         const currentRule = rulesById.get(series.current_rule_id);
         if (!currentRule || currentRule.series_id !== series.id) return null;
@@ -406,6 +459,51 @@ function validateSnapshotRelationships(snapshot: RecurrenceAwareWorkingSet): Pro
     }
 
     return { rulesById, rulesBySeriesId, slotsByKey };
+}
+
+function sameSeriesSnapshot(left: RecurringSeries, right: RecurringSeries): boolean {
+    return (
+        left.id === right.id &&
+        left.user_id === right.user_id &&
+        left.state === right.state &&
+        left.mode === right.mode &&
+        left.template_title === right.template_title &&
+        left.template_description === right.template_description &&
+        left.template_project_id === right.template_project_id &&
+        left.template_priority_id === right.template_priority_id &&
+        left.current_rule_id === right.current_rule_id &&
+        left.generation_revision === right.generation_revision &&
+        left.last_generated_rule_id === right.last_generated_rule_id &&
+        left.last_generated_index === right.last_generated_index &&
+        left.reconciled_through === right.reconciled_through &&
+        left.advancing_task_id === right.advancing_task_id &&
+        left.next_work_at === right.next_work_at &&
+        left.created_at === right.created_at &&
+        left.updated_at === right.updated_at
+    );
+}
+
+function sameRuleSnapshot(left: RecurringRuleVersion, right: RecurringRuleVersion): boolean {
+    return (
+        left.id === right.id &&
+        left.user_id === right.user_id &&
+        left.series_id === right.series_id &&
+        left.mode === right.mode &&
+        left.version_no === right.version_no &&
+        left.definition_version === right.definition_version &&
+        left.frequency === right.frequency &&
+        left.interval === right.interval &&
+        JSON.stringify(left.weekdays) === JSON.stringify(right.weekdays) &&
+        left.anchor_date === right.anchor_date &&
+        left.end_date === right.end_date &&
+        left.date_field === right.date_field &&
+        left.timezone === right.timezone &&
+        left.unfinished_policy === right.unfinished_policy &&
+        left.calendar_policy === right.calendar_policy &&
+        left.generation_from === right.generation_from &&
+        left.generation_until === right.generation_until &&
+        left.created_at === right.created_at
+    );
 }
 
 function toDateRule(

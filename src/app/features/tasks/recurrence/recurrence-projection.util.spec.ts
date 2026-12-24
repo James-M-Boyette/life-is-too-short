@@ -190,6 +190,25 @@ function addSlots(
     };
 }
 
+function addManagementSeries(
+    snapshot: RecurrenceAwareWorkingSet,
+    series: readonly RecurringSeries[],
+    rules: readonly RecurringRuleVersion[],
+): RecurrenceAwareWorkingSet {
+    return {
+        ...snapshot,
+        rules: [
+            ...snapshot.rules,
+            ...rules.filter((rule) => !snapshot.rules.some((existing) => existing.id === rule.id)),
+        ],
+        managementPage: {
+            ...snapshot.managementPage,
+            series,
+            currentRuleVersions: rules,
+        },
+    };
+}
+
 function projectedDates(snapshot: RecurrenceAwareWorkingSet, asOf = reference): string[] {
     const result = evaluateFixedOccurrenceProjections(snapshot, asOf);
     expect(result.status).toBe('complete');
@@ -481,6 +500,85 @@ describe('evaluateFixedOccurrenceProjections', () => {
             '2026-03-07',
             '2026-03-08',
         ]);
+    });
+
+    it('accepts verified paused and ended management-only series without projecting them', () => {
+        const activeRule = makeRule('active');
+        const endedSeries = ['ended-one', 'ended-two'].map((id) =>
+            makeSeries(id, { state: 'ended' }),
+        );
+        const pausedSeries = makeSeries('paused', { state: 'paused' });
+        const activeSeries = makeSeries('active');
+        const managementSeries = [activeSeries, ...endedSeries, pausedSeries];
+        const managementRules = managementSeries.map((series) => makeRule(series.id));
+        const snapshot = addManagementSeries(
+            makeSnapshot([activeRule]),
+            managementSeries,
+            managementRules,
+        );
+
+        const result = evaluateFixedOccurrenceProjections(snapshot, reference);
+
+        expect(result, JSON.stringify(result)).toMatchObject({ status: 'complete' });
+        expect(result.status === 'complete' ? result.projections : []).toHaveLength(31);
+        expect(snapshot.managementPage.series.map((series) => series.id)).toEqual([
+            'active',
+            'ended-one',
+            'ended-two',
+            'paused',
+        ]);
+        expect(snapshot.managementPage.currentRuleVersions).toHaveLength(4);
+    });
+
+    it('rejects orphan rules and management metadata with mismatched ownership or identity', () => {
+        const base = makeSnapshot();
+        const orphanRule = makeRule('orphan');
+        expect(
+            evaluateFixedOccurrenceProjections(
+                { ...base, rules: [...base.rules, orphanRule] },
+                reference,
+            ),
+        ).toMatchObject({ status: 'unavailable', reason: 'inconsistent-metadata' });
+
+        const ended = makeSeries('ended', { state: 'ended' });
+        const endedRule = makeRule('ended');
+        const validManagementSnapshot = addManagementSeries(base, [ended], [endedRule]);
+        expect(
+            evaluateFixedOccurrenceProjections(
+                {
+                    ...validManagementSnapshot,
+                    managementPage: {
+                        ...validManagementSnapshot.managementPage,
+                        series: [{ ...ended, user_id: 'owner-b' }],
+                    },
+                },
+                reference,
+            ),
+        ).toMatchObject({ status: 'unavailable', reason: 'inconsistent-metadata' });
+        expect(
+            evaluateFixedOccurrenceProjections(
+                {
+                    ...validManagementSnapshot,
+                    managementPage: {
+                        ...validManagementSnapshot.managementPage,
+                        currentRuleVersions: [{ ...endedRule, user_id: 'owner-b' }],
+                    },
+                },
+                reference,
+            ),
+        ).toMatchObject({ status: 'unavailable', reason: 'inconsistent-metadata' });
+        expect(
+            evaluateFixedOccurrenceProjections(
+                {
+                    ...validManagementSnapshot,
+                    managementPage: {
+                        ...validManagementSnapshot.managementPage,
+                        currentRuleVersions: [{ ...endedRule, id: 'different-rule' }],
+                    },
+                },
+                reference,
+            ),
+        ).toMatchObject({ status: 'unavailable', reason: 'inconsistent-metadata' });
     });
 
     it('keeps gaps between closed rule windows and resumed versions', () => {

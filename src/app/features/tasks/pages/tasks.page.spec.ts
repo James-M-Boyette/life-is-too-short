@@ -22,7 +22,10 @@ import type {
     RecurrenceAwareWorkingSet,
     RecurringTask,
 } from '@/features/tasks/recurrence/recurrence-read.model';
-import type { FixedProjectionEvaluation } from '@/features/tasks/recurrence/recurrence-projection.util';
+import {
+    evaluateFixedOccurrenceProjections,
+    type FixedProjectionEvaluation,
+} from '@/features/tasks/recurrence/recurrence-projection.util';
 import { ConfirmationService } from 'primeng/api';
 import { Popover } from 'primeng/popover';
 import { TaskSchedulerComponent } from '@/features/tasks/components/task-scheduler/task-scheduler.component';
@@ -400,6 +403,116 @@ describe('TasksPage', () => {
         expect(list.componentInstance.tasks()).toEqual([]);
         expect(list.componentInstance.projections()).toHaveLength(1);
         expect(fixture.debugElement.queryAll(By.directive(CdkDrag))).toHaveLength(0);
+    });
+
+    it('keeps Today and Upcoming projections visible with ended management metadata present', () => {
+        const projection = projectedFixture();
+        setProjectionState(projection);
+        const initialSnapshot = recurrenceServerSnapshot()!;
+        const activeSeries = {
+            ...initialSnapshot.series[0],
+            id: 'active-daily-series',
+            state: 'active' as const,
+            template_title: 'Active daily projection',
+            current_rule_id: 'active-daily-rule',
+        };
+        const activeRule = {
+            ...initialSnapshot.rules[0],
+            id: activeSeries.current_rule_id,
+            series_id: activeSeries.id,
+            version_no: 2,
+            frequency: 'day' as const,
+            interval: 1,
+            weekdays: null,
+            anchor_date: '2026-11-05',
+            generation_from: '2026-11-05T00:00:00.000000Z',
+            generation_until: null,
+        };
+        const endedSeries = ['ended-one', 'ended-two'].map((id) => ({
+            ...activeSeries,
+            id,
+            state: 'ended' as const,
+            template_title: `Ended ${id}`,
+            current_rule_id: `rule-${id}`,
+        }));
+        const pausedSeries = {
+            ...activeSeries,
+            id: 'paused-management-series',
+            state: 'paused' as const,
+            template_title: 'Paused management task',
+            current_rule_id: 'paused-management-rule',
+        };
+        const managementSeries = [activeSeries, ...endedSeries, pausedSeries];
+        const managementRules = managementSeries.map((series) => ({
+            ...activeRule,
+            id: series.current_rule_id,
+            series_id: series.id,
+        }));
+        const mixedSnapshot: RecurrenceAwareWorkingSet = {
+            ...initialSnapshot,
+            tasks: [],
+            series: [activeSeries],
+            rules: managementRules,
+            materializedSlots: [],
+            projectionHorizon: { fromDate: '2026-11-05', throughDate: '2026-11-07' },
+            managementPage: {
+                ...initialSnapshot.managementPage,
+                series: managementSeries,
+                currentRuleVersions: managementRules,
+            },
+            resourceLimits: {
+                maxProjectionHorizonDays: 90,
+                managementPageSizeMax: 100,
+                maxResponseBytes: 8_000_000,
+                statementTimeoutMs: 25_000,
+                workingSetTaskLimit: null,
+            },
+        };
+        recurrenceServerSnapshot.set(mixedSnapshot);
+        const evaluation = evaluateFixedOccurrenceProjections(
+            mixedSnapshot,
+            '2026-11-05T12:00:00.000000Z',
+        );
+        expect(evaluation.status).toBe('complete');
+        expect(
+            evaluation.status === 'complete'
+                ? evaluation.projections.map((item) => [item.seriesId, item.originalScheduledDate])
+                : [],
+        ).toEqual([
+            [activeSeries.id, '2026-11-05'],
+            [activeSeries.id, '2026-11-06'],
+            [activeSeries.id, '2026-11-07'],
+        ]);
+        fixedOccurrenceProjections.set(evaluation);
+        fixedOccurrenceProjectionStatus.set('ready');
+
+        fixture.detectChanges();
+        const todayColumn = fixture.nativeElement.querySelector('.today-board__column');
+        expect(todayColumn.textContent).toContain('Active daily projection');
+        expect(todayColumn.querySelectorAll('app-projected-occurrence-row')).toHaveLength(1);
+
+        fixture.componentRef.setInput('view', 'upcoming');
+        fixture.detectChanges();
+        const upcomingColumns = fixture.nativeElement.querySelectorAll('.upcoming-board__column');
+        expect(upcomingColumns[1].textContent).toContain('Tomorrow');
+        expect(upcomingColumns[1].textContent).toContain('Active daily projection');
+        expect(upcomingColumns[1].querySelectorAll('app-projected-occurrence-row')).toHaveLength(1);
+        expect(upcomingColumns[2].textContent).toContain('Active daily projection');
+        expect(upcomingColumns[2].querySelectorAll('app-projected-occurrence-row')).toHaveLength(1);
+        expect(fixture.nativeElement.textContent).not.toContain(
+            'Recurring schedule temporarily unavailable.',
+        );
+
+        fixture.componentRef.setInput('view', 'recurring');
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('app-recurring-series-management')?.textContent)
+            .toContain('Paused management task');
+        expect(recurrenceServerSnapshot()!.managementPage.series.map((series) => series.state)).toEqual([
+            'active',
+            'ended',
+            'ended',
+            'paused',
+        ]);
     });
 
     it('keeps Due projections in the unplanned obligation group and groups Upcoming slots by date', () => {
